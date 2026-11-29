@@ -32,7 +32,7 @@ ledger_env_fingerprint() {
         local cid line key_hash key_file db_path
         cid="$(docker compose ps --all --quiet aghub | head -n 1)"
         [[ -n "$cid" ]] || return 1
-        docker inspect -f '{{json .Config.Env}}' "$cid" | python3 -c 'import sys,json,hashlib; env=json.load(sys.stdin); vals=dict(x.split("=",1) for x in env if "=" in x); key=vals.get("AGHUB_LEDGER_KEY",""); print(hashlib.sha256(key.encode()).hexdigest()); print(vals.get("AGHUB_LEDGER_KEY_FILE","")); print(vals.get("AGHUB_DB",""))'
+        docker inspect -f '{{json .Config.Env}}' "$cid" | python3 scripts/ledger_env_fingerprint.py
         return
     else
         local cmd='printf "%s\n" "$(printf %s "${AGHUB_LEDGER_KEY-}" | sha256sum | awk "{print \$1}")" "${AGHUB_LEDGER_KEY_FILE-}" "${AGHUB_DB-}"'
