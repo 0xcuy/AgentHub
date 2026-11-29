@@ -41,7 +41,9 @@ struct Window {
 impl RateLimiter {
     pub fn new(limit: usize, window: Duration) -> Self {
         Self {
-            inner: std::sync::Arc::new(LimiterInner { map: std::sync::Mutex::new(HashMap::new()) }),
+            inner: std::sync::Arc::new(LimiterInner {
+                map: std::sync::Mutex::new(HashMap::new()),
+            }),
             limit,
             window,
         }
@@ -183,7 +185,22 @@ pub async fn middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    match state.limiter.check(bearer_token(req.headers())) {
+    // Public status polling is intentionally unauthenticated and recurring.
+    // Isolate it per client IP so open dashboard tabs cannot consume the
+    // shared "anonymous" bucket used by sign-in, health checks and other
+    // unauthenticated API traffic.
+    let status_key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
+        Some(format!(
+            "status-json:{}",
+            client_ip(req.headers(), req.extensions())
+        ))
+    } else {
+        None
+    };
+    let key = status_key
+        .as_deref()
+        .unwrap_or_else(|| bearer_token(req.headers()));
+    match state.limiter.check(key) {
         Ok(()) => next.run(req).await,
         Err(retry_after) => rate_limited(retry_after),
     }

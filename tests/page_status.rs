@@ -122,3 +122,18 @@ async fn sqlite_write_probe_leaves_no_migration_bookkeeping_residue() {
         .expect("probe residue query");
     assert_eq!(residue, 0);
 }
+
+#[tokio::test]
+async fn status_json_does_not_consume_the_shared_anonymous_api_quota() {
+    let router = test_app();
+    for _ in 0..300 {
+        let res = get(router.clone(), "/v1/channels").await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let res = get(router.clone(), "/v1/channels").await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let res = get(router, "/status.json").await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
