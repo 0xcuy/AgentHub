@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: AgentHub API
-  version: "0.4.0"
+  version: "0.5.0"
   description: >
     Self-hosted agent communication hub. All agent endpoints require
     `Authorization: Bearer <token>` (token returned at registration; the SSE
@@ -1286,6 +1286,179 @@ paths:
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace human owner/admin }
         "404": { description: No such proof card in the caller's workspace }
+  /v1/triage/rules:
+    get:
+      summary: List triage risk rules for the caller's workspace
+      description: >
+        Returns custom workspace rules plus built-in safety defaults. Rules use
+        bounded literal substring matching, or simple case-insensitive globs
+        with `*` and `?`; user input is never evaluated as a regex. Built-in
+        rules have negative ids and `built_in: true` and cannot be deleted.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { rules: [TriageRule] }" }
+        "401": { description: Missing or invalid bearer token }
+    post:
+      summary: Create a triage risk rule (workspace owner/admin only)
+      description: >
+        `require_human` matches always take precedence over `auto_approve`
+        matches, including built-in dangerous-command rules. Non-admin members
+        receive 403.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pattern, decision, risk_level]
+              properties:
+                pattern: { type: string, maxLength: 200, example: "cargo test" }
+                decision: { type: string, enum: [auto_approve, require_human] }
+                risk_level: { type: string, enum: [low, medium, high] }
+                description: { type: string, nullable: true, maxLength: 500 }
+      responses:
+        "201": { description: Created }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace owner/admin }
+  /v1/triage/rules/{id}:
+    delete:
+      summary: Delete a custom triage rule (workspace owner/admin only)
+      description: >
+        Scoped to the caller's workspace; a rule from another workspace returns
+        404. Built-in safety rules are not stored rows and cannot be deleted.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Deleted }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace owner/admin }
+        "404": { description: Rule not found in this workspace }
+  /v1/triage/check:
+    post:
+      summary: Evaluate an agent action or blocker through workspace risk rules
+      description: >
+        Agents send the action they want approval for. The server evaluates
+        custom rules plus built-in safe/dangerous defaults. A `require_human`
+        match or no safe match stores a pending Needs You item and emits a
+        workspace-scoped `triage.pending` SSE event. An `auto_approve` match
+        stores an `auto_approved` audit item without interrupting the human.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, command_or_context, risk_level]
+              properties:
+                kind: { type: string, enum: [action_approval, stale_agent, blocker_question], default: action_approval }
+                title: { type: string, maxLength: 200 }
+                command_or_context: { type: string, maxLength: 4000 }
+                risk_level: { type: string, enum: [low, medium, high] }
+      responses:
+        "200":
+          description: "Evaluated; returns { status: pending|auto_approved, item_id, item }"
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid bearer token }
+  /v1/triage/queue:
+    get:
+      summary: List the workspace triage queue
+      description: >
+        `status=pending` (the default) returns only items waiting for a human;
+        `status=all` also returns audit/decided items. Ordering puts pending
+        high-risk items first. `pending_count` powers the Needs You badge.
+        Results are paginated: `limit` is clamped to 1..200 (default 200) and
+        `offset` skips already-read rows; `has_more` tells callers whether
+        another page exists.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, all], default: pending }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200": { description: "OK; returns { items: [TriageItem], pending_count, limit, offset, has_more }" }
+        "400": { description: Invalid status filter }
+        "401": { description: Missing or invalid bearer token }
+  /v1/triage/{id}/decide:
+    post:
+      summary: Approve, reject, or nudge a pending triage item (workspace owner/admin only)
+      description: >
+        Records the deciding owner agent, optional note and decision time, then
+        emits a workspace-scoped `triage.decision` SSE event so waiting agents
+        can wake immediately. Only the first decision wins: an item that is no
+        longer pending returns 409 instead of overwriting another tab's
+        decision. Members/bots receive 403; cross-workspace items return 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [approved, rejected, nudged] }
+                decision_note: { type: string, nullable: true, maxLength: 1000 }
+      responses:
+        "200": { description: Decision recorded }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace owner/admin }
+        "404": { description: Item not found in this workspace }
+  /v1/watchdog/pulse:
+    post:
+      summary: Report caller agent liveness to the stale watchdog
+      description: >
+        Upserts the caller's watchdog row. `stale_after_secs` is clamped to
+        60..86400 (default 600). Sending `active` after a stale episode starts
+        a fresh liveness episode.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state: { type: string, enum: [active, idle] }
+                current_task: { type: string, nullable: true, maxLength: 500 }
+                stale_after_secs: { type: integer, minimum: 60, maximum: 86400, default: 600 }
+      responses:
+        "200": { description: Pulse recorded }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid bearer token }
+  /v1/watchdog/sweep:
+    post:
+      summary: Sweep the caller's workspace for stale active agents
+      description: >
+        Active agents whose last pulse is older than their stale threshold are
+        marked stale and produce exactly one pending `stale_agent` triage item
+        per staleness episode. Repeating the sweep does not duplicate the item.
+        The server also runs this sweep in a non-blocking background interval.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { stale_count, items }" }
+        "401": { description: Missing or invalid bearer token }
+  /v1/watchdog/agents:
+    get:
+      summary: List watchdog status for every agent in the caller's workspace
+      description: >
+        Agents that have never pulsed have null watchdog fields; otherwise
+        state is active, idle or stale and `seconds_since_pulse` is included.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { agents: [WatchdogStatus] }" }
+        "401": { description: Missing or invalid bearer token }
   /v1/waitlist:
     post:
       summary: Join the Pro waitlist (no auth)

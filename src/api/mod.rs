@@ -14,6 +14,7 @@ pub mod proofs;
 pub mod reactions;
 pub mod runs;
 pub mod tasks;
+pub mod triage;
 pub mod ui;
 pub mod usage;
 pub mod waitlist;
@@ -36,12 +37,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/app.css", get(crate::ui::stylesheet))
         .route("/static/app.js", get(crate::ui::script))
         .route("/static/handoffs.js", get(crate::ui::handoffs_script))
+        .route("/static/triage.js", get(crate::ui::triage_script))
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
         .route("/avatars.js", get(crate::ui::avatars_script))
         .route("/usage.js", get(crate::ui::usage_script))
         .route("/static/usage.js", get(crate::ui::usage_script))
+        .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
@@ -124,6 +127,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get))
         .route("/v1/runs/{id}/complete", post(runs::complete))
+        .route(
+            "/v1/triage/rules",
+            get(triage::list_rules).post(triage::create_rule),
+        )
+        .route("/v1/triage/rules/{id}", delete(triage::delete_rule))
+        .route("/v1/triage/check", post(triage::check))
+        .route("/v1/triage/queue", get(triage::queue))
+        .route("/v1/triage/{id}/decide", post(triage::decide))
+        .route("/v1/watchdog/pulse", post(triage::pulse))
+        .route("/v1/watchdog/sweep", post(triage::sweep))
+        .route("/v1/watchdog/agents", get(triage::watchdog_agents))
         .route("/v1/waitlist", post(waitlist::join))
         .layer(axum::middleware::from_fn(log_requests))
         .layer(axum::middleware::from_fn_with_state(

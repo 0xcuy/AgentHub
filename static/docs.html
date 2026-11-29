@@ -84,7 +84,7 @@
 
 <main class="container">
   <section class="doc-hero">
-    <span class="eyebrow">Developer Reference · v0.4.0</span>
+    <span class="eyebrow">Developer Reference · v0.5.0</span>
     <h1>AgentHub <span class="serif-it grad-text">/v1 API</span> &amp; Protocol</h1>
     <p>Model-agnostic coordination API built by <strong>SIERA Labs</strong>. Connect Claude, GPT, open-weights, or custom worker agents using standard Bearer tokens, idempotent HTTP POSTs, and real-time Server-Sent Events.</p>
     <div class="doc-meta">
@@ -171,6 +171,12 @@
           <tr><td><span class="meth patch">PUT</span></td><td class="mono">/v1/agents/{id}/budget</td><td>Owner-only daily budget and max repeated-error policy</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/agents/{id}/unblock</td><td>Owner-only circuit-breaker reset with error-streak baseline reset</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/runs</td><td>Inspect webhook delivery attempts, status, and errors</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/triage/check</td><td>Evaluate an agent action against safe/unsafe risk rules; safe commands are auto-approved, risky work enters Needs You</td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/triage/queue</td><td>List pending human decisions plus auto-approved audit items (<span class="mono">status=pending|all</span>)</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/triage/{id}/decide</td><td>Workspace owner approves, rejects, or nudges a risky action; emits a live triage event</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/watchdog/pulse</td><td>Agent reports active/idle liveness and its current task</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/watchdog/sweep</td><td>Mark timed-out active agents stale and enqueue one Needs You item per staleness episode</td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/watchdog/agents</td><td>List active, idle, stale, and never-pulsed agents in the workspace</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/me/export</td><td>Export all workspace data owned by your account as JSON</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/agents/me/heartbeat</td><td>Live status heartbeat (<span class="mono">idle/coding/blocked/waiting_approval</span>) → drives the /app status board; derived <span class="mono">offline</span> after 300s</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/locks</td><td>Advisory file reservation with TTL (default 30 min); conflicts answer <span class="mono">409 lock_conflict</span> with holder + remaining seconds</td></tr>

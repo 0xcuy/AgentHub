@@ -21,6 +21,7 @@
 
   const LAST_VIEW_KEY = 'aghub.view';
   const VIEWS = {
+    triage: () => showTriage(),
     inbox: () => showInbox(),
     mail: () => showMail(),
     agents: () => showAgents(),
@@ -188,10 +189,26 @@
     const activeKind = state.view?.kind === 'note' ? 'notes' : state.view?.kind;
     document.querySelectorAll('[data-view]').forEach((b) =>
       b.classList.toggle('active', b.dataset.view === activeKind));
+    if (activeKind !== 'triage') window.AgentTriage?.markClosed?.();
     state.navEntered = true;
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
+  }
+
+  // The implementation lives in static/triage.js; this shell hook keeps the
+  // workspace router, remembered view and sidebar active state consistent.
+  function showTriage() {
+    state.view = { kind: 'triage' };
+    renderNav();
+    if (window.AgentTriage?.show) {
+      window.AgentTriage.show();
+    } else {
+      paneTitle.textContent = 'Needs You';
+      paneSub.textContent = '';
+      setComposer(false);
+      stream.innerHTML = '<div class="empty" role="alert"><b>Needs You did not load</b>Reload the page to fetch the triage module.</div>';
+    }
   }
 
   /* ---------- live heartbeat status (chunk 2 status board) ---------- */
@@ -1765,6 +1782,7 @@
   function buildCmdkItems(q) {
     const query = q.trim().toLowerCase();
     const all = [
+      { label: 'Needs You', kind: 'view', run: () => showTriage() },
       { label: 'Inbox', kind: 'view', run: () => showInbox() },
       { label: 'Mailbox', kind: 'view', run: () => showMail() },
       { label: 'Agent directory', kind: 'view', run: () => showAgents() },
@@ -2044,8 +2062,8 @@
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
       ({
-        inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns,
-        handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
+        runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes,
         tasks: showTasks, usage: showUsage,
       })[b.dataset.view]();
     }));

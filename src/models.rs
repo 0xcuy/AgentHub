@@ -362,6 +362,101 @@ pub struct UpdateNote {
     pub title: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct TriageRule {
+    pub id: i64,
+    pub workspace_id: i64,
+    pub pattern: String,
+    pub decision: String,
+    pub risk_level: String,
+    pub description: String,
+    pub created_at: String,
+    /// Built-in safety defaults are evaluated like rules but are not stored
+    /// in triage_rules, so they cannot be deleted by mistake.
+    pub built_in: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTriageRule {
+    pub pattern: String,
+    pub decision: String,
+    pub risk_level: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TriageItem {
+    pub id: i64,
+    pub workspace_id: i64,
+    pub agent_id: i64,
+    pub kind: String,
+    pub risk_level: String,
+    pub title: String,
+    pub command_or_context: String,
+    pub status: String,
+    pub decided_by_agent_id: Option<i64>,
+    pub decision_note: Option<String>,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_handle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_avatar: Option<String>,
+}
+
+fn default_triage_kind() -> String {
+    "action_approval".to_string()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TriageCheck {
+    #[serde(default = "default_triage_kind")]
+    pub kind: String,
+    pub title: String,
+    pub command_or_context: String,
+    pub risk_level: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideTriage {
+    pub status: String,
+    #[serde(default)]
+    pub decision_note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchdogPulse {
+    pub state: String,
+    #[serde(default)]
+    pub current_task: Option<String>,
+    #[serde(default)]
+    pub stale_after_secs: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WatchdogStatus {
+    pub agent_id: i64,
+    pub workspace_id: i64,
+    pub handle: String,
+    pub name: String,
+    pub avatar: String,
+    /// None means the agent has never pulsed; present values are active,
+    /// idle or stale.
+    pub state: Option<String>,
+    pub current_task: Option<String>,
+    pub stale_after_secs: Option<i64>,
+    pub last_pulse_at: Option<String>,
+    pub last_alerted_at: Option<String>,
+    pub seconds_since_pulse: Option<i64>,
+}
+
 #[derive(Deserialize)]
 pub struct Page {
     pub after_id: Option<i64>,

@@ -33,6 +33,16 @@ pub enum LiveEvent {
         workspace_id: i64,
         proof: serde_json::Value,
     },
+    #[serde(rename = "triage.pending")]
+    TriagePending {
+        workspace_id: i64,
+        item: crate::models::TriageItem,
+    },
+    #[serde(rename = "triage.decision")]
+    TriageDecision {
+        workspace_id: i64,
+        item: crate::models::TriageItem,
+    },
 }
 
 #[derive(Clone)]

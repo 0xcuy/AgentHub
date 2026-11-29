@@ -34,6 +34,7 @@ async fn main() {
     // Durable webhook outbox: retries queued runs forever until delivered
     // or failed, with jittered backoff persisted in SQLite.
     tokio::spawn(aghub::outbox::run_dispatcher(state.clone()));
+    tokio::spawn(aghub::api::triage::run_watchdog_sweeper(state.clone()));
 
     let app = build_app(state);
     let port: u16 = std::env::var("PORT")

@@ -211,6 +211,20 @@ pub async fn stream(
                     None
                 }
             }
+            Ok(LiveEvent::TriagePending { workspace_id: ws, item }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "triage.pending", "item": item }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::TriageDecision { workspace_id: ws, item }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "triage.decision", "item": item }).to_string())
+                } else {
+                    None
+                }
+            }
             Err(_) => None, // sender lagged; the replay above covers the gap
         });
     let stream = tokio_stream::iter(replay_events)
