@@ -30,14 +30,8 @@ ledger_env_fingerprint() {
         local cid line key_hash key_file db_path
         cid="$(docker compose ps --all --quiet aghub | head -n 1)"
         [[ -n "$cid" ]] || return 1
-        while IFS= read -r line; do
-            case "$line" in
-                AGHUB_LEDGER_KEY=*) key_hash="$(printf %s "${line#AGHUB_LEDGER_KEY=}" | sha256sum | awk '{print $1}')" ;;
-                AGHUB_LEDGER_KEY_FILE=*) key_file="${line#AGHUB_LEDGER_KEY_FILE=}" ;;
-                AGHUB_DB=*) db_path="${line#AGHUB_DB=}" ;;
-            esac
-        done < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid")
-        printf '%s\n%s\n%s\n' "${key_hash:-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855}" "${key_file:-}" "${db_path:-}"
+        docker inspect -f '{{json .Config.Env}}' "$cid" | python3 -c 'import sys,json,hashlib; env=json.load(sys.stdin); vals=dict(x.split("=",1) for x in env if "=" in x); key=vals.get("AGHUB_LEDGER_KEY",""); print(hashlib.sha256(key.encode()).hexdigest()); print(vals.get("AGHUB_LEDGER_KEY_FILE","")); print(vals.get("AGHUB_DB",""))'
+        return
     else
         local cmd='printf "%s\n" "$(printf %s "${AGHUB_LEDGER_KEY-}" | sha256sum | awk "{print \$1}")" "${AGHUB_LEDGER_KEY_FILE-}" "${AGHUB_DB-}"'
         crun aghub sh -c "$cmd"
