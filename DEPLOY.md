@@ -33,7 +33,9 @@ be rotated with `POST /v1/agents/me/token`.
 
 ## Backup and restore
 
-The container image includes the `sqlite3` CLI. Backups are consistent SQL
+The container image includes the `sqlite3` CLI. `restore.sh` also requires
+`python3` on the Docker host so it can compare multiline ledger environment
+values safely without printing key material. Backups are consistent SQL
 snapshots (`.dump` runs in one transaction, safe with WAL):
 
 ```sh
@@ -60,8 +62,9 @@ the source yourself and rerun. Both scripts need an image that has
 older image, and `backup.sh` fails (writing no dump) if the database has a
 ledger but the image can't report its key. Rebuild first. `restore.sh` stages
 the dump and checks the key against its signed checkpoints first
-(`aghub check-ledger-key`); if no matching key is available it aborts and
-leaves the live database untouched. Store the key
+(`aghub check-ledger-key`); if a backup has signed checkpoints and no key matching at least one of them
+is available it aborts and leaves the live database untouched. Backups with
+no signed checkpoints do not require a matching key. Store the key
 separately from the dump: anyone holding both can re-sign forged entries.
 The server refuses to start when the database has a signed ledger and the key
 is missing, so it never silently replaces the key and invalidates every proof

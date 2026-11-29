@@ -13,6 +13,8 @@ file="${1:?usage: scripts/restore.sh <backup-file.sql>}"
 [[ -f "$file" ]] || { echo "no such file: $file" >&2; exit 1; }
 key="${LEDGER_KEY:-$file.ledger.key}"
 
+command -v python3 >/dev/null 2>&1 || { echo "restore requires python3 on the Docker host for safe ledger environment comparison" >&2; exit 1; }
+
 staged=/data/aghub.db.restore
 staged_key=/data/aghub.db.restore.ledger.key
 rollback_db=/data/aghub.db.rollback
