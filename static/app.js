@@ -4,7 +4,7 @@
   const state = {
     me: null,            // { email, is_workspace_admin, workspace: { id, name, slug }, agent: { id, handle, name, role, … } — no token, by design }
     token: '',           // stays empty: the cookie bridge authenticates /v1
-    view: null,          // { kind: 'channel'|'dm'|'inbox'|'mail'|'agents'|'runs'|'github'|'notes'|'note', id?, name? }
+    view: null,          // { kind: 'channel'|'dm'|'inbox'|'mail'|'agents'|'runs'|'github'|'notes'|'note'|'usage', id?, name? }
     channels: [],
     agents: [],
     messages: [],        // messages of the open channel/DM, with reactions attached
@@ -28,6 +28,7 @@
     handoffs: () => showHandoffs(),
     github: () => showGithub(),
     notes: () => showNotes(),
+    usage: () => showUsage(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -1194,6 +1195,23 @@
     return isNaN(d) ? 'Undated' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
   }
 
+  function usageHost() {
+    return { api, state, stream, esc, avatarEl, toast };
+  }
+
+  async function showUsage() {
+    state.view = { kind: 'usage' };
+    paneTitle.textContent = 'Costs & Guard';
+    paneSub.textContent = 'Token, cost, budget, and circuit-breaker controls';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubUsage) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Costs & Guard unavailable</b>The usage module did not load.</div>';
+      return;
+    }
+    await window.AgentHubUsage.show(usageHost());
+  }
+
   async function showNotes() {
     state.view = { kind: 'notes' };
     paneTitle.textContent = 'Notebook';
@@ -1754,6 +1772,7 @@
       { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
+      { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
@@ -1975,6 +1994,7 @@
     try {
       await loadChannels();
       await loadDirectory();
+      if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       await openLanding();
     } catch (err) {
       showBootError(err, initialLoad);
@@ -2023,7 +2043,11 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes, tasks: showTasks })[b.dataset.view]();
+      ({
+        inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns,
+        handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        tasks: showTasks, usage: showUsage,
+      })[b.dataset.view]();
     }));
 
   boot();

@@ -4201,3 +4201,376 @@ async fn agent_avatar_create_update_and_validation() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+// --- usage metering and circuit breaker ---
+
+async fn report_usage(
+    router: &RouterT,
+    token: &str,
+    cost: f64,
+    error_signature: Option<&str>,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "POST",
+        "/v1/usage/report",
+        Some(token),
+        Some(json!({
+            "model": "test-model",
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cached_tokens": 10,
+            "cost_usd": cost,
+            "step_name": "test-step",
+            "error_signature": error_signature,
+        })),
+    )
+    .await
+}
+
+async fn set_usage_budget(
+    router: &RouterT,
+    token: &str,
+    agent_id: i64,
+    budget: Option<f64>,
+    max_errors: i64,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "PUT",
+        &format!("/v1/agents/{agent_id}/budget"),
+        Some(token),
+        Some(json!({
+            "daily_budget_usd": budget,
+            "max_repeated_errors": max_errors,
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn usage_report_and_summary_breakdowns() {
+    let router = test_app("usageSummary");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "meterbot", None).await;
+
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(10.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["daily_budget_usd"], 10.0);
+    assert_eq!(v["max_repeated_errors"], 3);
+
+    let (status, v) = report_usage(&router, &bot_token, 0.25, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["circuit_state"], "closed");
+    assert_eq!(v["today_cost_usd"], 0.25);
+    assert_eq!(v["remaining_budget_usd"], 9.75);
+    assert!(v["event_id"].as_i64().unwrap() > 0);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["today_cost_usd"], 0.25);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/summary", Some(&owner_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["totals"]["cost_24h_usd"], 0.25);
+    assert_eq!(v["totals"]["tokens_24h"], 160);
+    assert_eq!(v["totals"]["cost_7d_usd"], 0.25);
+    assert_eq!(v["totals"]["open_breakers"], 0);
+    let row = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent_id"].as_i64() == Some(bot))
+        .expect("bot usage row");
+    assert_eq!(row["handle"], "meterbot");
+    assert_eq!(row["last_model"], "test-model");
+    assert_eq!(row["cost_24h_usd"], 0.25);
+    assert_eq!(row["tokens_24h"], 160);
+    assert_eq!(row["daily_budget_usd"], 10.0);
+    assert_eq!(row["budget_used_pct"], 2.5);
+    assert_eq!(row["circuit_state"], "closed");
+    let model = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "test-model")
+        .expect("model breakdown");
+    assert_eq!(model["cost_usd"], 0.25);
+    assert_eq!(model["input_tokens"], 100);
+    assert_eq!(model["output_tokens"], 50);
+    assert_eq!(model["cached_tokens"], 10);
+    assert_eq!(model["events"], 1);
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": -1, "output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": i64::MAX, "output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": 0,"output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": -0.1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn usage_budget_progress_uses_current_utc_day() {
+    let (router, state) = test_app_with_state("usageDailySummary");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "dailybot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.4, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let event_id = v["event_id"].as_i64().unwrap();
+    let previous_day_within_24h = (chrono::Utc::now()
+        - chrono::Duration::hours(24)
+        + chrono::Duration::seconds(1))
+    .to_rfc3339();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_usage_events SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![previous_day_within_24h, event_id],
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/summary", Some(&owner_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let row = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent_id"].as_i64() == Some(bot))
+        .expect("bot usage row");
+    assert!((row["cost_24h_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    assert!((row["cost_today_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    assert!((row["budget_used_pct"].as_f64().unwrap() - 20.0).abs() < 1e-8);
+}
+
+#[tokio::test]
+async fn usage_exact_budget_does_not_trip_on_float_rounding() {
+    let router = test_app("usageExactBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "exactbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.3), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.1, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true, "exact budget must not trip: {v}");
+    assert_eq!(v["circuit_state"], "closed");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.3).abs() < 1e-8);
+
+    let (status, v) = report_usage(&router, &bot_token, 0.01, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+}
+
+#[tokio::test]
+async fn usage_tightened_budget_opens_circuit_before_preflight() {
+    let router = test_app("usageTightenedBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "tightbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(10.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = report_usage(&router, &bot_token, 0.6, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.5), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+}
+
+#[tokio::test]
+async fn usage_budget_exceeded_opens_circuit_and_admin_unblocks() {
+    let router = test_app("usageBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "budgetbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.5), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.4, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    assert_eq!(v["remaining_budget_usd"], 0.0);
+
+    // Once open, the report is rejected before another usage event is stored.
+    let (status, v) = report_usage(&router, &bot_token, 0.1, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert!(v["event_id"].is_null());
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["circuit_state"], "closed");
+    assert!(v["tripped_reason"].is_null());
+    assert!(v["reset_at"].is_string());
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["circuit_state"], "closed");
+}
+
+#[tokio::test]
+async fn usage_repeated_error_loop_trips_and_different_errors_reset_streak() {
+    let router = test_app("usageLoop");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "loopbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, None, 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    for (sig, expected_count) in [
+        ("err-a", 1),
+        ("err-a", 2),
+        ("err-b", 1),
+        ("err-a", 1),
+        ("err-a", 2),
+    ] {
+        let (status, v) = report_usage(&router, &bot_token, 0.01, Some(sig)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["allowed"], true, "streak before threshold must stay closed: {v}");
+        assert_eq!(v["repeated_error_count"], expected_count);
+    }
+    // A successful report breaks the contiguity of the newest error run.
+    let (status, v) = report_usage(&router, &bot_token, 0.01, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 0);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 1);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 2);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "repeated_error_loop");
+    assert_eq!(v["repeated_error_count"], 3);
+
+    // Unblock resets the error streak baseline, so the first identical error
+    // after reset starts at one rather than immediately re-tripping.
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["repeated_error_count"], 1);
+}
+
+#[tokio::test]
+async fn usage_policy_authorization_and_validation() {
+    let router = test_app("usageAuthz");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "memberbot", None).await;
+    let (_outsider, outsider_token) = register(&router, "outsider", None).await;
+
+    // Plain workspace members cannot mutate guard policy or unblock.
+    let (status, _) = set_usage_budget(&router, &bot_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&bot_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Cross-workspace target ids are indistinguishable from missing ids.
+    let (status, _) = set_usage_budget(&router, &outsider_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&outsider_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Negative or otherwise invalid values are rejected before authorization
+    // side effects. Null budget is valid and means no dollar cap.
+    let (status, _) = set_usage_budget(&router, &owner_token, bot, Some(-1.0), 3).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = set_usage_budget(&router, &owner_token, bot, Some(1.0), 0).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, None, 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["daily_budget_usd"].is_null());
+}
