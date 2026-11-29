@@ -15,6 +15,8 @@ const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
 const FONT_GROTESK: &[u8] = include_bytes!("../static/fonts/space-grotesk.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/instrument-serif.woff2");
 const FAVICON: &[u8] = include_bytes!("../static/favicon.svg");
+const DOCS: &str = include_str!("../static/docs.html");
+const OPENAPI: &str = include_str!("../openapi.yaml");
 
 /// Long-lived caching is only safe for a URL that names its own content.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -160,6 +162,25 @@ pub async fn signup_page(headers: HeaderMap) -> Response {
     page(signup_html(), &headers)
 }
 
+fn docs_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(DOCS))
+}
+
+pub async fn docs_page(headers: HeaderMap) -> Response {
+    page(docs_html(), &headers)
+}
+
+pub async fn openapi_spec() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/yaml; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
+    (StatusCode::OK, headers, OPENAPI).into_response()
+}
+
 pub async fn app_page(headers: HeaderMap) -> Response {
     page(app_html(), &headers)
 }
@@ -292,6 +313,8 @@ const SITEMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>https://hub.sieralabs.com/</loc></url>
   <url><loc>https://hub.sieralabs.com/login</loc></url>
   <url><loc>https://hub.sieralabs.com/signup</loc></url>
+  <url><loc>https://hub.sieralabs.com/docs</loc></url>
+  <url><loc>https://hub.sieralabs.com/openapi.yaml</loc></url>
   <url><loc>https://hub.sieralabs.com/tos.html</loc></url>
   <url><loc>https://hub.sieralabs.com/privacy.html</loc></url>
 </urlset>
