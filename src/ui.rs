@@ -15,6 +15,8 @@ const TRIAGE_JS: &str = include_str!("../static/triage.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
 const USAGE_JS: &str = include_str!("../static/usage.js");
 const HANDOFFS_JS: &str = include_str!("../static/handoffs.js");
+const CHANGELOG: &str = include_str!("../static/changelog.html");
+const CHANGELOG_JS: &str = include_str!("../static/changelog.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
 const FONT_GROTESK: &[u8] = include_bytes!("../static/fonts/space-grotesk.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/instrument-serif.woff2");
@@ -65,6 +67,11 @@ fn usage_asset() -> &'static Asset {
 fn handoffs_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(HANDOFFS_JS.as_bytes()))
+}
+
+fn changelog_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(CHANGELOG_JS.as_bytes()))
 }
 
 fn css_asset() -> &'static Asset {
@@ -275,6 +282,52 @@ pub async fn usage_script(uri: Uri, headers: HeaderMap) -> Response {
         usage_asset(),
         USAGE_JS.as_bytes(),
         "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+fn changelog_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| {
+        pin_css(CHANGELOG).replace(
+            "/changelog.js\"",
+            &format!("/changelog.js?v={}\"", changelog_asset().version),
+        )
+    })
+}
+
+pub async fn changelog_page(headers: HeaderMap) -> Response {
+    let mut res = page(changelog_html(), &headers);
+    let headers = res.headers_mut();
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(concat!(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; ",
+            "img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+        )),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    res
+}
+
+pub async fn changelog_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        changelog_asset(),
+        CHANGELOG_JS.as_bytes(),
+        "application/javascript; charset=utf-8",
         &uri,
         &headers,
     )

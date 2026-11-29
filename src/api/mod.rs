@@ -13,6 +13,7 @@ pub mod notes;
 pub mod proofs;
 pub mod reactions;
 pub mod runs;
+pub mod status;
 pub mod tasks;
 pub mod triage;
 pub mod ui;
@@ -28,6 +29,7 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 
 pub fn build_router(state: AppState) -> Router {
+    status::mark_started();
     Router::new()
         .merge(crate::api::tasks::router())
         .route("/", get(crate::ui::index))
@@ -48,6 +50,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
+        .route("/status", get(status::page))
+        .route("/status.js", get(status::script))
+        .route("/status.json", get(status::json))
         .route("/ui/signup", post(ui::signup))
         .route("/ui/login", post(ui::login))
         .route("/ui/logout", post(ui::logout))
@@ -180,9 +185,13 @@ pub async fn log_requests(
     res
 }
 
-// The pages use inline <script> and inline styles, so script-src and
-// style-src must allow 'unsafe-inline'; everything else is locked to 'self'.
+// Most pages use inline <script> and inline styles, so script-src and
+// style-src must allow 'unsafe-inline'. The public status page uses only
+// external scripts and therefore gets a stricter script policy.
 pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
+     connect-src 'self'; frame-ancestors 'none'";
+const STATUS_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; frame-ancestors 'none'";
 
@@ -216,15 +225,21 @@ async fn security_headers(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let strict_status_csp = req.uri().path() == "/status";
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.insert(
         header::STRICT_TRANSPORT_SECURITY,
         HeaderValue::from_static("max-age=31536000; includeSubDomains"),
     );
+    let csp = if strict_status_csp {
+        STATUS_CONTENT_SECURITY_POLICY
+    } else {
+        CONTENT_SECURITY_POLICY
+    };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        HeaderValue::from_static(csp),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(
