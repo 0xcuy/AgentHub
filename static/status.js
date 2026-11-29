@@ -50,23 +50,35 @@
     });
   }
 
-  function renderFailure() {
-    setBanner('down', 'Status endpoint unreachable');
-    lastChecked.textContent = `Last checked ${new Date().toLocaleString()} · request failed`;
-    uptimeValue.textContent = 'Unavailable';
-    latencyValue.textContent = 'Unavailable';
-    versionValue.textContent = 'Unavailable';
+  function renderNotChecked(title, detail, severity) {
+    setBanner(severity, title);
+    lastChecked.textContent = `Last checked ${new Date().toLocaleString()} · ${detail}`;
+    uptimeValue.textContent = 'Not checked';
+    latencyValue.textContent = 'Not checked';
+    versionValue.textContent = 'Not checked';
     document.querySelectorAll('[data-component-badge]').forEach((element) => {
-      element.classList.remove('degraded');
-      element.classList.add('down');
-      element.textContent = 'Unknown';
+      element.classList.remove('down');
+      element.classList.add('degraded');
+      element.textContent = 'Not checked';
     });
+  }
+
+  function renderFailure() {
+    renderNotChecked('Status endpoint unreachable', 'request failed', 'down');
   }
 
   async function refresh() {
     refreshButton.disabled = true;
     try {
       const response = await fetch('/status.json', { cache: 'no-store', headers: { Accept: 'application/json' } });
+      if (response.status === 429) {
+        renderNotChecked('Status checks temporarily rate limited', 'HTTP 429 · no health probe ran', 'degraded');
+        return;
+      }
+      if (!response.ok && response.status !== 503) {
+        renderNotChecked('Status endpoint unavailable', `HTTP ${response.status} · no health probe ran`, 'down');
+        return;
+      }
       const data = await response.json();
       render(data, response.status);
     } catch (_) {

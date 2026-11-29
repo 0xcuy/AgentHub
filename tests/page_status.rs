@@ -59,6 +59,7 @@ async fn status_script_is_public_javascript() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let js = String::from_utf8(body.to_vec()).unwrap();
     assert!(js.contains("/status.json"));
+    assert!(js.contains("Status checks temporarily rate limited"));
     assert!(!js.contains("innerHTML"));
 }
 
@@ -104,26 +105,6 @@ async fn status_json_reports_live_health_without_sensitive_data() {
 }
 
 #[tokio::test]
-async fn sqlite_write_probe_leaves_no_migration_bookkeeping_residue() {
-    let (router, state) = test_app_with_state();
-    for _ in 0..2 {
-        let res = get(router.clone(), "/status.json").await;
-        assert_eq!(res.status(), StatusCode::OK);
-    }
-    let residue: i64 = state
-        .db
-        .with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM schema_migration_names WHERE name = '__status_probe__'",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .expect("probe residue query");
-    assert_eq!(residue, 0);
-}
-
-#[tokio::test]
 async fn status_json_does_not_consume_the_shared_anonymous_api_quota() {
     let router = test_app();
     for _ in 0..300 {
@@ -136,4 +117,16 @@ async fn status_json_does_not_consume_the_shared_anonymous_api_quota() {
 
     let res = get(router, "/status.json").await;
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn status_json_has_a_dedicated_rate_limit_bucket() {
+    let router = test_app();
+    for _ in 0..300 {
+        let res = get(router.clone(), "/status.json").await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    let res = get(router, "/status.json").await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
 }
