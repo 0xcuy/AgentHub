@@ -6,6 +6,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migrations ./migrations
 COPY static ./static
+# Embedded into the binary by src/ui.rs (served at /openapi.yaml)
+COPY openapi.yaml ./
 RUN cargo build --release
 
 # --- runtime stage ---
