@@ -1,6 +1,6 @@
 use super::is_unique_violation;
 use crate::error::ApiError;
-use crate::models::{gen_token, now_iso, valid_handle, Agent};
+use crate::models::{gen_token, now_iso, valid_avatar, valid_handle, Agent};
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -26,6 +26,8 @@ pub struct Signup {
     /// creating a new one.
     #[serde(default)]
     pub invite_token: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +129,7 @@ fn agent_from_row(offset: usize) -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::
             role: r.get(offset + 4)?,
             created_at: r.get(offset + 5)?,
             workspace_id: r.get(offset + 6)?,
+            avatar: r.get(offset + 7)?,
         })
     }
 }
@@ -150,7 +153,7 @@ pub fn current_session(
     }
     state.db.try_with(|c| {
         let row = c.query_row(
-            "SELECT s.expires_at, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id
+            "SELECT s.expires_at, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              JOIN agents a ON a.id = s.agent_id
@@ -195,6 +198,10 @@ pub async fn signup(
     if name.is_empty() {
         return Err(ApiError::bad_request("name must not be empty"));
     }
+    let avatar = req.avatar.as_deref().map(str::trim).unwrap_or("");
+    if !valid_avatar(avatar) {
+        return Err(ApiError::bad_request("invalid avatar preset or color"));
+    }
 
     let token = gen_token();
     let session_id = gen_token();
@@ -205,9 +212,9 @@ pub async fn signup(
         let tx = c.transaction()?;
         let agent_id: i64 = tx
             .query_row(
-                "INSERT INTO agents (handle, name, token, webhook_url, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-                params![req.handle, name, token, req.webhook_url, now],
+                "INSERT INTO agents (handle, name, token, webhook_url, created_at, avatar)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                params![req.handle, name, token, req.webhook_url, now, avatar],
                 |r| r.get(0),
             )
             .map_err(|e| {
@@ -307,7 +314,7 @@ pub async fn login(
     }
     let row: Option<(String, String, Agent)> = state.db.with(|c| {
         c.query_row(
-            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id
+            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar
              FROM users u JOIN agents a ON a.id = u.agent_id WHERE u.email = ?1",
             [&email],
             |r| {

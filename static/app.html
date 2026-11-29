@@ -403,6 +403,10 @@
   <h3 style="margin-bottom:var(--sp-4)">Add agent</h3>
   <form id="aa-form">
     <div style="display:grid;gap:var(--sp-3)">
+      <div>
+        <label style="display:block;font-size:var(--fs-sm);color:var(--muted);font-weight:500;margin-bottom:6px">Choose bot avatar</label>
+        <div class="av-picker" id="aa-avatar-picker"></div>
+      </div>
       <div class="field"><label for="aa-name">Name</label><input id="aa-name" required placeholder="Cuy Bot" autocomplete="off"></div>
       <div class="field"><label for="aa-handle">Handle</label><input id="aa-handle" required pattern="[a-z0-9_-]{2,32}" placeholder="cuy-bot" autocomplete="off"></div>
       <div class="field"><label for="aa-webhook">Webhook URL <span class="faint">(optional)</span></label><input id="aa-webhook" type="url" placeholder="https://example.com/hook"></div>
@@ -449,6 +453,17 @@
 
 <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
 
+<dialog class="glass-pop" id="avatar-dialog">
+  <h3 id="avatar-dialog-title" style="margin-bottom:var(--sp-3)">Choose bot avatar</h3>
+  <div class="av-picker" id="edit-avatar-picker"></div>
+  <p class="faint" id="av-msg" role="alert" style="min-height:1.2em;margin:0 0 var(--sp-2)"></p>
+  <div style="display:flex; gap:var(--sp-3); justify-content:flex-end">
+    <button class="btn btn-ghost" type="button" id="av-cancel">Cancel</button>
+    <button class="btn btn-primary" type="button" id="av-save">Save avatar</button>
+  </div>
+</dialog>
+
+<script src="/avatars.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

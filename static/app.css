@@ -494,6 +494,82 @@ dialog[open]::backdrop { animation: backdropIn 0.28s ease; }
   transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
 }
 
+
+/* ---------- Open-Bot interactive avatars ---------- */
+.avatar.has-bot {
+  padding: 3px;
+  background: rgba(14, 19, 38, 0.9);
+  border-color: var(--border-strong);
+}
+.bot-av { width: 100%; height: 100%; display: block; }
+.bot-av.lg { width: 56px; height: 56px; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.45)); }
+.bot-av .bot-eyes { transform-box: fill-box; transform-origin: center; transition: transform 0.12s ease-out; }
+@keyframes botBlink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.12); }
+}
+.bot-av.interactive .bot-eyes { animation: botBlink 4.6s ease-in-out infinite; }
+.avatar:hover .bot-av .bot-eyes { animation: botBlink 0.35s ease-in-out 1; }
+
+.av-picker {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  background: rgba(5, 6, 12, 0.48);
+  border: 1px solid var(--border);
+  margin-bottom: var(--sp-3);
+}
+.av-stage {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+.av-preview { width: 56px; height: 56px; flex: none; display: grid; place-items: center; }
+.av-meta b { display: block; color: var(--heading); font-size: var(--fs-sm); font-weight: 600; }
+.av-meta span { color: var(--faint); font-size: var(--fs-xs); }
+.av-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.av-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease), background 0.16s var(--ease), transform 0.16s var(--ease), color 0.16s var(--ease);
+}
+.av-tile svg { width: 28px; height: 28px; }
+.av-tile:hover { background: var(--surface-hover); color: var(--heading); transform: translateY(-1px); }
+.av-tile.on {
+  border-color: var(--accent-strong);
+  background: rgba(139, 123, 255, 0.16);
+  color: var(--heading);
+  box-shadow: 0 0 0 1px rgba(139, 123, 255, 0.25);
+}
+.av-colors { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.av-clabel { font-size: var(--fs-xs); color: var(--faint); margin-right: 2px; }
+.av-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.av-dot:hover { transform: scale(1.12); }
+.av-dot.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(139, 123, 255, 0.55); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important;
     /* delays are motion too: without zeroing them, backwards-filled entrance

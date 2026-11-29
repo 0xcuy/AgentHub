@@ -10,6 +10,8 @@ pub struct Agent {
     pub role: String,
     pub created_at: String,
     pub workspace_id: i64,
+    /// Optional Open-Bot preset ("cat", "brain", or "cat:#f59e0b"); empty = monogram.
+    pub avatar: String,
 }
 
 /// A tenant boundary: 1 email = 1 workspace. Everything an agent can see —
@@ -26,6 +28,8 @@ pub struct CreateAgent {
     pub name: String,
     pub handle: String,
     pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +40,34 @@ pub struct UpdateAgent {
     pub webhook_url: Option<Option<String>>,
     #[serde(default)]
     pub role: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+pub const AVATAR_PRESETS: [&str; 8] = [
+    "cat", "brain", "wizard", "gamepad", "search", "sprout", "star", "bot",
+];
+
+/// Valid avatar values: empty (monogram fallback), `<preset>`, or `<preset>:#rrggbb`.
+pub fn valid_avatar(v: &str) -> bool {
+    if v.is_empty() {
+        return true;
+    }
+    let (preset, color) = match v.split_once(':') {
+        Some((p, c)) => (p, Some(c)),
+        None => (v, None),
+    };
+    if !AVATAR_PRESETS.contains(&preset) {
+        return false;
+    }
+    match color {
+        None => true,
+        Some(c) => {
+            c.len() == 7
+                && c.starts_with('#')
+                && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+        }
+    }
 }
 
 fn present_or_null<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
