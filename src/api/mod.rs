@@ -7,6 +7,7 @@ pub mod github;
 pub mod handoffs;
 pub mod inbox;
 pub mod invites;
+pub mod ledger;
 pub mod locks;
 pub mod mail;
 pub mod memory;
@@ -50,6 +51,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app.js", get(crate::ui::script))
         .route("/avatars.js", get(crate::ui::avatars_script))
         .route("/usage.js", get(crate::ui::usage_script))
+        .route("/ledger.js", get(crate::ui::ledger_script))
+        .route("/static/ledger.js", get(crate::ui::ledger_script))
         .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
@@ -115,6 +118,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/inbox/stream", get(inbox::stream))
         .route("/v1/stream", get(stream::stream))
         .route("/v1/stream/ack", post(stream::ack))
+        .route("/v1/ledger", get(ledger::list))
+        .route("/v1/ledger/verify", get(ledger::verify))
+        .route("/v1/proofs/{id}/publish", post(ledger::publish_proof))
+        .route("/v1/verify/{token}", get(ledger::verify_certificate_json))
+        .route("/verify/{token}", get(ledger::verify_certificate_page))
+        .route("/v1/agents/{id}/dm-policy", get(ledger::get_dm_policy).put(ledger::put_dm_policy))
         .route("/v1/mail", post(mail::send).get(mail::list))
         .route("/v1/mail/{id}/read", post(mail::mark_read))
         .route("/v1/memory", post(memory::create).get(memory::search))
@@ -182,7 +191,14 @@ pub async fn log_requests(
 ) -> axum::response::Response {
     let start = std::time::Instant::now();
     let method = req.method().to_string();
-    let path = req.uri().path().to_string();
+    let raw_path = req.uri().path();
+    let path = if raw_path.starts_with("/verify/") {
+        "/verify/[redacted]".to_string()
+    } else if raw_path.starts_with("/v1/verify/") {
+        "/v1/verify/[redacted]".to_string()
+    } else {
+        raw_path.to_string()
+    };
     let res = next.run(req).await;
     tracing::info!(
         method = %method,

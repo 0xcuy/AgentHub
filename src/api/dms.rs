@@ -1,5 +1,6 @@
 use super::messages::{map_message_row, MESSAGE_COLUMNS, MESSAGE_JOINS};
 use super::{extract_id, require_agent};
+use super::ledger::check_dm_permission_conn;
 use crate::error::ApiError;
 use crate::models::{
     now_iso, page_params, reply_snippet, CreateMessage, Message, MessageReply, Page,
@@ -48,6 +49,8 @@ pub async fn send(
     if input.body.trim().is_empty() {
         return Err(ApiError::bad_request("body must not be empty"));
     }
+
+
     let idem_key: Option<String> = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -78,6 +81,7 @@ pub async fn send(
                 return Ok((existing, Vec::new(), None));
             }
         }
+        check_dm_permission_conn(&tx, &agent, recipient_id)?;
         let reply_to = match input.reply_to_id {
             Some(reply_id) => {
                 let in_conversation: i64 = tx.query_row(

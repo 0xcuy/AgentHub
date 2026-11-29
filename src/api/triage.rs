@@ -447,22 +447,29 @@ pub async fn decide(
         }
     }
     let now = now_iso();
-    let updated = state.db.with(|c| {
-        c.execute(
+    let decided = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let changed = tx.execute(
             "UPDATE triage_items
              SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
              WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
             params![input.status, agent.id, input.decision_note, now, id, agent.workspace_id],
-        )
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        let item = item_by_id(&tx, agent.workspace_id, id)?;
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, agent.workspace_id, "triage.decided", Some(agent.id), Some("triage"), Some(&item.id.to_string()), serde_json::to_value(&item).unwrap_or_default())?;
+        tx.commit()?;
+        Ok(Some(item))
     })?;
-    if updated == 0 {
+    let Some(item) = decided else {
         let existing = state.db.with(|c| item_by_id(c, agent.workspace_id, id));
         if matches!(existing, Ok(ref item) if item.status != "pending") {
             return Err(ApiError::conflict("triage item was already decided"));
         }
         return Err(ApiError::not_found("triage item not found"));
-    }
-    let item = state.db.with(|c| item_by_id(c, agent.workspace_id, id))?;
+    };
     state.events.publish(LiveEvent::TriageDecision {
         workspace_id: agent.workspace_id,
         item: item.clone(),

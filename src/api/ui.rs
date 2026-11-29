@@ -281,6 +281,7 @@ pub async fn signup(
             "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'admin')",
             params![channel_id, agent_id, now],
         )?;
+        crate::api::ledger::append_genesis(&tx, &state.ledger_key, workspace_id)?;
         tx.commit()?;
         Ok((agent_id, workspace_id, ws_name, workspace_slug))
     })?;

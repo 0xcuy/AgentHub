@@ -30,6 +30,7 @@
     github: () => showGithub(),
     notes: () => showNotes(),
     usage: () => showUsage(),
+    ledger: () => showLedger(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -1229,6 +1230,19 @@
     await window.AgentHubUsage.show(usageHost());
   }
 
+  async function showLedger() {
+    state.view = { kind: 'ledger' };
+    paneTitle.textContent = 'Trust Ledger';
+    paneSub.textContent = 'Tamper-evident audit chain, DM policy, and proof certificates';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubLedger) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Trust Ledger unavailable</b>The ledger module did not load.</div>';
+      return;
+    }
+    await window.AgentHubLedger.show(usageHost());
+  }
+
   async function showNotes() {
     state.view = { kind: 'notes' };
     paneTitle.textContent = 'Notebook';
@@ -1791,6 +1805,7 @@
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
+      { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
@@ -2064,7 +2079,7 @@
       ({
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes,
-        tasks: showTasks, usage: showUsage,
+        tasks: showTasks, usage: showUsage, ledger: showLedger,
       })[b.dataset.view]();
     }));
 

@@ -135,7 +135,7 @@ LEFT JOIN handoffs h ON h.id = p.handoff_id
 LEFT JOIN agents ra ON ra.id = p.reviewed_by_agent_id";
 
 fn select_proof(
-    c: &mut rusqlite::Connection,
+    c: &rusqlite::Connection,
     id: i64,
     workspace_id: i64,
 ) -> Result<ProofCard, ApiError> {
@@ -333,7 +333,8 @@ pub async fn review(
     }
     let now = now_iso();
     let proof = state.db.try_with(|c| {
-        let changed = c.execute(
+        let tx = c.transaction()?;
+        let changed = tx.execute(
             "UPDATE proof_cards
              SET review_status = ?1, reviewed_by_agent_id = ?2, review_note = ?3, reviewed_at = ?4
              WHERE id = ?5 AND workspace_id = ?6",
@@ -349,7 +350,11 @@ pub async fn review(
         if changed == 0 {
             return Err(ApiError::not_found("proof card not found"));
         }
-        select_proof(c, id, agent.workspace_id)
+        let proof = select_proof(&tx, id, agent.workspace_id)?;
+        let ledger_kind = if proof.review_status == "verified" { "proof.verified" } else { "proof.needs_changes" };
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, proof.workspace_id, ledger_kind, Some(agent.id), Some("proof"), Some(&proof.id.to_string()), serde_json::to_value(&proof).unwrap_or_default())?;
+        tx.commit()?;
+        Ok(proof)
     })?;
     publish_proof(&state, &proof);
     Ok(Json(json!({ "proof": proof })))
