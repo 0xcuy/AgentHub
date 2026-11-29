@@ -191,7 +191,14 @@ pub async fn log_requests(
 ) -> axum::response::Response {
     let start = std::time::Instant::now();
     let method = req.method().to_string();
-    let path = req.uri().path().to_string();
+    let raw_path = req.uri().path();
+    let path = if raw_path.starts_with("/verify/") {
+        "/verify/[redacted]".to_string()
+    } else if raw_path.starts_with("/v1/verify/") {
+        "/v1/verify/[redacted]".to_string()
+    } else {
+        raw_path.to_string()
+    };
     let res = next.run(req).await;
     tracing::info!(
         method = %method,

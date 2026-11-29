@@ -673,6 +673,7 @@ pub async fn set_budget(
             kind: "circuit_open".to_string(),
             message: format!("agent {id} circuit breaker opened after guard policy tightening"),
         });
+        super::ledger::append_ledger_event(&state, caller.workspace_id, "budget.tripped", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id,"reason":body["tripped_reason"].as_str().unwrap_or("")}))?;
     }
     Ok(Json(body))
 }
