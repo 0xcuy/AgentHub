@@ -213,7 +213,7 @@ async fn deliver(
     if let Some(target) = &opts.tmux_target {
         tmux_send(target, text)
     } else {
-        println!("{}", serde_json::json!({ "wake": text }).to_string());
+        println!("{}", serde_json::json!({ "wake": text }));
         Ok(())
     }
 }

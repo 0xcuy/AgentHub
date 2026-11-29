@@ -58,6 +58,8 @@ fn reload(c: &rusqlite::Connection, id: i64) -> Result<Message, ApiError> {
     .map_err(ApiError::from)
 }
 
+type VisibleMessageRow = (Option<i64>, i64, Option<i64>, Option<i64>, Option<String>);
+
 struct VisibleMessage {
     sender_id: i64,
     /// The caller's role in the message's channel; None for DMs.
@@ -72,7 +74,7 @@ fn load_visible(
     agent: &Agent,
     id: i64,
 ) -> Result<VisibleMessage, ApiError> {
-    let row: Option<(Option<i64>, i64, Option<i64>, Option<i64>, Option<String>)> = c
+    let row: Option<VisibleMessageRow> = c
         .query_row(
             "SELECT msg.channel_id, msg.sender_id, msg.recipient_id, ch.workspace_id,
                     (SELECT role FROM channel_members WHERE channel_id = msg.channel_id AND agent_id = ?2)
