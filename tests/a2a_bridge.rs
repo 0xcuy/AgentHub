@@ -590,6 +590,10 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
     assert_eq!(status, StatusCode::OK);
     assert!(v.get("error").is_none(), "valid push config rejected: {v}");
     assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["reachability"],
+        "unverified-at-setup"
+    );
     assert!(!v.to_string().contains("secret-hook-token"));
 
     let (status, v) = call(
@@ -610,6 +614,14 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
     );
     assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
     assert_eq!(v["result"]["pushNotificationConfig"]["tokenMasked"], true);
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryError"],
+        Value::Null
+    );
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryAt"],
+        Value::Null
+    );
     assert!(
         !v.to_string().contains("secret-hook-token"),
         "token leaked in get: {v}"

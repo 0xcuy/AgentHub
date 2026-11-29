@@ -373,11 +373,20 @@ fn mock_handle(inner: &mut MockState, path: &str) -> GitHubResult {
                 message: "Not Found".into(),
             });
         }
-        if !inner.repos.contains_key(&key) {
-            return Err(GitHubApiError {
-                status: Some(404),
-                message: "Not Found".into(),
-            });
+        match inner.repos.get(&key) {
+            None => {
+                return Err(GitHubApiError {
+                    status: Some(404),
+                    message: "Not Found".into(),
+                });
+            }
+            Some(Err((status, message))) => {
+                return Err(GitHubApiError {
+                    status: Some(*status),
+                    message: message.clone(),
+                });
+            }
+            Some(Ok(_)) => {}
         }
         return Ok(inner
             .pulls

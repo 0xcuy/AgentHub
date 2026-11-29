@@ -62,6 +62,8 @@ struct A2aTaskRow {
     triage_item_id: Option<i64>,
     push_webhook_url: Option<String>,
     push_auth_token: Option<String>,
+    push_last_error: Option<String>,
+    push_last_attempt_at: Option<i64>,
     artifacts_json: String,
     request_text: String,
     created_at: i64,
@@ -520,7 +522,7 @@ fn extract_task_id(params: &Value) -> Option<String> {
 
 const A2A_COLS: &str = "id, workspace_id, target_agent_id, caller_agent_id, hub_task_id, \
     dm_message_id, context_id, state, triage_item_id, push_webhook_url, push_auth_token, \
-    artifacts_json, request_text, created_at, updated_at";
+    artifacts_json, request_text, created_at, updated_at, push_last_error, push_last_attempt_at";
 
 fn map_a2a_row(r: &rusqlite::Row) -> rusqlite::Result<A2aTaskRow> {
     Ok(A2aTaskRow {
@@ -539,6 +541,8 @@ fn map_a2a_row(r: &rusqlite::Row) -> rusqlite::Result<A2aTaskRow> {
         request_text: r.get(12)?,
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
+        push_last_error: r.get(15)?,
+        push_last_attempt_at: r.get(16)?,
     })
 }
 
@@ -1008,12 +1012,22 @@ async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::U
     .await
 }
 
+fn record_push_delivery(state: &AppState, task_id: &str, error: Option<&str>) {
+    let error = error.map(|e| e.chars().take(500).collect::<String>());
+    let _ = state.db.with(|c| {
+        c.execute(
+            "UPDATE a2a_tasks SET push_last_error = ?1, push_last_attempt_at = ?2 WHERE id = ?3",
+            params![error, now_unix(), task_id],
+        )
+    });
+}
+
 fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
     tokio::spawn(async move {
         let cfg = state.db.with(|c| {
             c.query_row(
                 "SELECT push_webhook_url, push_auth_token FROM a2a_tasks WHERE id = ?1",
-                [task_id],
+                [task_id.clone()],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
@@ -1031,6 +1045,7 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         let (client, url) = match pinned_webhook_client(&url).await {
             Ok(v) => v,
             Err(e) => {
+                record_push_delivery(&state, &task_id, Some(&e));
                 tracing::warn!(error = %e, "A2A push notification URL rejected");
                 return;
             }
@@ -1040,12 +1055,22 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
             req = req.bearer_auth(token);
         }
         match req.send().await {
-            Ok(res) if res.status().is_success() => {}
-            Ok(res) => tracing::warn!(status = %res.status(), "A2A push notification failed"),
-            Err(e) => tracing::warn!(
-                error = %crate::webhook_security::sanitized_transport_error(&e),
-                "A2A push notification failed"
-            ),
+            Ok(res) if res.status().is_success() => {
+                record_push_delivery(&state, &task_id, None);
+            }
+            Ok(res) => {
+                let error = format!("webhook returned HTTP {}", res.status());
+                record_push_delivery(&state, &task_id, Some(&error));
+                tracing::warn!(status = %res.status(), "A2A push notification failed");
+            }
+            Err(e) => {
+                let error = crate::webhook_security::sanitized_transport_error(&e);
+                record_push_delivery(&state, &task_id, Some(&error));
+                tracing::warn!(
+                    error = %error,
+                    "A2A push notification failed"
+                );
+            }
         }
     });
 }
@@ -1227,6 +1252,8 @@ fn message_send_inner(
         triage_item_id: None,
         push_webhook_url: None,
         push_auth_token: None,
+        push_last_error: None,
+        push_last_attempt_at: None,
         artifacts_json: "[]".to_string(),
         request_text: text.clone(),
         created_at: now,
@@ -1590,7 +1617,8 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
     };
     let updated = state.db.with(|c| {
         c.execute(
-            "UPDATE a2a_tasks SET push_webhook_url = ?1, push_auth_token = ?2, updated_at = ?3
+            "UPDATE a2a_tasks SET push_webhook_url = ?1, push_auth_token = ?2, updated_at = ?3,
+                push_last_error = NULL, push_last_attempt_at = NULL
              WHERE id = ?4 AND workspace_id = ?5",
             params![url, token, now_unix(), row.id, caller.workspace_id],
         )
@@ -1603,6 +1631,7 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
                 "pushNotificationConfig": {
                     "url": url,
                     "hasToken": token.is_some(),
+                    "reachability": "unverified-at-setup",
                 }
             }),
         ),
@@ -1631,6 +1660,13 @@ fn push_get_inner(state: &AppState, caller: &Agent, params: &Value, id: &Value) 
         Ok(row) => row,
         Err(response) => return response,
     };
+    let reachability = if row.push_last_attempt_at.is_none() {
+        "unverified-at-setup"
+    } else if row.push_last_error.is_some() {
+        "unreachable-last-delivery"
+    } else {
+        "reachable-last-delivery"
+    };
     rpc_result(
         id,
         json!({
@@ -1639,6 +1675,9 @@ fn push_get_inner(state: &AppState, caller: &Agent, params: &Value, id: &Value) 
                 "url": url,
                 "hasToken": row.push_auth_token.as_ref().is_some_and(|t| !t.is_empty()),
                 "tokenMasked": row.push_auth_token.as_ref().is_some_and(|t| !t.is_empty()),
+                "reachability": reachability,
+                "lastDeliveryError": row.push_last_error,
+                "lastDeliveryAt": row.push_last_attempt_at.map(iso_from_unix),
             })),
         }),
     )

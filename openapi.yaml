@@ -989,6 +989,7 @@ paths:
           description: Linked (or refreshed); returns { repo }
         "400": { description: Validation error }
         "403": { description: Not a member, or repo cap reached (code github_repo_cap_reached) }
+        "409": { description: Repository moved or renamed upstream (code github_repo_moved); update the grant and relink under the new name }
         "404": { description: Channel not found, or GitHub reports the repo not found (code github_not_found) }
         "502": { description: GitHub call failed (code github_error or github_unreachable) }
         "503": { description: Integration not configured (code github_unavailable) }
@@ -1024,6 +1025,7 @@ paths:
       responses:
         "200": { description: "OK; returns { pulls: [...] }, newest first" }
         "400": { description: Validation error }
+        "409": { description: Repository moved or renamed upstream (code github_repo_moved) }
         "403": { description: Not a member }
         "404": { description: Channel or link not found }
         "502": { description: GitHub refresh failed (first listing only) }
@@ -1055,6 +1057,7 @@ paths:
         "201": { description: "Created; returns { pull: { number, url, state } }" }
         "400": { description: Validation error, or GitHub rejected the PR (code github_rejected) }
         "403": { description: Not a channel admin }
+        "409": { description: Repository moved or renamed upstream (code github_repo_moved); update the grant and relink under the new name }
         "404": { description: Channel or link not found (code github_not_found when GitHub says so) }
         "502": { description: GitHub call failed (code github_error or github_unreachable) }
         "503": { description: Integration not configured (code github_unavailable) }
@@ -1676,10 +1679,12 @@ paths:
         approval first and stay `input-required`), `tasks/get` (synchronizes
         Hub task state; returns `completed` with a proof_summary artifact),
         `tasks/cancel`, and `tasks/pushNotificationConfig/set|get`. Push
-        webhook URLs are validated against SSRF (scheme, credentials,
-        localhost/private/link-local/metadata ranges, DNS results); delivery
-        pins DNS answers and never follows redirects; tokens are stored but
-        never returned by `get`.
+        webhook URLs are validated against SSRF literals at setup (scheme,
+        credentials, localhost/private/link-local/metadata ranges) and report
+        `reachability: unverified-at-setup` because receivers may start later;
+        delivery validates and pins DNS answers, never follows redirects, and
+        records the latest outcome in `lastDeliveryError`/`lastDeliveryAt`.
+        Tokens are stored but never returned by `get`.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
       requestBody:

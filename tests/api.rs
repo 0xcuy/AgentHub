@@ -2266,6 +2266,38 @@ async fn github_revoked_links_are_redacted_unlinkable_and_count_toward_cap() {
     assert_eq!(status, StatusCode::OK, "{v}");
 }
 
+
+#[tokio::test]
+async fn github_pull_refresh_surfaces_repository_moves() {
+    let (router, mock) = github_app("gh-move-refresh");
+    mock.set_repo("acme", "api", json!({ "default_branch": "main" }));
+    let (chan, t1, _, _, _) = github_setup(&router).await;
+    let repos_uri = format!("/v1/channels/{chan}/github/repos");
+    let (status, v) = call(
+        &router,
+        "POST",
+        &repos_uri,
+        Some(&t1),
+        Some(json!({ "owner": "acme", "name": "api" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let repo_id = v["repo"]["id"].as_i64().unwrap();
+
+    mock.set_repo_error("acme", "api", 301, "Moved Permanently");
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("{repos_uri}/{repo_id}/pulls"),
+        Some(&t1),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "github_repo_moved");
+    assert!(v["error"]["message"].as_str().unwrap().contains("AGHUB_GITHUB_REPO_GRANTS"));
+}
+
 #[tokio::test]
 async fn github_pulls_cache_filters_and_ttl_refresh() {
     let (router, mock) = github_app("gh-pulls");

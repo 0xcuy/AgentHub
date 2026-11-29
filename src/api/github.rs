@@ -551,6 +551,12 @@ pub async fn list_pulls(
                 }
             }
             Err(e) => {
+                if matches!(e.status, Some(status) if (300..400).contains(&status)) {
+                    // A moved repository needs operator action; serving stale
+                    // cache here would hide the relinking instructions from
+                    // users who only browse pull requests.
+                    return Err(github_error("could not refresh pull requests", &what, e));
+                }
                 tracing::warn!(error = %e, repo = %what, "github pull refresh failed; serving cached");
             }
         }
