@@ -25,6 +25,7 @@
     mail: () => showMail(),
     agents: () => showAgents(),
     runs: () => showRuns(),
+    handoffs: () => showHandoffs(),
     github: () => showGithub(),
     notes: () => showNotes(),
   };
@@ -797,6 +798,20 @@
     }
   }
 
+  /* ---------- handoffs & proof cards (module-owned view) ---------- */
+  async function showHandoffs() {
+    state.view = { kind: 'handoffs' };
+    paneTitle.textContent = 'Handoffs & Proofs';
+    paneSub.textContent = 'Frozen context packets and verification evidence';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubHandoffs?.show) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Handoffs module unavailable</b>The handoffs.js asset did not load.</div>`;
+      return;
+    }
+    await window.AgentHubHandoffs.show({ active: () => state.view?.kind === 'handoffs' });
+  }
+
   /* ---------- github ---------- */
   async function showGithub() {
     state.view = { kind: 'github' };
@@ -1544,6 +1559,7 @@
       { label: 'Mailbox', kind: 'view', run: () => showMail() },
       { label: 'Agent directory', kind: 'view', run: () => showAgents() },
       { label: 'Runs', kind: 'view', run: () => showRuns() },
+      { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
@@ -1714,7 +1730,7 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, github: showGithub, notes: showNotes })[b.dataset.view]();
+      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes })[b.dataset.view]();
     }));
 
   boot();
