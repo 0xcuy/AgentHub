@@ -15,6 +15,7 @@ key="${LEDGER_KEY:-$file.ledger.key}"
 
 staged=/data/aghub.db.restore
 staged_key=/data/aghub.db.restore.ledger.key
+rollback_db=/data/aghub.db.rollback
 crun() { docker compose run --rm -T --entrypoint "" "$@"; }
 # `timeout` bounds every binary call: an image that predates
 # check-ledger-key would otherwise start a long-lived server.
@@ -22,6 +23,18 @@ check_key() {
     local opts=()
     while [[ $# -gt 0 && $1 == -e ]]; do opts+=("$1" "$2"); shift 2; done
     crun "${opts[@]}" aghub timeout 60 /usr/local/bin/aghub check-ledger-key "$@"
+}
+
+dest=""
+key_replaced=0
+db_replaced=0
+rollback_key() {
+    # A replacement key is valid only together with the replacement database.
+    # If the database swap does not complete, put the original key back before
+    # the exit trap restarts the service.
+    if [[ "$key_replaced" == 1 && "$db_replaced" == 0 ]]; then
+        crun -e DEST="$dest" aghub sh -c 'if [ -f "$DEST.pre-restore" ]; then mv -f "$DEST.pre-restore" "$DEST"; else rm -f "$DEST"; fi' || true
+    fi
 }
 abort() {
     crun aghub sh -c "rm -f $staged $staged-wal $staged-shm $staged_key" || true
@@ -37,13 +50,14 @@ if [[ "$probe" != "check-ledger-key supported" ]]; then
 fi
 dest="$(check_key --key-path)"
 
-# From here on the service is stopped; always bring it back on exit.
+# From here on the service is stopped; always bring it back on exit, after
+# rolling back a replacement key when the database replacement did not happen.
 docker compose stop aghub
-trap 'docker compose start aghub >/dev/null 2>&1 || echo "warning: could not restart aghub" >&2' EXIT
+trap 'rollback_key; docker compose start aghub >/dev/null 2>&1 || echo "warning: could not restart aghub" >&2' EXIT
 
 # Stage next to the live files; inputs are streamed over stdin so host-side
 # owner-only permissions don't matter in the container.
-crun aghub sh -c "rm -f $staged $staged-wal $staged-shm $staged_key && sqlite3 $staged" < "$file"
+crun aghub sh -c "rm -f $staged $staged-wal $staged-shm $staged_key $rollback_db && sqlite3 $staged" < "$file"
 
 if check_key "$staged"; then
     echo "the server's current ledger key matches the backup; keeping it"
@@ -65,16 +79,32 @@ else
     crun -e DEST="$dest" aghub sh -c \
         'umask 077 && { [ ! -f "$DEST" ] || cp -p "$DEST" "$DEST.pre-restore"; } && cp '"$staged_key"' "$DEST.restore-tmp" && mv -f "$DEST.restore-tmp" "$DEST"' \
         || abort "cannot write ledger key to $dest"
+    key_replaced=1
     # Confirm the key startup will load (no overrides) now matches.
     if ! check_key "$staged"; then
-        crun -e DEST="$dest" aghub sh -c '[ ! -f "$DEST.pre-restore" ] || mv -f "$DEST.pre-restore" "$DEST"' || true
-        abort "installed key at $dest still does not verify; previous key put back"
+        abort "installed key at $dest still does not verify; previous key restored"
     fi
     echo "ledger key installed at $dest (previous key kept as $dest.pre-restore)"
 fi
 
-crun aghub sh -c "rm -f /data/aghub.db /data/aghub.db-wal /data/aghub.db-shm $staged_key \
-    && mv $staged /data/aghub.db && echo 'restore complete'"
+# Replace the database with rollback of both halves in mind. The first compose
+# command restores the original database itself if moving the staged file into
+# place fails; the shell-level trap restores the original key whenever this
+# command fails before the database replacement completed.
+if ! crun aghub sh -c "
+    if [ -f /data/aghub.db ]; then mv /data/aghub.db $rollback_db || exit 1; fi
+    if mv $staged /data/aghub.db; then
+        rm -f $rollback_db /data/aghub.db-wal /data/aghub.db-shm $staged_key 2>/dev/null || true
+        echo 'restore complete'
+    else
+        [ ! -f $rollback_db ] || mv -f $rollback_db /data/aghub.db
+        exit 1
+    fi
+"; then
+    abort "cannot replace the live database; original database and ledger key restored"
+fi
+db_replaced=1
+
 docker compose start aghub
 trap - EXIT
 docker compose ps
