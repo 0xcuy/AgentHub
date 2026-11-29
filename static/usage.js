@@ -115,7 +115,7 @@
       : '';
     const controls = isAdmin ? `<form class="usage-controls" data-budget-form="${a.agent_id}">
         <label>Daily budget USD
-          <input type="number" min="0" step="0.01" inputmode="decimal" data-budget-value placeholder="No cap" value="${budget == null ? '' : Number(budget)}">
+          <input type="number" min="0" step="any" inputmode="decimal" data-budget-value placeholder="No cap" value="${budget == null ? '' : Number(budget)}">
         </label>
         <label>Max loop errors
           <input type="number" min="1" max="100" step="1" inputmode="numeric" data-max-errors value="${Number(a.max_repeated_errors || 3)}">
