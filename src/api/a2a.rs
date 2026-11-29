@@ -810,8 +810,8 @@ fn insert_message_task_dispatch(
     let run_ids = crate::triggers::enqueue_runs(tx, msg_id, &[row.target_agent_id], "message")?;
     let title = format!("A2A request from @{caller_handle}");
     let description = format!(
-        "Private A2A request for @{target_handle}. The request text is delivered in the direct message; context {}",
-        row.context_id
+        "Private A2A request for @{target_handle}. The request text is delivered in the direct message; A2A task {}; context {}",
+        row.id, row.context_id
     );
     let hub_task_id: i64 = tx.query_row(
         "INSERT INTO tasks
@@ -1463,7 +1463,15 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
     };
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let (mut row, events, sync_changed) = sync_task_row(&tx, row)?;
+        // Cancellation must not be the trigger that first dispatches an
+        // approved input-required task. Only already-dispatched rows need the
+        // Hub-state sync here (notably to preserve a completed proof).
+        let should_sync = row.hub_task_id.is_some();
+        let (mut row, events, sync_changed) = if should_sync {
+            sync_task_row(&tx, row)?
+        } else {
+            (row, SyncEvents::default(), false)
+        };
         let terminal = matches!(row.state.as_str(), "completed" | "failed");
         let mut canceled_now = false;
         if !terminal && row.state != "canceled" {
