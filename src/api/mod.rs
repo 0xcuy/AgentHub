@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod briefs;
 pub mod channels;
 pub mod dms;
 pub mod github;
@@ -32,6 +33,7 @@ pub fn build_router(state: AppState) -> Router {
     status::mark_started();
     Router::new()
         .merge(crate::api::tasks::router())
+        .merge(crate::api::briefs::router())
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))
@@ -48,6 +50,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
+        .route("/briefs.js", get(crate::ui::briefs_script))
+        .route("/static/briefs.js", get(crate::ui::briefs_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/status", get(status::page))

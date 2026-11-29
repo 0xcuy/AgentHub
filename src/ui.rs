@@ -15,6 +15,7 @@ const TRIAGE_JS: &str = include_str!("../static/triage.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
 const USAGE_JS: &str = include_str!("../static/usage.js");
 const HANDOFFS_JS: &str = include_str!("../static/handoffs.js");
+const BRIEFS_JS: &str = include_str!("../static/briefs.js");
 const CHANGELOG: &str = include_str!("../static/changelog.html");
 const CHANGELOG_JS: &str = include_str!("../static/changelog.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
@@ -69,6 +70,11 @@ fn handoffs_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(HANDOFFS_JS.as_bytes()))
 }
 
+fn briefs_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(BRIEFS_JS.as_bytes()))
+}
+
 fn changelog_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(CHANGELOG_JS.as_bytes()))
@@ -102,6 +108,10 @@ fn app_html() -> &'static str {
         .replace(
             "/usage.js\"",
             &format!("/usage.js?v={}\"", usage_asset().version),
+        )
+        .replace(
+            "/briefs.js\"",
+            &format!("/briefs.js?v={}\"", briefs_asset().version),
         )
     })
 }
@@ -341,6 +351,16 @@ pub async fn handoffs_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         handoffs_asset(),
         HANDOFFS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn briefs_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        briefs_asset(),
+        BRIEFS_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

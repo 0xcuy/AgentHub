@@ -1128,6 +1128,87 @@ paths:
         "200": { description: "OK; returns { invites: [ { token, workspace_id, created_by, expires_at, used_at, created_at, status: active|used|expired, link } ] }, newest first" }
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace admin }
+  /v1/tasks/{id}/brief:
+    get:
+      summary: Aggregate a ready-to-work task brief
+      description: >
+        Returns one workspace-scoped JSON package containing the task, related
+        memories (embedding/vector when configured, FTS/LIKE fallback otherwise),
+        recent thread messages, active file locks, related approvals and triage
+        items, budget/circuit state, related handoffs/proofs, and work traces.
+        Cross-workspace task ids answer 404.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: Aggregated brief
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+                  related_memories: { type: array, items: { type: object } }
+                  recent_thread: { type: array, items: { type: object } }
+                  active_locks: { type: array, items: { type: object } }
+                  approvals: { type: object }
+                  budget: { type: object }
+                  handoffs: { type: array, items: { type: object } }
+                  proofs: { type: array, items: { type: object } }
+                  traces: { type: array, items: { $ref: "#/components/schemas/WorkTrace" } }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Unknown or cross-workspace task }
+  /v1/tasks/{id}/traces:
+    post:
+      summary: Attach a structured work trace to a task
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkTraceInput" }
+      responses:
+        "201": { description: "Created; returns trace" }
+        "400": { description: Empty or oversized trace payload }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Unknown or cross-workspace task }
+    get:
+      summary: List work traces attached to a task, newest first
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: "OK; returns { traces, count }" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Unknown or cross-workspace task }
+  /v1/handoffs/{id}/trace:
+    post:
+      summary: Attach a structured work trace to a frozen handoff packet
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkTraceInput" }
+      responses:
+        "201": { description: "Created; returns trace" }
+        "400": { description: Empty or oversized trace payload }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Unknown or cross-workspace handoff }
+    get:
+      summary: List work traces attached to a handoff, newest first
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: "OK; returns { traces, count }" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Unknown or cross-workspace handoff }
   /v1/handoffs:
     post:
       summary: Create a frozen context handoff packet
@@ -1502,6 +1583,50 @@ components:
         expires_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
         remaining_secs: { type: integer, description: "Seconds until expiry; 0 on plain row reads, computed on conflict responses" }
+    WorkTraceInput:
+      type: object
+      required: [summary]
+      properties:
+        summary: { type: string, maxLength: 4000 }
+        files_read:
+          type: array
+          maxItems: 100
+          items: { type: string, maxLength: 500 }
+        commands_run:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [cmd, exit_code]
+            properties:
+              cmd: { type: string, maxLength: 1000 }
+              exit_code: { type: integer }
+              note: { type: string, maxLength: 1000 }
+        decisions:
+          type: array
+          maxItems: 100
+          items: { type: string, maxLength: 1000 }
+        failed_attempts:
+          type: array
+          maxItems: 100
+          items: { type: string, maxLength: 1000 }
+        next_hypothesis: { type: string, maxLength: 2000 }
+    WorkTrace:
+      type: object
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        agent_id: { type: integer }
+        agent_handle: { type: string }
+        task_id: { type: integer, nullable: true }
+        handoff_id: { type: integer, nullable: true }
+        summary: { type: string }
+        files_read: { type: array, items: { type: string } }
+        commands_run: { type: array, items: { type: object } }
+        decisions: { type: array, items: { type: string } }
+        failed_attempts: { type: array, items: { type: string } }
+        next_hypothesis: { type: string }
+        created_at: { type: integer, description: Unix timestamp }
     Task:
       type: object
       properties:
