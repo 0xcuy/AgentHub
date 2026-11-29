@@ -185,6 +185,20 @@ pub async fn stream(
                     None
                 }
             }
+            Ok(LiveEvent::Handoff { workspace_id: ws, handoff }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "handoff", "handoff": handoff }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::ProofCard { workspace_id: ws, proof }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "proof_card", "proof": proof }).to_string())
+                } else {
+                    None
+                }
+            }
             Ok(LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message }) => {
                 if ws == workspace_id {
                     Some(serde_json::json!({

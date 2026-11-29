@@ -4321,7 +4321,19 @@ async fn usage_report_and_summary_breakdowns() {
         "/v1/usage/report",
         Some(&bot_token),
         Some(json!({
-            "model": "test-model", "input_tokens": 0, "output_tokens": 0,
+            "model": "test-model", "input_tokens": i64::MAX, "output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": 0,"output_tokens": 0,
             "cached_tokens": 0, "cost_usd": -0.1
         })),
     )
