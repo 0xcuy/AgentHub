@@ -1530,11 +1530,14 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
 }
 
 async fn validate_push_url(raw: &str) -> Result<String, String> {
-    crate::webhook_security::validate_webhook_url(
+    // Store-time validation is literal-only, matching agent webhooks: DNS is
+    // validated and pinned again at delivery. Requiring a resolvable receiver
+    // here would make notification setup ordering-dependent when the receiver
+    // starts after the task.
+    crate::webhook_security::validate_webhook_url_literal(
         raw,
         crate::webhook_security::allow_private_webhooks_from_env(),
     )
-    .await
 }
 
 fn extract_push_config(params: &Value) -> Result<(String, String, Option<String>), String> {

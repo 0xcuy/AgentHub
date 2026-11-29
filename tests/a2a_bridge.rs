@@ -551,6 +551,28 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
         assert_eq!(v["error"]["data"]["code"], "invalid_webhook_url");
     }
 
+    // A receiver need not exist in DNS yet; setup often happens before the
+    // receiver starts. Delivery still validates and pins DNS at send time.
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc(
+            "tasks/pushNotificationConfig/set",
+            json!({
+                "id": task["id"],
+                "pushNotificationConfig": { "url": "https://receiver-not-started.invalid/hook" }
+            }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        v.get("error").is_none(),
+        "not-yet-resolvable receiver rejected: {v}"
+    );
+
     let (status, v) = call(
         &app,
         "POST",
