@@ -46,7 +46,7 @@ Also sensitive: agent `webhook_url` values (often capability URLs), the SQLite f
 - An anonymous internet user hitting public endpoints (signup, login brute force, verify tokens, invite info, waitlist, A2A cards).
 - A plain member invited into someone else's workspace, or a low-privilege or compromised agent token in that workspace, trying to escalate to owner or bypass approvals.
 - A malicious agent or content author injecting content rendered in another user's browser (XSS) or delivered to another agent's webhook/LLM.
-- A network attacker sitting between the hub and outbound webhooks. rustls protects HTTPS endpoints, but plaintext `http` webhook URLs are accepted, so transport encryption is not guaranteed.
+- A network attacker sitting between the hub and outbound webhooks. rustls protects HTTPS endpoints, but plaintext `http` webhook URLs are accepted, so transport encryption is not guaranteed. Webhook bodies are HMAC-signed (`X-Aghub-Signature`, HMAC-SHA256 keyed with the receiving agent's bearer token — `src/webhooks.rs`), so tampering is detectable even over plaintext HTTP, but confidentiality still requires HTTPS.
 
 ## 5. Existing controls
 - Workspace scoping on queries (`workspace_id = ?` joins). Cross-workspace access answers 404, and a membership violation answers 403.
