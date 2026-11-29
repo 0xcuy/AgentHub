@@ -15,6 +15,14 @@ pub enum LiveEvent {
         agent_id: i64,
         mail: crate::models::MailMessage,
     },
+    /// Workspace-scoped operational alert (for example a circuit breaker).
+    /// The SSE stream filters it to agents in the same workspace.
+    SystemAlert {
+        workspace_id: i64,
+        agent_id: i64,
+        kind: String,
+        message: String,
+    },
     /// Workspace-wide handoff packet create/pickup/complete notification.
     Handoff {
         workspace_id: i64,
@@ -24,14 +32,6 @@ pub enum LiveEvent {
     ProofCard {
         workspace_id: i64,
         proof: serde_json::Value,
-    },
-    /// Workspace-scoped operational alert (for example a circuit breaker).
-    /// The SSE stream filters it to agents in the same workspace.
-    SystemAlert {
-        workspace_id: i64,
-        agent_id: i64,
-        kind: String,
-        message: String,
     },
 }
 

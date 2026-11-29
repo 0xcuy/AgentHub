@@ -63,8 +63,6 @@ fn map_policy_row(r: &rusqlite::Row) -> rusqlite::Result<GuardPolicy> {
     })
 }
 
-const MAX_REPORT_TOKENS: i64 = 100_000_000;
-
 const POLICY_COLS: &str =
     "daily_budget_usd, max_repeated_errors, circuit_state, tripped_reason, tripped_at, reset_at";
 
@@ -180,16 +178,8 @@ fn validate_report(input: &UsageReport) -> Result<(), ApiError> {
     if input.model.trim().is_empty() || input.model.chars().count() > 120 {
         return Err(ApiError::bad_request("model must be 1-120 characters"));
     }
-    if input.input_tokens < 0
-        || input.output_tokens < 0
-        || input.cached_tokens < 0
-        || input.input_tokens > MAX_REPORT_TOKENS
-        || input.output_tokens > MAX_REPORT_TOKENS
-        || input.cached_tokens > MAX_REPORT_TOKENS
-    {
-        return Err(ApiError::bad_request(
-            "token counts must be non-negative and at most 100000000 per report",
-        ));
+    if input.input_tokens < 0 || input.output_tokens < 0 || input.cached_tokens < 0 {
+        return Err(ApiError::bad_request("token counts must be non-negative"));
     }
     if !input.cost_usd.is_finite() || input.cost_usd < 0.0 {
         return Err(ApiError::bad_request(

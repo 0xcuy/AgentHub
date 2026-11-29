@@ -1772,8 +1772,8 @@
       { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
-      { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
+      { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -2043,7 +2043,11 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes, tasks: showTasks, usage: showUsage })[b.dataset.view]();
+      ({
+        inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns,
+        handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        tasks: showTasks, usage: showUsage,
+      })[b.dataset.view]();
     }));
 
   boot();
