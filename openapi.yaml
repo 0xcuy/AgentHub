@@ -1486,6 +1486,20 @@ components:
       type: http
       scheme: bearer
   schemas:
+    FileLock:
+      type: object
+      description: An advisory reservation on a repository path with a TTL; expired locks are ignored by listing and cannot be released.
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        agent_id: { type: integer }
+        agent_handle: { type: string }
+        repo: { type: string }
+        path_pattern: { type: string, description: "File or directory path this lock reserves" }
+        reason: { type: string, nullable: true }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        remaining_secs: { type: integer, description: "Seconds until expiry; 0 on plain row reads, computed on conflict responses" }
     Task:
       type: object
       properties:
