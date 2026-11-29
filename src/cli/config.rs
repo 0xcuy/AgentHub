@@ -108,17 +108,17 @@ impl Config {
             }
         }
         let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("cannot chmod {} before writing: {e}", path.display()))?;
-        }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
+            .truncate(false)
             .mode(0o600)
             .open(path)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("cannot chmod {} before writing: {e}", path.display()))?;
+        file.set_len(0)
+            .map_err(|e| format!("cannot truncate {}: {e}", path.display()))?;
         file.write_all(body.as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))

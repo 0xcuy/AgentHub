@@ -474,6 +474,18 @@ fn config_save_does_not_chmod_existing_shared_profile_directory() {
             std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        assert!(aghub::cli::config::Config::save(
+            &shared,
+            &aghub::cli::config::Config {
+                url: "http://127.0.0.1:3092".into(),
+                token: "secret".into(),
+            },
+        )
+        .is_err());
+        assert_eq!(
+            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
     let _ = std::fs::remove_dir_all(&root);
 }
