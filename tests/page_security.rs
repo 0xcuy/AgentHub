@@ -19,7 +19,7 @@ impl Drop for TestServer {
 
 #[tokio::test]
 async fn security_page_served_with_security_headers_and_honest_claims() {
-    let binary = option_env!("CARGO_BIN_EXE_aghub").expect("aghub binary path");
+    let binary = env!("CARGO_BIN_EXE_aghub");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
     let port = listener.local_addr().expect("local addr").port();
     drop(listener);
