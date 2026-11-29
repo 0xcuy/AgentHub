@@ -746,3 +746,119 @@ async fn client_resolve_and_flows() {
     let hits = bob_client.recall("password root vps", 10).await.unwrap();
     assert_eq!(hits.len(), 1, "recall hits: {hits:?}");
 }
+
+// ---- aghub listen: wake gateway ----
+
+use aghub::cli::listen::{self, ListenOptions};
+use std::collections::HashSet;
+
+#[test]
+fn listen_args_parse_flags_and_defaults() {
+    let args: Vec<String> = ["listen", "--run", "echo hi", "--types", "task,mail", "--once", "--json"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let opts = listen::parse_listen_args(&args[1..]).unwrap();
+    assert_eq!(opts.run, "echo hi");
+    assert_eq!(opts.types.as_deref(), Some("task,mail"));
+    assert!(opts.once);
+    assert!(opts.json);
+    assert_eq!(opts.debounce, Duration::from_secs(20), "default debounce");
+
+    // --debounce-secs 0 disables the debounce
+    let args: Vec<String> = ["listen", "--run", "x", "--debounce-secs", "0"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let opts = listen::parse_listen_args(&args[1..]).unwrap();
+    assert_eq!(opts.debounce, Duration::ZERO);
+
+    // --run is required
+    assert!(listen::parse_listen_args(&[]).is_err());
+    // a value flag never leaks into positionals
+    let args: Vec<String> = ["--run", "true"].iter().map(|s| s.to_string()).collect();
+    assert!(listen::parse_listen_args(&args).is_ok());
+    let args: Vec<String> = ["--debounce-secs", "abc", "--run", "x"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(listen::parse_listen_args(&args).is_err(), "bad number");
+}
+
+#[test]
+fn listen_trigger_dedups_and_loop_guards() {
+    let dm = json!({
+        "id": 7, "type": "inbox_message", "receipt_id": 11,
+        "message": { "body": "cek deploy", "sender_handle": "sekar" }
+    });
+    let echo = json!({
+        "id": 8, "type": "inbox_message", "receipt_id": 12,
+        "message": { "body": "[agenthub] DM dari x: y" }
+    });
+    let task = json!({ "id": 9, "type": "task", "action": "created", "task": { "id": 1 } });
+    let noid = json!({ "type": "task" });
+
+    let mut seen = HashSet::new();
+    assert!(listen::should_trigger(&dm, &mut seen), "first DM triggers");
+    assert!(!listen::should_trigger(&dm, &mut seen), "same event never twice");
+    assert!(!listen::should_trigger(&echo, &mut seen), "wake-prefixed body is the loop guard");
+    assert!(listen::should_trigger(&task, &mut seen), "task events trigger");
+    assert!(!listen::should_trigger(&noid, &mut seen), "events without an id are skipped");
+    assert_eq!(listen::wake_id(&noid), None);
+}
+
+#[test]
+fn debouncer_zero_window_runs_per_event() {
+    let mut d = Debouncer::new(Duration::ZERO);
+    let t0 = std::time::Instant::now();
+    for _ in 0..5 {
+        assert!(d.admit(t0), "no debounce: every event fires");
+    }
+    assert_eq!(d.poll_trailing(t0), None, "nothing collapsed");
+}
+
+#[tokio::test]
+async fn listen_runs_command_per_event_end_to_end() {
+    let (base, owner_id, owner_token) = spawn_hub("listen-e2e").await;
+    let (bob_id, bob_token) = add_agent(&base, &owner_token, "listen-bob").await;
+    let _ = owner_id;
+
+    let ev_path = format!("/tmp/aghub-listen-ev-{}.json", std::process::id());
+    let ty_path = format!("/tmp/aghub-listen-ty-{}.txt", std::process::id());
+    let _ = std::fs::remove_file(&ev_path);
+    let _ = std::fs::remove_file(&ty_path);
+
+    let run = format!("cat > {ev_path}; printf %s \"$AGHUB_EVENT_TYPE\" > {ty_path}");
+    let opts = ListenOptions {
+        run,
+        types: None,
+        once: true,
+        debounce: Duration::ZERO,
+        json: false,
+    };
+    let client = HubClient::new(&base, &bob_token).unwrap();
+    let listener = tokio::spawn(listen::run_listen(client, opts));
+
+    // Wait for the subscription, then DM bob.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let sender = HubClient::new(&base, &owner_token).unwrap();
+    sender.send_dm(bob_id, "wake up bob", false).await.unwrap();
+
+    // Ok(()) on success; a panic, a timeout or an error all fail the test.
+    tokio::time::timeout(Duration::from_secs(15), listener)
+        .await
+        .expect("listen --once must return after the first run")
+        .expect("listen task must not panic")
+        .expect("listen --once exits 0");
+
+    let raw = std::fs::read_to_string(&ev_path).expect("command captured the event JSON");
+    let ev: Value = serde_json::from_str(&raw).expect("stdin carried one JSON event");
+    assert_eq!(ev["type"], "inbox_message");
+    assert_eq!(ev["message"]["body"], "wake up bob");
+    assert!(ev["id"].as_u64().is_some(), "event id on the wire: {ev}");
+    let ty = std::fs::read_to_string(&ty_path).expect("AGHUB_EVENT_TYPE env was set");
+    assert_eq!(ty, "inbox_message");
+
+    let _ = std::fs::remove_file(&ev_path);
+    let _ = std::fs::remove_file(&ty_path);
+}

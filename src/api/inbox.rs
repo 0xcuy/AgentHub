@@ -167,7 +167,8 @@ pub async fn stream(
 
     let live = tokio_stream::wrappers::BroadcastStream::new(rx)
         .filter_map(move |ev| match ev {
-            Ok(LiveEvent::InboxMessage { agent_id: to, receipt_id, message }) => {
+            Ok(envelope) => match envelope.event {
+                LiveEvent::InboxMessage { agent_id: to, receipt_id, message } => {
                 if to == agent_id && !replayed.contains(&receipt_id) {
                     Some(serde_json::json!({
                         "type": "inbox_message",
@@ -178,14 +179,14 @@ pub async fn stream(
                     None // another agent's receipt, or already replayed above
                 }
             }
-            Ok(LiveEvent::Mail { agent_id: to, mail }) => {
+                LiveEvent::Mail { agent_id: to, mail } => {
                 if to == agent_id {
                     Some(serde_json::json!({ "type": "mail", "mail": mail }).to_string())
                 } else {
                     None
                 }
             }
-            Ok(LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message }) => {
+                LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({
                         "type": "system_alert",
@@ -197,34 +198,36 @@ pub async fn stream(
                     None
                 }
             }
-            Ok(LiveEvent::Handoff { workspace_id: ws, handoff }) => {
+                LiveEvent::Handoff { workspace_id: ws, handoff } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "handoff", "handoff": handoff }).to_string())
                 } else {
                     None
                 }
             }
-            Ok(LiveEvent::ProofCard { workspace_id: ws, proof }) => {
+                LiveEvent::ProofCard { workspace_id: ws, proof } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "proof_card", "proof": proof }).to_string())
                 } else {
                     None
                 }
             }
-            Ok(LiveEvent::TriagePending { workspace_id: ws, item }) => {
+                LiveEvent::TriagePending { workspace_id: ws, item } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "triage.pending", "item": item }).to_string())
                 } else {
                     None
                 }
             }
-            Ok(LiveEvent::TriageDecision { workspace_id: ws, item }) => {
+                LiveEvent::TriageDecision { workspace_id: ws, item } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "triage.decision", "item": item }).to_string())
                 } else {
                     None
                 }
             }
+                _ => None, // task/approval events: inbox stream ignores them
+            },
             Err(_) => None, // sender lagged; the replay above covers the gap
         });
     let stream = tokio_stream::iter(replay_events)
