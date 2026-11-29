@@ -1946,9 +1946,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn same_settings_reset_invalidates_inflight_delivery() {
-        let _restore = EnvRestore::set("AGHUB_ALLOW_PRIVATE_WEBHOOKS", "1");
+    async fn hanging_server() -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind test listener");
@@ -1956,7 +1958,6 @@ mod tests {
             "http://{}/hook",
             listener.local_addr().expect("listener addr")
         );
-        let state = push_test_state("same-reset", &url);
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -1966,6 +1967,14 @@ mod tests {
                 drop(socket);
             }
         });
+        (url, accepted_rx, release_tx)
+    }
+
+    #[tokio::test]
+    async fn same_settings_reset_invalidates_inflight_delivery() {
+        let _restore = EnvRestore::set("AGHUB_ALLOW_PRIVATE_WEBHOOKS", "1");
+        let (url, accepted_rx, release_tx) = hanging_server().await;
+        let state = push_test_state("same-reset", &url);
 
         let delivery = spawn_push_notification(
             state.clone(),
@@ -2016,6 +2025,69 @@ mod tests {
         assert_eq!(row.1, None, "stale in-flight error survived reset");
         assert_eq!(row.2, None, "stale in-flight timestamp survived reset");
         assert_eq!(row.3, None, "stale in-flight outcome survived reset");
+
+        // Positive control: the same kind of transport failure must still be
+        // recorded when no reset happens while that delivery is in flight.
+        let (control_url, control_accepted_rx, control_release_tx) = hanging_server().await;
+        let response = push_set_inner(
+            &state,
+            &caller_agent(),
+            &serde_json::json!({
+                "id": "task-push-test",
+                "pushNotificationConfig": { "url": control_url }
+            }),
+            &serde_json::json!("control-reset"),
+        )
+        .await;
+        assert!(
+            response.get("error").is_none(),
+            "control config failed: {response}"
+        );
+        let control_delivery = spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), control_accepted_rx)
+            .await
+            .expect("control webhook connection timed out")
+            .expect("control webhook connection observed");
+        let _ = control_release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(2), control_delivery)
+            .await
+            .expect("control delivery did not finish")
+            .expect("control delivery task panicked");
+
+        let row = state
+            .db
+            .with(|c| {
+                c.query_row(
+                    "SELECT push_config_version, push_last_error, push_last_attempt_at, push_last_outcome
+                     FROM a2a_tasks WHERE id = 'task-push-test'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+            })
+            .expect("load control outcome");
+        assert_eq!(row.0, 2);
+        assert_eq!(row.3.as_deref(), Some("transport-error"));
+        assert!(
+            row.1
+                .as_deref()
+                .is_some_and(|e| e.starts_with("webhook request failed:")),
+            "control transport error was not recorded: {row:?}"
+        );
+        assert!(
+            row.2.is_some(),
+            "control delivery timestamp was not recorded"
+        );
     }
 
     #[test]
