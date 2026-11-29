@@ -43,23 +43,34 @@ struct Window {
 
 const DEFAULT_MAX_ENTRIES: usize = 10_000;
 
-fn make_room(map: &mut HashMap<String, Window>, now: Instant, max_entries: usize) {
+fn make_room(
+    map: &mut HashMap<String, Window>,
+    now: Instant,
+    max_entries: usize,
+) -> Result<(), Duration> {
     if map.len() < max_entries {
-        return;
+        return Ok(());
     }
     map.retain(|_, w| now < w.reset_at);
-    while map.len() >= max_entries {
-        let oldest = map
-            .iter()
-            .min_by_key(|(_, w)| w.touched)
-            .map(|(k, _)| k.clone());
-        match oldest {
-            Some(key) => {
-                map.remove(&key);
-            }
-            None => break,
-        }
+    if map.len() < max_entries {
+        return Ok(());
     }
+    // Never evict an unexpired window: churning attacker-chosen keys would
+    // otherwise erase active quotas and reset them early. A new key is
+    // rate-limited until the earliest existing window expires instead.
+    let retry = map
+        .values()
+        .map(|w| w.reset_at.saturating_duration_since(now))
+        .min()
+        .unwrap_or_else(|| Duration::from_secs(1));
+    Err(retry.max(Duration::from_secs(1)))
+}
+
+/// Key for the per-email login throttle. Hashing bounds attacker-controlled
+/// key length and avoids retaining email addresses in the throttle map.
+pub fn login_email_key(email: &str) -> String {
+    let digest = Sha256::digest(email.as_bytes());
+    format!("email:{digest:x}")
 }
 
 impl RateLimiter {
@@ -97,7 +108,7 @@ impl RateLimiter {
         let mut map = self.inner.map.lock().unwrap();
         let now = Instant::now();
         if !map.contains_key(key) {
-            make_room(&mut map, now, self.inner.max_entries);
+            make_room(&mut map, now, self.inner.max_entries)?;
         }
         let entry = map.entry(key.to_string()).or_insert_with(|| Window {
             count: 0,
@@ -161,7 +172,9 @@ impl LoginThrottle {
         let mut map = self.inner.lock().unwrap();
         let now = Instant::now();
         if !map.contains_key(ip) {
-            make_room(&mut map, now, self.max_entries);
+            if make_room(&mut map, now, self.max_entries).is_err() {
+                return;
+            }
         }
         let entry = map.entry(ip.to_string()).or_insert(Window {
             count: 0,
@@ -321,9 +334,19 @@ mod tests {
     fn limiter_entries_are_bounded_and_expired_entries_are_evicted() {
         let limiter = RateLimiter::with_max_entries(10, Duration::from_secs(60), 3);
         for key in ["a", "b", "c", "d", "e"] {
-            limiter.check(key).unwrap();
+            let _ = limiter.check(key);
         }
         assert!(limiter.inner.map.lock().unwrap().len() <= 3);
+
+        let strict = RateLimiter::with_max_entries(1, Duration::from_secs(60), 2);
+        strict.check("active").unwrap();
+        assert!(strict.check("active").is_err());
+        strict.check("churn-1").unwrap();
+        assert!(strict.check("churn-2").is_err(), "full map rejects new keys");
+        assert!(
+            strict.check("active").is_err(),
+            "key churn must not erase the active quota"
+        );
     }
 
     #[test]
@@ -356,6 +379,9 @@ mod tests {
         assert!(key.starts_with("bearer:"));
         assert!(key.len() < 100, "attacker-controlled key was not bounded");
         assert_eq!(key, rate_limit_key(&headers));
+        let long_email = format!("{}@example.com", "e".repeat(16_384));
+        assert!(login_email_key(&long_email).len() < 100);
+        assert_eq!(login_email_key("a@example.com"), login_email_key("a@example.com"));
 
         headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
         let extensions = Extensions::new();

@@ -321,7 +321,7 @@ pub async fn login(
     // must still hit the same limit. Same fixed 15-minute window as the IP
     // guard, so a blocked account unlocks when the window rolls over and a
     // successful login clears it immediately — never a permanent lockout.
-    let email_key = format!("email:{email}");
+    let email_key = crate::ratelimit::login_email_key(&email);
     if let Some(retry_after) = state.login_throttle.blocked_for(&email_key) {
         return Ok(too_many_logins(retry_after));
     }

@@ -1808,7 +1808,7 @@ async fn login_lockout_after_repeated_failures() {
     // successful login resets both counters (simulated here by the same
     // resets the middleware and handler perform).
     state.login_throttle.reset("unknown");
-    state.login_throttle.reset("email:nobody@example.com");
+    state.login_throttle.reset(&aghub::ratelimit::login_email_key("nobody@example.com"));
     let (status, _) = call(&router, "POST", "/ui/login", None, Some(bad)).await;
     assert_eq!(
         status,
