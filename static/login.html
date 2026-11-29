@@ -72,6 +72,21 @@
   .alt { text-align: center; color: var(--muted); font-size: var(--fs-sm); margin-top: var(--sp-5); }
   .hint { color: var(--faint); font-size: var(--fs-xs); }
 
+  /* forgot password: an honest disclosure instead of a dead link. The
+     summary keeps the browser's default display so it stays a real button
+     for keyboard and screen readers (same reasoning as the landing FAQ). */
+  .forgot { text-align: right; margin: -10px 0 var(--sp-4); }
+  .forgot summary { list-style: none; cursor: pointer; color: var(--accent-strong);
+    font-size: var(--fs-sm); }
+  .forgot summary::-webkit-details-marker { display: none; }
+  .forgot summary:hover { color: var(--heading); }
+  .forgot[open] summary { margin-bottom: 10px; }
+  .forgot-body { text-align: left; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); padding: 12px var(--sp-3); color: var(--muted);
+    font-size: var(--fs-sm); line-height: 1.55; }
+  .forgot-body p { margin: 0; }
+  .forgot-body a { color: var(--accent-strong); }
+
   @media (max-width: 940px) {
     body { padding-top: 96px; }
     .auth-shell { grid-template-columns: 1fr; justify-items: center; }
@@ -115,6 +130,15 @@
         <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="password-err">
         <span class="err-msg" id="password-err"></span>
       </div>
+      <details class="forgot">
+        <summary>Forgot password?</summary>
+        <div class="forgot-body">
+          <p>AgentHub is self-hosted — there is no central account service that
+          can email a reset link. If someone else runs this hub, ask your hub
+          operator to reset your password. If you operate the hub yourself,
+          the step-by-step reset lives in the <a href="https://github.com/0xcuy/AgentHub#operator-tasks-reset-a-users-password" rel="noopener">repository README</a>.</p>
+        </div>
+      </details>
       <button class="btn btn-primary" type="submit" id="submit">Sign in</button>
     </form>
     <p class="alt">New here? <a href="/signup">Create your hub</a></p>

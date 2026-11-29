@@ -369,7 +369,7 @@ body::after {
    motion is opt-in per node — render code adds .enter plus a --d stagger
    delay. backwards fill keeps the node hidden until its delay elapses. */
 @keyframes enterRise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
-.enter { animation: enterRise .45s var(--ease) backwards; animation-delay: var(--d, 0s); }
+.enter { animation: enterRise .26s var(--ease) backwards; animation-delay: var(--d, 0s); }
 
 /* empty/error states materialize gently instead of popping in */
 .empty { animation: enterRise .35s var(--ease) backwards; }
@@ -412,6 +412,86 @@ dialog[open]::backdrop { animation: backdropIn 0.28s ease; }
 .btn-primary:hover::after {
   transform: translateX(300%) skewX(-18deg);
   transition: transform 0.65s var(--ease);
+}
+
+
+/* ---------- Tier-1 polish: scrollbars, keycaps, non-blocking toasts ---------- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.13);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); background-clip: padding-box; border: 2px solid transparent; }
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+
+.toast-stack {
+  position: fixed;
+  right: var(--sp-5);
+  bottom: var(--sp-5);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 15px;
+  border-radius: var(--r-lg);
+  background: var(--glass-pop);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  backdrop-filter: blur(24px) saturate(1.5);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
+  color: var(--heading);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  animation: enterRise 0.25s var(--ease);
+}
+.toast .toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--mint);
+  box-shadow: 0 0 8px rgba(94, 234, 212, 0.65);
+}
+.toast.err .toast-dot {
+  background: var(--err);
+  box-shadow: 0 0 8px rgba(251, 113, 133, 0.65);
+}
+.toast.leaving {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.2s var(--ease), transform 0.2s var(--ease);
 }
 
 @media (prefers-reduced-motion: reduce) {

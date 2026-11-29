@@ -68,10 +68,14 @@ fn build_app(state: aghub::state::AppState) -> Router {
         .with_state(state.clone());
     let pages = Router::new()
         .route("/tos.html", get(tos_page))
-        .route("/privacy.html", get(privacy_page));
+        .route("/privacy.html", get(privacy_page))
+        .route("/robots.txt", get(aghub::ui::robots_txt))
+        .route("/sitemap.xml", get(aghub::ui::sitemap_xml));
     api::build_router(state.clone())
         .merge(export)
         .merge(pages)
+        // Everything unmatched: branded 404 for browsers, JSON for the API.
+        .fallback(aghub::ui::not_found)
         .layer(middleware::from_fn_with_state(state, session_cookie_auth))
 }
 
@@ -123,11 +127,25 @@ async fn session_cookie_auth(
 }
 
 async fn tos_page() -> Response {
-    trust_page(TOS)
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let body = HTML.get_or_init(|| {
+        TOS.replace(
+            "/app.css\"",
+            &format!("/app.css?v={}\"", aghub::ui::css_version()),
+        )
+    });
+    trust_page(body)
 }
 
 async fn privacy_page() -> Response {
-    trust_page(PRIVACY)
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let body = HTML.get_or_init(|| {
+        PRIVACY.replace(
+            "/app.css\"",
+            &format!("/app.css?v={}\"", aghub::ui::css_version()),
+        )
+    });
+    trust_page(body)
 }
 
 /// The trust pages are attached outside `api::build_router`, so they carry
