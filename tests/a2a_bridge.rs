@@ -718,6 +718,7 @@ async fn destructive_command_variants_are_gated() {
         "git push --force-with-lease",
         "echo $(rm -rf /tmp/a2a-danger)",
         "rm -rf</tmp/a2a-input",
+        "rm -r$force /tmp/a2a-danger",
     ] {
         let task = create_a2a_task(&app, &caller, "a2a-variant-worker", command).await;
         assert_eq!(

@@ -233,6 +233,19 @@ pub fn builtin_require_human_match(text: &str) -> Option<(&'static str, &'static
     if segments.iter().any(|s| git_push_forced(s)) {
         return Some(("git push force", "high"));
     }
+    // Shell expansions can supply part of an option (`rm -r$force`) or a
+    // refspec (`git push origin +$branch`). Splitting at `$` deliberately
+    // prevents reconstructing the final argv, so gate any rm/git-push command
+    // that contains substitution rather than reasoning about dynamic text.
+    if text.contains('$') || text.contains('`') {
+        let tokens: Vec<&str> = segments.iter().flatten().map(String::as_str).collect();
+        if tokens.iter().any(|t| is_command_token(t, "rm")) {
+            return Some(("rm dynamic expansion", "high"));
+        }
+        if tokens.iter().any(|t| is_command_token(t, "git")) && tokens.iter().any(|t| *t == "push") {
+            return Some(("git push dynamic expansion", "high"));
+        }
+    }
     if contains_word_phrase("drop table", text) {
         return Some(("drop table", "high"));
     }
@@ -281,6 +294,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn gates_shell_expansions_that_can_complete_dangerous_options() {
+        assert_eq!(
+            builtin_require_human_match("rm -r$force /tmp/x").unwrap().0,
+            "rm dynamic expansion"
+        );
+        assert_eq!(
+            builtin_require_human_match("git push origin +$branch").unwrap().0,
+            "git push dynamic expansion"
+        );
     }
 
     #[test]
