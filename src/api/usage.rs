@@ -152,6 +152,19 @@ fn budget_exceeded(cost: f64, budget: f64) -> bool {
     cost > budget + BUDGET_EPSILON
 }
 
+fn guard_trip_reason(policy: &GuardPolicy, cost: f64, repeated: i64) -> Option<&'static str> {
+    if policy
+        .daily_budget_usd
+        .is_some_and(|budget| budget_exceeded(cost, budget))
+    {
+        Some("budget_exceeded")
+    } else if repeated >= policy.max_repeated_errors {
+        Some("repeated_error_loop")
+    } else {
+        None
+    }
+}
+
 fn usage_status_json(
     allowed: bool,
     policy: &GuardPolicy,
@@ -312,15 +325,7 @@ pub async fn report(
             policy.reset_at.as_deref(),
             policy.max_repeated_errors,
         )?;
-        let tripped_reason = if policy
-            .daily_budget_usd
-            .is_some_and(|budget| budget_exceeded(cost, budget)) {
-            Some("budget_exceeded")
-        } else if repeated >= policy.max_repeated_errors {
-            Some("repeated_error_loop")
-        } else {
-            None
-        };
+        let tripped_reason = guard_trip_reason(&policy, cost, repeated);
 
         let mut just_tripped = false;
         if let Some(reason) = tripped_reason {
@@ -598,7 +603,7 @@ pub async fn set_budget(
     target_in_workspace(&state, &caller, id)?;
     require_owner_admin(&state, &caller)?;
 
-    let body = state.db.try_with(|c| {
+    let (body, just_opened) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         tx.execute(
             "INSERT INTO agent_guard_policies
@@ -616,20 +621,54 @@ pub async fn set_budget(
                 now_iso()
             ],
         )?;
-        let policy = policy_for(&tx, caller.workspace_id, id)?;
+        let mut policy = policy_for(&tx, caller.workspace_id, id)?;
         let cost = today_cost(&tx, caller.workspace_id, id)?;
+        let repeated = consecutive_error_count(
+            &tx,
+            caller.workspace_id,
+            id,
+            policy.reset_at.as_deref(),
+            policy.max_repeated_errors,
+        )?;
+        let mut just_opened = false;
+        if policy.circuit_state != "open" {
+            if let Some(reason) = guard_trip_reason(&policy, cost, repeated) {
+                let now = now_iso();
+                tx.execute(
+                    "UPDATE agent_guard_policies
+                     SET circuit_state = 'open', tripped_reason = ?1, tripped_at = ?2, updated_at = ?2
+                     WHERE workspace_id = ?3 AND agent_id = ?4",
+                    params![reason, now, caller.workspace_id, id],
+                )?;
+                policy.circuit_state = "open".to_string();
+                policy.tripped_reason = Some(reason.to_string());
+                policy.tripped_at = Some(now);
+                just_opened = true;
+            }
+        }
         tx.commit()?;
-        Ok::<_, ApiError>(serde_json::json!({
-            "agent_id": id,
-            "daily_budget_usd": policy.daily_budget_usd,
-            "max_repeated_errors": policy.max_repeated_errors,
-            "circuit_state": policy.circuit_state,
-            "tripped_reason": policy.tripped_reason,
-            "tripped_at": policy.tripped_at,
-            "today_cost_usd": cost,
-            "budget_used_pct": usage_percent(cost, policy.daily_budget_usd),
-        }))
+        Ok::<_, ApiError>((
+            serde_json::json!({
+                "agent_id": id,
+                "daily_budget_usd": policy.daily_budget_usd,
+                "max_repeated_errors": policy.max_repeated_errors,
+                "circuit_state": policy.circuit_state,
+                "tripped_reason": policy.tripped_reason,
+                "tripped_at": policy.tripped_at,
+                "today_cost_usd": cost,
+                "budget_used_pct": usage_percent(cost, policy.daily_budget_usd),
+            }),
+            just_opened,
+        ))
     })?;
+    if just_opened {
+        state.events.publish(LiveEvent::SystemAlert {
+            workspace_id: caller.workspace_id,
+            agent_id: id,
+            kind: "circuit_open".to_string(),
+            message: format!("agent {id} circuit breaker opened after guard policy tightening"),
+        });
+    }
     Ok(Json(body))
 }
 

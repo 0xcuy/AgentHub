@@ -4365,6 +4365,28 @@ async fn usage_exact_budget_does_not_trip_on_float_rounding() {
 }
 
 #[tokio::test]
+async fn usage_tightened_budget_opens_circuit_before_preflight() {
+    let router = test_app("usageTightenedBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "tightbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(10.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = report_usage(&router, &bot_token, 0.6, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.5), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+}
+
+#[tokio::test]
 async fn usage_budget_exceeded_opens_circuit_and_admin_unblocks() {
     let router = test_app("usageBudget");
     let (_owner, owner_token) = register(&router, "owner", None).await;
