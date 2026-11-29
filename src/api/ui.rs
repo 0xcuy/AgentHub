@@ -42,16 +42,39 @@ pub struct Session {
     pub agent: Agent,
 }
 
+/// New passwords are hashed with Argon2id (PHC string format). Argon2id is
+/// the recommended default of the `argon2` crate (v19, m=19456 KiB, t=2,
+/// p=1) — memory-hard, so offline guessing is far costlier than against
+/// the legacy single-round SHA-256 below.
 fn hash_password(password: &str) -> String {
-    let salt = gen_token();
-    let mut hasher = Sha256::new();
-    hasher.update(salt.as_bytes());
-    hasher.update(b"$");
-    hasher.update(password.as_bytes());
-    format!("{salt}${:x}", hasher.finalize())
+    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    use argon2::Argon2;
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("argon2 hashing never fails with a generated salt")
+        .to_string()
 }
 
+/// True when `stored` is a pre-Argon2id `salt$sha256(salt$password)` hash
+/// that still verifies via SHA-256 and should be upgraded at next login.
+fn password_needs_upgrade(stored: &str) -> bool {
+    !stored.starts_with("$argon2")
+}
+
+/// Constant-time-style verification: Argon2id hashes verify through the
+/// argon2 crate (which compares internally); legacy `salt$sha256` hashes
+/// still verify so existing users can log in, then get rehashed.
 fn verify_password(password: &str, stored: &str) -> bool {
+    if !password_needs_upgrade(stored) {
+        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        let Ok(parsed) = PasswordHash::new(stored) else {
+            return false;
+        };
+        return argon2::Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
     let Some((salt, expected)) = stored.split_once('$') else {
         return false;
     };
@@ -59,7 +82,17 @@ fn verify_password(password: &str, stored: &str) -> bool {
     hasher.update(salt.as_bytes());
     hasher.update(b"$");
     hasher.update(password.as_bytes());
-    expected == format!("{:x}", hasher.finalize())
+    let actual = format!("{:x}", hasher.finalize());
+    // Constant-time compare (legacy hashes only; Argon2id path above is
+    // already constant-time inside the crate).
+    if actual.len() != expected.len() {
+        return false;
+    }
+    let diff = actual
+        .bytes()
+        .zip(expected.bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    diff == 0
 }
 
 fn valid_email(email: &str) -> bool {
@@ -357,6 +390,22 @@ pub async fn login(
     }
     state.login_throttle.reset(&email_key);
 
+    // Upgrade-on-login: a legacy salted-SHA-256 hash that just verified is
+    // transparently replaced with Argon2id, so old rows migrate without a
+    // reset campaign. Failures to persist the new hash never block the
+    // login itself — the next login tries again.
+    if password_needs_upgrade(&hash) {
+        let new_hash = hash_password(&req.password);
+        if let Err(e) = state.db.with(|c| {
+            c.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
+                params![new_hash, &stored_email],
+            )
+        }) {
+            tracing::warn!(error = %e, "failed to persist Argon2id rehash at login");
+        }
+    }
+
     let session_id = gen_token();
     state.db.with(|c| {
         c.execute(
@@ -492,5 +541,57 @@ impl ApiError {
             code: "unauthorized",
             message: msg.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+
+    /// Legacy pre-Argon2id format: `salt$sha256(salt$password)`, exactly
+    /// what `hash_password` produced before the Argon2id migration.
+    fn legacy_hash(password: &str) -> String {
+        let salt = "deadbeefcafe";
+        let mut hasher = Sha256::new();
+        hasher.update(salt.as_bytes());
+        hasher.update(b"$");
+        hasher.update(password.as_bytes());
+        format!("{salt}${:x}", hasher.finalize())
+    }
+
+    #[test]
+    fn argon2id_hashes_verify_with_the_right_password_only() {
+        let stored = hash_password("correct horse battery");
+        assert!(stored.starts_with("$argon2id$"), "new hashes must be Argon2id PHC strings: {stored}");
+        assert!(!password_needs_upgrade(&stored));
+        assert!(verify_password("correct horse battery", &stored));
+        assert!(!verify_password("wrong password", &stored));
+    }
+
+    #[test]
+    fn legacy_sha256_hashes_still_verify() {
+        let stored = legacy_hash("old password 8");
+        assert!(password_needs_upgrade(&stored), "legacy hash must be flagged for upgrade");
+        assert!(verify_password("old password 8", &stored));
+        assert!(!verify_password("other password", &stored));
+    }
+
+    #[test]
+    fn verify_rejects_malformed_hashes() {
+        assert!(!verify_password("x", ""));
+        assert!(!verify_password("x", "no-separator"));
+        // Anything that is not an Argon2id PHC string is flagged for
+        // upgrade, including empty or malformed rows.
+        assert!(password_needs_upgrade(""));
+        assert!(password_needs_upgrade("salt$abc"));
+    }
+
+    #[test]
+    fn hashes_are_salted_and_unique() {
+        let a = hash_password("same password");
+        let b = hash_password("same password");
+        assert_ne!(a, b, "each hash must use a fresh salt");
+        assert!(verify_password("same password", &a));
+        assert!(verify_password("same password", &b));
     }
 }
