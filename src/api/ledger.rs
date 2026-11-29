@@ -191,9 +191,10 @@ impl LedgerKey {
         Ok((ok, total))
     }
 
-    /// `aghub check-ledger-key <db>`: confirms the configured key (resolved
-    /// from `AGHUB_LEDGER_KEY` / `AGHUB_LEDGER_KEY_FILE` / `<live_db>.ledger.key`)
-    /// signs every checkpoint in `db`. Opens `db` read-only; never creates a key.
+    /// `aghub check-ledger-key <db>`: applies the same recovery rule as startup:
+    /// the configured key must sign at least one checkpoint in `db`. Success
+    /// output says whether it matched all checkpoints or only a damaged subset.
+    /// Opens `db` read-only; never creates a key.
     pub fn check_cli(live_db: &str, db: &str) -> Result<String, String> {
         let c = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("open {db}: {e}"))?;
