@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -38,6 +39,9 @@ pub struct AppState {
     pub github_max_repos: i64,
     /// Operator-controlled GitHub repository entitlements by workspace slug.
     pub github_repo_grants: crate::github::GitHubRepoGrants,
+    /// Positive cache of bearer-token hashes already proven valid. Invalid
+    /// tokens are intentionally not cached, so attackers cannot fill it.
+    pub known_bearer_hashes: Arc<Mutex<HashSet<String>>>,
     /// Trust-ledger master key; held outside SQLite.
     pub ledger_key: crate::api::ledger::LedgerKey,
 }
@@ -218,6 +222,7 @@ impl AppState {
             github_cache_ttl_secs,
             github_max_repos,
             github_repo_grants,
+            known_bearer_hashes: Arc::new(Mutex::new(HashSet::new())),
             ledger_key,
         }
     }

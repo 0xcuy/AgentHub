@@ -212,10 +212,38 @@ fn bearer_token<'a>(headers: &'a HeaderMap) -> Option<&'a str> {
         .and_then(|v| v.strip_prefix("Bearer "))
 }
 
-fn rate_limit_key(state: &crate::state::AppState, headers: &HeaderMap) -> String {
+const MAX_KNOWN_BEARER_HASHES: usize = 10_000;
+const UNVERIFIED_BEARER_KEY: &str = "unverified-bearer";
+
+fn bearer_digest(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
+fn rate_limit_key(
+    state: &crate::state::AppState,
+    headers: &HeaderMap,
+) -> Result<String, Duration> {
     let Some(token) = bearer_token(headers) else {
-        return "anonymous".to_string();
+        return Ok("anonymous".to_string());
     };
+    // Hash bearer strings before using them as map keys: the cap bounds entry
+    // count, hashing bounds key memory, and the limiter retains no credential.
+    let digest = bearer_digest(token);
+    if state
+        .known_bearer_hashes
+        .lock()
+        .unwrap()
+        .contains(&digest)
+    {
+        return Ok(format!("bearer:{digest}"));
+    }
+
+    // A bearer token can only be classified after an indexed credential
+    // lookup. Charge that pre-authentication work to one shared bucket first,
+    // then cache positive results so ordinary signed-in traffic does not pay
+    // it again. Negative results are not cached: attacker-controlled invalid
+    // tokens must never become independent identities or fill the cache.
+    state.limiter.check(UNVERIFIED_BEARER_KEY)?;
     let known = state
         .db
         .with(|c| {
@@ -230,12 +258,13 @@ fn rate_limit_key(state: &crate::state::AppState, headers: &HeaderMap) -> String
     if !known {
         // Random bearer strings are unauthenticated traffic, not independent
         // identities. Collapse them so key churn cannot fill the bounded map.
-        return "invalid-bearer".to_string();
+        return Ok("invalid-bearer".to_string());
     }
-    // Hash bearer strings before using them as map keys: the cap bounds entry
-    // count, hashing bounds key memory, and the limiter retains no credential.
-    let digest = Sha256::digest(token.as_bytes());
-    format!("bearer:{digest:x}")
+    let mut cache = state.known_bearer_hashes.lock().unwrap();
+    if cache.len() < MAX_KNOWN_BEARER_HASHES {
+        cache.insert(digest.clone());
+    }
+    Ok(format!("bearer:{digest}"))
 }
 
 /// Client IP for per-IP rate limiting. X-Forwarded-For is caller-controlled
@@ -296,7 +325,10 @@ pub async fn middleware(
     let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
         "status-json".to_string()
     } else {
-        rate_limit_key(&state, req.headers())
+        match rate_limit_key(&state, req.headers()) {
+            Ok(key) => key,
+            Err(retry_after) => return rate_limited(retry_after),
+        }
     };
     match state.limiter.check(&key) {
         Ok(()) => next.run(req).await,
@@ -426,12 +458,13 @@ mod tests {
             )?;
             Ok(())
         }).unwrap();
-        let key = rate_limit_key(&state, &headers);
+        let key = rate_limit_key(&state, &headers).unwrap();
         assert!(key.starts_with("bearer:"));
         assert!(key.len() < 100, "attacker-controlled key was not bounded");
-        assert_eq!(key, rate_limit_key(&state, &headers));
+        assert_eq!(key, rate_limit_key(&state, &headers).unwrap());
         state.db.with(|c| c.execute("DELETE FROM agents", [])).unwrap();
-        assert_eq!(rate_limit_key(&state, &headers), "invalid-bearer");
+        state.known_bearer_hashes.lock().unwrap().clear();
+        assert_eq!(rate_limit_key(&state, &headers).unwrap(), "invalid-bearer");
         let long_email = format!("{}@example.com", "e".repeat(16_384));
         assert!(login_email_key(&long_email).len() < 100);
         assert_eq!(login_email_key("a@example.com"), login_email_key("a@example.com"));
