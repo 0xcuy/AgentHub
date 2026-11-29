@@ -426,6 +426,7 @@ pub async fn me(
                     "name": s.agent.name,
                     "webhook_url": s.agent.webhook_url,
                     "created_at": s.agent.created_at,
+                    "avatar": s.agent.avatar,
                 },
                 "workspace": {
                     "id": s.agent.workspace_id,
