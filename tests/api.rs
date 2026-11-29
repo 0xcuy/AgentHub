@@ -1935,6 +1935,15 @@ async fn session_cookie_is_secure() {
 /// Router wired with a MockGitHub transport, plus the shared mock handle
 /// so tests can script responses and assert on the calls made.
 fn github_app(name: &str) -> (RouterT, Arc<aghub::github::MockGitHub>) {
+    github_app_with_state(name).0
+}
+
+fn github_app_with_state(
+    name: &str,
+) -> (
+    (RouterT, Arc<aghub::github::MockGitHub>),
+    aghub::state::AppState,
+) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let db = aghub::db::Db::open(&format!(
         "/tmp/aghub-test-{}-{}-{}.db",
@@ -1954,7 +1963,8 @@ fn github_app(name: &str) -> (RouterT, Arc<aghub::github::MockGitHub>) {
     for i in 0..=11 {
         state.github_repo_grants.allow("alpha-workspace", &format!("acme{i}"), "repo");
     }
-    (aghub::api::build_router(state), mock)
+    let exposed = state.clone();
+    ((aghub::api::build_router(state), mock), exposed)
 }
 
 /// alpha + beta in one channel; ghost is a registered outsider (own workspace).
@@ -2114,6 +2124,23 @@ async fn github_link_validates_slugs_and_upstream_errors() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
     assert_eq!(v["error"]["code"], "github_error");
     assert!(v["error"]["message"].as_str().unwrap().contains("500"));
+
+    // Redirects are not followed across repository grants; the error tells
+    // the operator how to move the grant and relink safely.
+    mock.set_repo_error("broken", "repo", 301, "Moved Permanently");
+    let (status, v) = call(
+        &router,
+        "POST",
+        &repos_uri,
+        Some(&t1),
+        Some(json!({ "owner": "broken", "name": "repo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "github_repo_moved");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("AGHUB_GITHUB_REPO_GRANTS"), "{msg}");
+    assert!(msg.contains("new name"), "{msg}");
 }
 
 #[tokio::test]
@@ -2156,6 +2183,87 @@ async fn github_repo_cap_per_channel() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+
+#[tokio::test]
+async fn github_revoked_links_are_redacted_unlinkable_and_count_toward_cap() {
+    let ((router, mock), state) = github_app_with_state("gh-revoked");
+    let (chan, t1, _, _, _) = github_setup(&router).await;
+    let repos_uri = format!("/v1/channels/{chan}/github/repos");
+
+    mock.set_repo("acme0", "repo", json!({ "default_branch": "main" }));
+    let (status, v) = call(
+        &router,
+        "POST",
+        &repos_uri,
+        Some(&t1),
+        Some(json!({ "owner": "acme0", "name": "repo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let revoked_id = v["repo"]["id"].as_i64().unwrap();
+
+    // Simulate an operator revoking the grant after the link was created.
+    state.db.with(|c| {
+        c.execute(
+            "UPDATE github_repos SET owner = 'revokedowner' WHERE id = ?1",
+            [revoked_id],
+        )
+    }).unwrap();
+    let (status, v) = call(&router, "GET", &repos_uri, Some(&t1), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["repos"][0]["grant_revoked"], true);
+    assert_eq!(v["repos"][0]["owner"], "[redacted]");
+    assert!(!v.to_string().contains("revokedowner"));
+
+    // The hidden row still counts toward the cap: otherwise restoring its
+    // grant later could expose more active links than the configured maximum.
+    for i in 1..10 {
+        let owner = format!("acme{i}");
+        mock.set_repo(&owner, "repo", json!({ "default_branch": "main" }));
+        let (status, v) = call(
+            &router,
+            "POST",
+            &repos_uri,
+            Some(&t1),
+            Some(json!({ "owner": owner, "name": "repo" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "link {i}: {v}");
+    }
+    mock.set_repo("acme10", "repo", json!({ "default_branch": "main" }));
+    let (status, v) = call(
+        &router,
+        "POST",
+        &repos_uri,
+        Some(&t1),
+        Some(json!({ "owner": "acme10", "name": "repo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"]["code"], "github_repo_cap_reached");
+
+    // The redacted tombstone still exposes its id, so an admin can remove it
+    // and free the slot without ever learning the revoked repository name.
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("{repos_uri}/{revoked_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, v) = call(
+        &router,
+        "POST",
+        &repos_uri,
+        Some(&t1),
+        Some(json!({ "owner": "acme10", "name": "repo" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
 }
 
 #[tokio::test]

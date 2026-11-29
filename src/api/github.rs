@@ -164,6 +164,15 @@ fn github_error(context: &str, what: &str, e: GitHubApiError) -> ApiError {
             "github_not_found",
             format!("not found on GitHub: {what} (the token may lack access)"),
         ),
+        Some(status) if (300..400).contains(&status) => ApiError::with_code(
+            StatusCode::CONFLICT,
+            "github_repo_moved",
+            format!(
+                "{context} for {what}: GitHub reports the repository moved or renamed ({status}). \
+                 Ask the operator to update AGHUB_GITHUB_REPO_GRANTS for the new owner/repository, \
+                 then unlink the stale entry and link it under its new name"
+            ),
+        ),
         Some(status) if (400..500).contains(&status) => ApiError::with_code(
             StatusCode::BAD_REQUEST,
             "github_rejected",
@@ -250,29 +259,11 @@ pub async fn link_repo(
         require_channel_member(&tx, channel_id, &agent)?;
         require_channel_admin(&tx, channel_id, agent.id)?;
         require_repo_grant(&tx, &state, &agent, &owner, &name)?;
-        let slug: String = tx.query_row(
-            "SELECT slug FROM workspaces WHERE id = ?1",
-            [agent.workspace_id],
+        let linked: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM github_repos WHERE channel_id = ?1",
+            [channel_id],
             |r| r.get(0),
         )?;
-        let linked = {
-            let mut linked_stmt =
-                tx.prepare("SELECT owner, name FROM github_repos WHERE channel_id = ?1")?;
-            let rows = linked_stmt
-                .query_map([channel_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter()
-                .filter(|(linked_owner, linked_name)| {
-                    // Revoked links are hidden from members and must not consume
-                    // the replacement capacity an admin can actually use.
-                    state
-                        .github_repo_grants
-                        .is_allowed(&slug, linked_owner, linked_name)
-                })
-                .count() as i64
-        };
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM github_repos WHERE channel_id = ?1 AND owner = ?2 AND name = ?3",
@@ -325,7 +316,7 @@ pub async fn list_repos(
     Path(channel_id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
-    let repos: Vec<GitHubRepo> = state.db.try_with(|c| {
+    let repos: Vec<serde_json::Value> = state.db.try_with(|c| {
         require_channel_member(c, channel_id, &agent)?;
         let slug: String = c.query_row(
             "SELECT slug FROM workspaces WHERE id = ?1",
@@ -339,14 +330,30 @@ pub async fn list_repos(
         let mut rows = Vec::new();
         for r in stmt.query_map([channel_id], map_repo_row)? {
             let repo = r?;
-            // A grant revocation applies to existing links too, including the
-            // metadata-only listing. Unlinking stays available so operators or
-            // admins can remove stale rows after revocation.
+            // A grant revocation applies to existing links too: never expose
+            // the upstream owner/name/default branch after revocation. Return
+            // a redacted tombstone instead of hiding the row entirely so a
+            // channel admin can still see and remove the stale link.
             if state
                 .github_repo_grants
                 .is_allowed(&slug, &repo.owner, &repo.name)
             {
-                rows.push(repo);
+                let mut value =
+                    serde_json::to_value(repo).expect("GitHubRepo serialization is infallible");
+                value["grant_revoked"] = serde_json::Value::Bool(false);
+                rows.push(value);
+            } else {
+                rows.push(serde_json::json!({
+                    "id": repo.id,
+                    "channel_id": repo.channel_id,
+                    "owner": "[redacted]",
+                    "name": "[redacted]",
+                    "default_branch": "grant revoked",
+                    "linked_by": 0,
+                    "created_at": "",
+                    "updated_at": "",
+                    "grant_revoked": true,
+                }));
             }
         }
         Ok(rows)
