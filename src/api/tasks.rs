@@ -561,6 +561,7 @@ pub async fn decide(
             )
         })?;
         publish_approval(&state, &approval, true);
+        super::ledger::append_ledger_event(&state, approval.workspace_id, "approval.decided", Some(agent.id), Some("approval"), Some(&approval.id.to_string()), serde_json::to_value(&approval).unwrap_or_default())?;
         return Ok(Json(serde_json::json!({ "approval": approval })));
     }
     let existing = state.db.try_with(|c| {

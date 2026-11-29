@@ -349,6 +349,7 @@ pub async fn rotate_token(
             map_agent_row,
         )
     })?;
+    super::ledger::append_ledger_event(&state, updated.workspace_id, "agent.token_rotated", Some(agent.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":true}))?;
     Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
 }
 
@@ -381,6 +382,7 @@ pub async fn rotate_agent_token(
             map_agent_row,
         )
     })?;
+    super::ledger::append_ledger_event(&state, updated.workspace_id, "agent.token_rotated", Some(caller.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":false}))?;
     Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
 }
 

@@ -352,5 +352,7 @@ pub async fn review(
         select_proof(c, id, agent.workspace_id)
     })?;
     publish_proof(&state, &proof);
+    let ledger_kind = if proof.review_status == "verified" { "proof.verified" } else { "proof.needs_changes" };
+    super::ledger::append_ledger_event(&state, proof.workspace_id, ledger_kind, Some(agent.id), Some("proof"), Some(&proof.id.to_string()), serde_json::to_value(&proof).unwrap_or_default())?;
     Ok(Json(json!({ "proof": proof })))
 }

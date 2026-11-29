@@ -242,7 +242,9 @@
     const reviewActions = isAdmin && p.review_status === 'pending'
       ? `<button type="button" class="btn btn-primary" data-hp-verify="${p.id}">Verify</button>
          <button type="button" class="btn btn-danger" data-hp-needs-changes="${p.id}">Needs Changes</button>`
-      : '';
+      : (isAdmin && p.review_status === 'verified'
+        ? `<button type="button" class="btn" data-hp-publish="${p.id}">Publish Verify Link</button>`
+        : '');
     const review = p.review_status !== 'pending'
       ? `<div class="hp-review"><b>Review:</b> ${esc(p.review_status.replace('_', ' '))}${p.reviewed_by_agent_handle ? ` by @${esc(p.reviewed_by_agent_handle)}` : ''}${p.reviewed_at ? ` · ${esc(when(p.reviewed_at))}` : ''}${p.review_note ? `<br>${esc(p.review_note)}` : ''}</div>`
       : '';
@@ -341,6 +343,7 @@
     box.querySelectorAll('[data-hp-complete]').forEach((b) => b.addEventListener('click', () => completeHandoff(+b.dataset.hpComplete, b)));
     box.querySelectorAll('[data-hp-verify]').forEach((b) => b.addEventListener('click', () => reviewProof(+b.dataset.hpVerify, 'verified', b)));
     box.querySelectorAll('[data-hp-needs-changes]').forEach((b) => b.addEventListener('click', () => reviewProof(+b.dataset.hpNeedsChanges, 'needs_changes', b)));
+    box.querySelectorAll('[data-hp-publish]').forEach((b) => b.addEventListener('click', () => publishProof(+b.dataset.hpPublish, b)));
     // Proof evidence is assigned with textContent after the HTML shell exists:
     // terminal output and diff text can never become markup or script.
     state.proofs.forEach((p) => {
@@ -467,6 +470,20 @@
       });
       toast(reviewStatus === 'verified' ? 'Proof card verified' : 'Proof card marked needs changes');
       await refresh(false);
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false;
+    }
+  }
+
+  async function publishProof(id, btn) {
+    btn.disabled = true;
+    try {
+      const out = await api(`/v1/proofs/${id}/publish`, { method: 'POST', body: '{}' });
+      const url = out.url || `/verify/${out.token}`;
+      try { await navigator.clipboard.writeText(location.origin + url); } catch { /* clipboard may be unavailable */ }
+      toast(`Verify link published: ${url}`);
+      window.open(url, '_blank', 'noopener');
     } catch (err) {
       toast(err.message, 'err');
       btn.disabled = false;

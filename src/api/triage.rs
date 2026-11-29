@@ -461,6 +461,7 @@ pub async fn decide(
         workspace_id: agent.workspace_id,
         item: item.clone(),
     });
+    super::ledger::append_ledger_event(&state, agent.workspace_id, "triage.decided", Some(agent.id), Some("triage"), Some(&item.id.to_string()), serde_json::to_value(&item).unwrap_or_default())?;
     Ok(Json(serde_json::json!({ "item": item })))
 }
 

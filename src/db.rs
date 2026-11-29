@@ -58,6 +58,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0024_task_briefs_traces",
         include_str!("../migrations/0024_task_briefs_traces.sql"),
     ),
+    (
+        "0026_trust_ledger",
+        include_str!("../migrations/0026_trust_ledger.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
