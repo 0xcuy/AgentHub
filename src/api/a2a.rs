@@ -1349,6 +1349,11 @@ fn message_send_inner(
 
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
+        // Re-check inside the dispatch transaction: the policy may have been
+        // tightened since the pre-check above.
+        if !super::ledger::dm_allowed_conn(&tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)? {
+            return Err(super::ledger::dm_policy_blocked());
+        }
         let (dm_id, receipt_id, hub_id, run_ids, message) =
             insert_message_task_dispatch(&tx, &row, &caller.handle, &target.handle)?;
         row.dm_message_id = Some(dm_id);
@@ -1367,6 +1372,13 @@ fn message_send_inner(
     });
     let (row, dispatch) = match outcome {
         Ok(v) => v,
+        Err(e) if e.code == "dm_policy_blocked" => {
+            return rpc_error(
+                id,
+                JSONRPC_DM_POLICY,
+                "direct messages to this agent are restricted by policy",
+            )
+        }
         Err(e) => return rpc_internal(id, "dispatch A2A task", &e),
     };
     state.events.publish(LiveEvent::InboxMessage {

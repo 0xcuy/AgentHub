@@ -26,7 +26,7 @@ async fn main() {
     let db = db::Db::open(&db_path).expect("open sqlite database");
     db.migrate().expect("run migrations");
 
-    let ledger_key = aghub::api::ledger::LedgerKey::load(&db_path).expect("load ledger signing key");
+    let ledger_key = aghub::api::ledger::LedgerKey::load(&db_path, aghub::api::ledger::LedgerKey::ledger_exists(&db)).expect("load ledger signing key");
     let state = aghub::state::AppState::with_ledger_key(
         db,
         reqwest::Client::builder()

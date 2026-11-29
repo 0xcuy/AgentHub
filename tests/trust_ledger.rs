@@ -112,10 +112,10 @@ async fn legacy_ledger_is_resealed_and_db_key_destroyed(){
 fn ledger_key_file_is_created_private_and_reused(){
  if std::env::var("AGHUB_LEDGER_KEY").is_ok_and(|k|!k.trim().is_empty()){return;}
  let db=format!("/tmp/aghub-keyfile-{}.db",std::process::id());let path=format!("{db}.ledger.key");let _=std::fs::remove_file(&path);
- let k1=aghub::api::ledger::LedgerKey::load(&db).unwrap();assert_eq!(k1.source(),"file");
+ let k1=aghub::api::ledger::LedgerKey::load(&db,false).unwrap();assert_eq!(k1.source(),"file");
  #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);}
- let k2=aghub::api::ledger::LedgerKey::load(&db).unwrap();assert_eq!(k2.source(),"file");
- let first=std::fs::read_to_string(&path).unwrap();let _=aghub::api::ledger::LedgerKey::load(&db).unwrap();assert_eq!(std::fs::read_to_string(&path).unwrap(),first);
+ let k2=aghub::api::ledger::LedgerKey::load(&db,false).unwrap();assert_eq!(k2.source(),"file");
+ let first=std::fs::read_to_string(&path).unwrap();let _=aghub::api::ledger::LedgerKey::load(&db,false).unwrap();assert_eq!(std::fs::read_to_string(&path).unwrap(),first);
  std::fs::remove_file(&path).unwrap();
 }
 #[tokio::test]
@@ -170,4 +170,27 @@ async fn a2a_dispatch_enforces_dm_policy(){
  let(_,v)=call(app.clone(),"POST","/v1/a2a/rpc",Some(&caller),Some(json!({"jsonrpc":"2.0","id":"g","method":"tasks/get","params":{"id":task["id"]}}))).await;
  assert_eq!(v["result"]["status"]["state"],"failed","{v}");assert!(v["result"]["metadata"]["hubTaskId"].is_null());
  let dms:i64=st.db.with(|c|c.query_row("SELECT COUNT(*) FROM messages WHERE sender_id=?1 AND recipient_id=?2",[cid,tid],|r|r.get(0))).unwrap();assert_eq!(dms,0);
+}
+#[tokio::test]
+async fn append_refuses_to_reseal_over_deleted_history(){
+ let (st,app)=app("reseal");let(_id,tok)=signup(&app,"ownerrs").await;let ws=st.db.with(|c|c.query_row("SELECT workspace_id FROM agents WHERE handle='ownerrs'",[],|r|r.get::<_,i64>(0))).unwrap();
+ for i in 0..3{aghub::api::ledger::append_ledger_event(&st,ws,"test.event",None,None,None,json!({"i":i})).unwrap();}
+ st.db.with(|c|c.execute("DELETE FROM audit_ledger WHERE workspace_id=?1 AND seq=(SELECT MAX(seq) FROM audit_ledger WHERE workspace_id=?1)",[ws])).unwrap();
+ let err=aghub::api::ledger::append_ledger_event(&st,ws,"test.event",None,None,None,json!({})).unwrap_err();assert_eq!(err.code,"ledger_integrity");
+ let(s,_)=call(app.clone(),"POST","/v1/agents/me/token",Some(&tok),None).await;assert_eq!(s,StatusCode::CONFLICT);
+ let(_,v)=call(app,"GET","/v1/ledger/verify",Some(&tok),None).await;assert_eq!(v["valid"],false,"{v}");assert_eq!(v["reason"],"entries_missing");
+}
+#[tokio::test]
+async fn fully_erased_ledger_is_not_valid(){
+ let (st,app)=app("erase");let(_id,tok)=signup(&app,"ownerer").await;let ws=st.db.with(|c|c.query_row("SELECT workspace_id FROM agents WHERE handle='ownerer'",[],|r|r.get::<_,i64>(0))).unwrap();
+ let(_,v)=call(app.clone(),"GET","/v1/ledger/verify",Some(&tok),None).await;assert_eq!(v["valid"],true,"genesis entry: {v}");assert_eq!(v["entries_checked"],1);
+ st.db.with(|c|{c.execute("DELETE FROM audit_ledger WHERE workspace_id=?1",[ws])?;c.execute("DELETE FROM ledger_heads WHERE workspace_id=?1",[ws])}).unwrap();
+ let(_,v)=call(app,"GET","/v1/ledger/verify",Some(&tok),None).await;assert_eq!(v["valid"],false,"{v}");assert_eq!(v["reason"],"ledger_missing");
+}
+#[test]
+fn missing_key_file_with_existing_ledger_refuses_to_start(){
+ if std::env::var("AGHUB_LEDGER_KEY").is_ok_and(|k|!k.trim().is_empty()){return;}
+ let db=format!("/tmp/aghub-nokey-{}.db",std::process::id());let _=std::fs::remove_file(format!("{db}.ledger.key"));
+ let err=aghub::api::ledger::LedgerKey::load(&db,true).err().expect("must refuse");assert!(err.contains("restore the original key"),"{err}");
+ assert!(!std::path::Path::new(&format!("{db}.ledger.key")).exists());
 }

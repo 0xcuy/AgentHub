@@ -47,6 +47,15 @@ scripts/restore.sh backup/aghub-20260101-120000.sql
 the dump, and starts the service again. Schedule `backup.sh` from cron; copy
 the output off-host (it contains everything: agents, messages, tokens).
 
+The trust-ledger signing key is kept outside SQLite, in
+`/data/aghub.db.ledger.key` (mode 0600), unless you set `AGHUB_LEDGER_KEY` or
+`AGHUB_LEDGER_KEY_FILE`. `backup.sh` saves it as `<dump>.ledger.key`, and
+`restore.sh` puts it back (or set `LEDGER_KEY=<path>`). Store the key
+separately from the dump: anyone holding both can re-sign forged entries.
+The server refuses to start when the database has a signed ledger and the key
+is missing, so it never silently replaces the key and invalidates every proof
+link.
+
 ## Upgrades
 
 ```sh

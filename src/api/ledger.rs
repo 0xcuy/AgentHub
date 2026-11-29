@@ -101,8 +101,11 @@ impl LedgerKey {
         }
     }
 
-    /// Server startup: env key, else read or create the key file.
-    pub fn load(db_path: &str) -> Result<Self, String> {
+    /// Server startup: env key, else read or create the key file. When the
+    /// database already holds a signed ledger (`ledger_exists`), a missing
+    /// key is an error rather than a fresh key, e.g. after restoring an SQL
+    /// backup without its key file.
+    pub fn load(db_path: &str, ledger_exists: bool) -> Result<Self, String> {
         if let Some(k) = Self::env_key()? {
             return Ok(Self::from_bytes(k, "env"));
         }
@@ -127,6 +130,12 @@ impl LedgerKey {
             }
             return Ok(Self::from_bytes(key.as_bytes().to_vec(), "file"));
         }
+        if ledger_exists {
+            return Err(format!(
+                "ledger signing key not found at {} but the database already has a signed ledger; restore the original key file (or set AGHUB_LEDGER_KEY) before starting",
+                path.display()
+            ));
+        }
         let key = random_hex(32);
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -141,6 +150,13 @@ impl LedgerKey {
         f.sync_all().map_err(|e| format!("sync ledger key file: {e}"))?;
         tracing::info!(path = %path.display(), "created ledger signing key file");
         Ok(Self::from_bytes(key.into_bytes(), "file"))
+    }
+
+    /// Whether `db` holds entries signed with an external key (checkpoints
+    /// only exist for ledgers written by this key scheme).
+    pub fn ledger_exists(db: &crate::db::Db) -> bool {
+        db.with(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM ledger_heads)", [], |r| r.get::<_, bool>(0)))
+            .unwrap_or(false)
     }
 
     /// Per-workspace signing key: HMAC(master, label). Not stored anywhere.
@@ -189,15 +205,38 @@ pub fn append_ledger_event_conn(
 ) -> Result<(i64, String), ApiError> {
     let ws_key = key.workspace_key(workspace_id);
     let payload_json = payload.to_string();
-    let (seq, prev_hash): (i64, String) = c
+    let last: Option<(i64, String)> = c
         .query_row(
             "SELECT seq, entry_hash FROM audit_ledger WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT 1",
             [workspace_id],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
         )
-        .optional()?
-        .map(|(s, h)| (s + 1, h))
-        .unwrap_or_else(|| (1, zero_hash()));
+        .optional()?;
+    // Never re-sign over a ledger whose tail no longer matches its signed
+    // checkpoint, or a new checkpoint would hide the deleted entries.
+    let head: Option<(i64, String, String)> = c
+        .query_row(
+            "SELECT head_seq, head_hash, head_sig FROM ledger_heads WHERE workspace_id=?1",
+            [workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let consistent = match (&last, &head) {
+        (None, None) => true,
+        (Some((s, h)), Some((hs, hh, sig))) => {
+            s == hs && h == hh && head_signature(&ws_key, workspace_id, *hs, hh) == *sig
+        }
+        _ => false,
+    };
+    if !consistent {
+        tracing::error!(workspace_id, "ledger head checkpoint mismatch; refusing to append");
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "ledger_integrity",
+            "audit ledger failed its integrity check; audited actions are blocked until it is investigated",
+        ));
+    }
+    let (seq, prev_hash) = last.map(|(s, h)| (s + 1, h)).unwrap_or_else(|| (1, zero_hash()));
     let created_at = now_unix();
     let input = canonical_hash_input(
         workspace_id, seq, &prev_hash, created_at, event_type, actor_agent_id, target_type, target_id, &payload_json,
@@ -213,6 +252,13 @@ pub fn append_ledger_event_conn(
     )?;
     write_head(c, &ws_key, workspace_id, seq, &entry_hash)?;
     Ok((id, entry_hash))
+}
+
+/// First entry of a workspace ledger, written in the workspace-creation
+/// transaction. Its signed checkpoint is what makes a fully erased ledger
+/// distinguishable from one that was never written.
+pub fn append_genesis(c: &Connection, key: &LedgerKey, workspace_id: i64) -> Result<(i64, String), ApiError> {
+    append_ledger_event_conn(c, key, workspace_id, "workspace.created", None, Some("workspace"), Some(&workspace_id.to_string()), json!({"workspace_id":workspace_id}))
 }
 
 fn write_head(c: &Connection, ws_key: &[u8], workspace_id: i64, seq: i64, hash: &str) -> rusqlite::Result<()> {
@@ -339,6 +385,17 @@ pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
                 tracing::warn!(workspace_id = ws, broken_at = sealed + 1, "legacy ledger chain is broken; leaving entries after the break unsealed");
             }
         }
+        let unanchored: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM workspaces w WHERE NOT EXISTS (SELECT 1 FROM audit_ledger a WHERE a.workspace_id=w.id)
+                 AND NOT EXISTS (SELECT 1 FROM ledger_heads h WHERE h.workspace_id=w.id)",
+            )?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for ws in unanchored {
+            append_genesis(&tx, &key, ws)?;
+        }
         tx.execute_batch("DROP TABLE ledger_meta")?;
         tx.commit()?;
         Ok(())
@@ -426,7 +483,9 @@ pub fn verify_chain_conn(c: &Connection, key: &LedgerKey, workspace_id: i64) -> 
     // The chain alone cannot reveal a deleted suffix; the signed head
     // checkpoint (written with every append) must match the last entry.
     match head {
-        None if checked == 0 => Ok(result(true, checked, head_seq, &head_hash, None, None)),
+        // Every workspace gets a signed genesis entry at creation, so an
+        // empty ledger with no checkpoint means the history was erased.
+        None if checked == 0 => Ok(result(false, checked, head_seq, &head_hash, Some(1), Some("ledger_missing"))),
         None => Ok(result(false, checked, head_seq, &head_hash, Some(head_seq), Some("head_checkpoint_missing"))),
         Some((seq, hash, sig)) => {
             if head_signature(&ws_key, workspace_id, seq, &hash) != sig {
