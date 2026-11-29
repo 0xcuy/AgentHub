@@ -273,7 +273,16 @@ fn sse(
     // that read queues in the broadcast receiver; the id filter prevents the
     // replay/live boundary from duplicating it.
     let rx = state.events.subscribe();
-    let replay = matching(state.events.since(since), &agent, admin, &types)
+    let replay_envelopes = state.events.since(since);
+    // Events published during the replay scan are queued in `rx` as well as
+    // present in the scan. The live boundary must therefore be the highest
+    // replayed envelope id, not the caller's original cursor.
+    let live_after = replay_envelopes
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(since);
+    let replay = matching(replay_envelopes, &agent, admin, &types)
         .into_iter()
         .map(|w| Ok::<_, Infallible>(SseEvent::default().data(w.to_string())))
         .collect::<Vec<_>>();
@@ -281,7 +290,7 @@ fn sse(
     let live_agent = agent.clone();
     let live = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |ev| {
         match ev {
-            Ok(envelope) if envelope.id > since => wire(&envelope, &live_agent, admin)
+            Ok(envelope) if envelope.id > live_after => wire(&envelope, &live_agent, admin)
                 .filter(|w| type_allowed(&live_types, w))
                 .map(|w| w.to_string()),
             _ => None,
