@@ -309,13 +309,27 @@ pub async fn list_repos(
     let agent = require_agent(&state, &headers)?;
     let repos: Vec<GitHubRepo> = state.db.try_with(|c| {
         require_channel_member(c, channel_id, &agent)?;
+        let slug: String = c.query_row(
+            "SELECT slug FROM workspaces WHERE id = ?1",
+            [agent.workspace_id],
+            |r| r.get(0),
+        )?;
         let mut stmt = c.prepare(
             "SELECT id, channel_id, owner, name, default_branch, linked_by, created_at, updated_at
              FROM github_repos WHERE channel_id = ?1 ORDER BY id",
         )?;
         let mut rows = Vec::new();
         for r in stmt.query_map([channel_id], map_repo_row)? {
-            rows.push(r?);
+            let repo = r?;
+            // A grant revocation applies to existing links too, including the
+            // metadata-only listing. Unlinking stays available so operators or
+            // admins can remove stale rows after revocation.
+            if state
+                .github_repo_grants
+                .is_allowed(&slug, &repo.owner, &repo.name)
+            {
+                rows.push(repo);
+            }
         }
         Ok(rows)
     })?;

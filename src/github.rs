@@ -450,6 +450,13 @@ pub fn from_env(http: reqwest::Client) -> std::sync::Arc<dyn GitHubTransport> {
                 .map(|b| b.trim().trim_end_matches('/').to_string())
                 .filter(|b| !b.is_empty())
                 .unwrap_or_else(|| "https://api.github.com".into());
+            // GitHub redirects moved repositories to their new names. The
+            // integration authorizes the exact requested owner/name, so it
+            // must not silently follow that redirect into an ungranted repo.
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or(http);
             std::sync::Arc::new(GitHubClient {
                 http,
                 token,
