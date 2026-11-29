@@ -1742,7 +1742,8 @@ async fn security_headers_on_all_responses() {
 #[tokio::test]
 async fn login_lockout_after_repeated_failures() {
     let (router, state) = test_app_with_state_and_xff("loginThrottle", true);
-    let bad = json!({ "email": "nobody@example.com", "password": "wrongpass" });
+    register(&router, "login-lockout", None).await;
+    let bad = json!({ "email": "login-lockout@example.com", "password": "wrongpass" });
 
     // first 5 failures from one IP are plain 401s
     for i in 1..=5 {
@@ -1808,7 +1809,7 @@ async fn login_lockout_after_repeated_failures() {
     // successful login resets both counters (simulated here by the same
     // resets the middleware and handler perform).
     state.login_throttle.reset("unknown");
-    state.login_throttle.reset(&aghub::ratelimit::login_email_key("nobody@example.com"));
+    state.login_throttle.reset(&aghub::ratelimit::login_email_key("login-lockout@example.com"));
     let (status, _) = call(&router, "POST", "/ui/login", None, Some(bad)).await;
     assert_eq!(
         status,
