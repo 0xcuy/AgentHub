@@ -254,6 +254,34 @@ fn missing_key_file_with_existing_ledger_refuses_to_start(){
  let err=aghub::api::ledger::LedgerKey::load(&db,true).err().expect("must refuse");assert!(err.contains("restore the original key"),"{err}");
  assert!(!std::path::Path::new(&format!("{db}.ledger.key")).exists());
 }
+#[test]
+fn key_location_prefix_distinguishes_file_named_env(){
+ let out=Command::new(env!("CARGO_BIN_EXE_aghub"))
+  .args(["check-ledger-key","--key-path"])
+  .env("AGHUB_LEDGER_KEY_FILE","env").env_remove("AGHUB_LEDGER_KEY")
+  .output().unwrap();
+ assert!(out.status.success());assert_eq!(String::from_utf8(out.stdout).unwrap(),"file:env
+");
+}
+#[tokio::test]
+async fn check_key_accepts_partially_damaged_checkpoint_like_startup(){
+ if std::env::var("AGHUB_LEDGER_KEY").is_ok()||std::env::var("AGHUB_LEDGER_KEY_FILE").is_ok(){return;}
+ let n=N.fetch_add(1,Ordering::SeqCst);let dbpath=format!("/tmp/aghub-partial-key-{n}-{}.db",std::process::id());
+ for suffix in ["","-wal","-shm",".ledger.key"]{let _=std::fs::remove_file(format!("{dbpath}{suffix}"));}
+ let master="x".repeat(64);let key=aghub::api::ledger::LedgerKey::from_bytes(master.clone().into_bytes(),"env");
+ let db=aghub::db::Db::open(&dbpath).unwrap();db.migrate().unwrap();
+ let st=aghub::state::AppState::with_ledger_key(db,reqwest::Client::new(),key);let app=aghub::api::build_router(st.clone());
+ let _=signup(&app,"partialone").await;let _=signup(&app,"partialtwo").await;
+ st.db.with(|c|c.execute("UPDATE ledger_heads SET head_sig='damaged' WHERE workspace_id=(SELECT MIN(workspace_id) FROM ledger_heads)",[])).unwrap();
+ std::fs::write(format!("{dbpath}.ledger.key"),&master).unwrap();
+ let msg=aghub::api::ledger::LedgerKey::check_cli(&dbpath,&dbpath).unwrap();
+ assert!(msg.contains("1 of 2"),"{msg}");
+ std::fs::write(format!("{dbpath}.ledger.key"),"y".repeat(64)).unwrap();
+ let err=aghub::api::ledger::LedgerKey::check_cli(&dbpath,&dbpath).unwrap_err();assert!(err.contains("matches none"),"{err}");
+ drop(st);
+ for suffix in ["","-wal","-shm",".ledger.key"]{let _=std::fs::remove_file(format!("{dbpath}{suffix}"));}
+}
+
 #[tokio::test]
 async fn foreign_key_matches_no_checkpoints(){
  let (st,app)=app("foreign");let _=signup(&app,"ownerfk").await;

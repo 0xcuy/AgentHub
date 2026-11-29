@@ -18,8 +18,14 @@ has_ledger="$(dexec aghub sqlite3 /data/aghub.db \
     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('audit_ledger','ledger_heads'))")"
 probe="$(dexec -e AGHUB_DB=/tmp/probe.db aghub timeout 10 /usr/local/bin/aghub check-ledger-key --probe 2>/dev/null || true)"
 key_path=""
+key_location=""
 if [[ "$probe" == "check-ledger-key supported" ]]; then
-    key_path="$(dexec aghub timeout 10 /usr/local/bin/aghub check-ledger-key --key-path)"
+    key_location="$(dexec aghub timeout 10 /usr/local/bin/aghub check-ledger-key --key-path)"
+    case "$key_location" in
+        env) key_path=env ;;
+        file:*) key_path="${key_location#file:}" ;;
+        *) key_path="$key_location" ;;
+    esac
 elif [[ "$has_ledger" == 1 ]]; then
     echo "backup aborted: the database has a trust ledger but this image cannot report its signing key; rebuild it (docker compose up -d --build) and retry" >&2
     exit 1

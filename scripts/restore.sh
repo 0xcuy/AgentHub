@@ -24,6 +24,14 @@ check_key() {
     while [[ $# -gt 0 && $1 == -e ]]; do opts+=("$1" "$2"); shift 2; done
     crun "${opts[@]}" aghub timeout 60 /usr/local/bin/aghub check-ledger-key "$@"
 }
+ledger_env_fingerprint() {
+    local cmd='printf "%s\n" "$(printf %s "${AGHUB_LEDGER_KEY-}" | sha256sum | awk "{print \$1}")" "${AGHUB_LEDGER_KEY_FILE-}" "${AGHUB_DB-}"'
+    if [[ "$1" == exec ]]; then
+        docker compose exec -T aghub sh -c "$cmd"
+    else
+        crun aghub sh -c "$cmd"
+    fi
+}
 
 dest=""
 key_replaced=0
@@ -48,7 +56,18 @@ if [[ "$probe" != "check-ledger-key supported" ]]; then
     echo "this image predates ledger-key checks; rebuild it first (docker compose build aghub). Nothing was changed." >&2
     exit 1
 fi
-dest="$(check_key --key-path)"
+running_env="$(ledger_env_fingerprint exec)"
+compose_env="$(ledger_env_fingerprint run)"
+if [[ "$running_env" != "$compose_env" ]]; then
+    echo "compose ledger environment differs from the existing container; docker compose start would use the old environment. Run docker compose up -d --force-recreate first or revert the compose edit. Nothing was changed." >&2
+    exit 1
+fi
+key_location="$(check_key --key-path)"
+case "$key_location" in
+    env) dest=env ;;
+    file:*) dest="${key_location#file:}" ;;
+    *) dest="$key_location" ;;
+esac
 
 # From here on the service is stopped; always bring it back on exit, after
 # rolling back a replacement key when the database replacement did not happen.

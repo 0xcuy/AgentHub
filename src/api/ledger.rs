@@ -114,7 +114,7 @@ impl LedgerKey {
     pub fn key_location(db_path: &str) -> String {
         match Self::env_key() {
             Ok(Some(_)) => "env".into(),
-            _ => Self::key_file_path(db_path),
+            _ => format!("file:{}", Self::key_file_path(db_path)),
         }
     }
 
@@ -210,10 +210,12 @@ impl LedgerKey {
         }
         let key = Self::load(live_db, true)?;
         let (ok, total) = key.checkpoint_matches(&c).map_err(|e| e.to_string())?;
-        if ok == total {
+        if ok == 0 {
+            Err(format!("ledger key matches none of the {total} workspace checkpoints in {db}; it is not this ledger's key"))
+        } else if ok == total {
             Ok(format!("ledger key matches all {total} workspace checkpoints in {db}"))
         } else {
-            Err(format!("ledger key matches {ok} of {total} workspace checkpoints in {db}; it is not this ledger's key"))
+            Ok(format!("ledger key matches {ok} of {total} workspace checkpoints in {db}; startup accepts it, but damaged checkpoints need inspection"))
         }
     }
 
