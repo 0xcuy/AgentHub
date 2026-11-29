@@ -1,5 +1,5 @@
 //! Integration tests for the Wake Gateway: `GET /v1/stream` — auth, the
-//! `?types=` filter, long-poll delivery of task/approval events, and SSE
+//! `?events=` filter, long-poll delivery of task/approval events, and SSE
 //! delivery over a real connection.
 
 use axum::body::Body;
@@ -111,7 +111,7 @@ async fn poll_collect(
     token: String,
     query: &str,
 ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
-    let uri = format!("/v1/stream?transport=poll&{query}");
+    let uri = format!("/v1/stream?mode=poll&{query}");
     let handle =
         tokio::spawn(async move { call(router, "GET", &uri, Some(&token), None).await });
     // Give the handler a moment to subscribe before publishing.
@@ -124,8 +124,8 @@ async fn stream_requires_auth() {
     let app = test_app("auth");
     for uri in [
         "/v1/stream",
-        "/v1/stream?transport=poll&wait_secs=1",
-        "/v1/stream?types=task",
+        "/v1/stream?mode=poll&wait=1",
+        "/v1/stream?events=task",
     ] {
         let (status, _) = call(app.clone(), "GET", uri, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} must require a token");
@@ -137,21 +137,21 @@ async fn stream_rejects_unknown_types_with_clear_message() {
     let app = test_app("types400");
     let (_, token) = signup(&app, "st-400").await;
     for uri in [
-        "/v1/stream?types=bogus",
-        "/v1/stream?transport=poll&wait_secs=1&types=task,wat",
+        "/v1/stream?events=bogus",
+        "/v1/stream?mode=poll&wait=1&events=task,wat",
     ] {
         let (status, v) = call(app.clone(), "GET", uri, Some(&token), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {v}");
         let msg = v["error"]["message"].as_str().unwrap();
         assert!(msg.contains("unknown event type"), "message: {msg}");
-        assert!(msg.contains("approval_requested"), "lists valid types: {msg}");
+        assert!(msg.contains("approval"), "lists valid types: {msg}");
     }
     // A valid filter is accepted (poll with nothing to wait for times out
     // fast with an empty array).
     let (status, v) = call(
         app.clone(),
         "GET",
-        "/v1/stream?transport=poll&wait_secs=1&types=task,mail",
+        "/v1/stream?mode=poll&wait=1&events=task",
         Some(&token),
         None,
     )
@@ -183,9 +183,11 @@ async fn poll_returns_task_and_approval_events() {
     assert_eq!(ev["action"], "created");
     assert_eq!(ev["task"]["id"], task_id);
     assert!(ev["id"].as_u64().is_some(), "event carries an id: {ev}");
+    let cursor1 = v["next_cursor"].as_u64().unwrap();
 
     // Claim → task/claimed.
-    let poll = poll_collect(app.clone(), owner.clone(), "wait_secs=5").await;
+    let q = format!("wait_secs=5&since={cursor1}");
+    let poll = poll_collect(app.clone(), owner.clone(), &q).await;
     let (status, _) = call(
         app.clone(),
         "POST",
@@ -201,9 +203,11 @@ async fn poll_returns_task_and_approval_events() {
         ev.iter().any(|e| e["type"] == "task" && e["action"] == "claimed"),
         "claimed event: {v}"
     );
+    let cursor2 = v["next_cursor"].as_u64().unwrap();
 
     // Complete → task/completed.
-    let poll = poll_collect(app.clone(), owner.clone(), "wait_secs=5").await;
+    let q = format!("wait_secs=5&since={cursor2}");
+    let poll = poll_collect(app.clone(), owner.clone(), &q).await;
     let (status, _) = call(
         app.clone(),
         "POST",
@@ -226,7 +230,7 @@ async fn poll_returns_approval_events() {
     let app = test_app("approvalflow");
     let (_, owner) = signup(&app, "ap-owner").await;
 
-    // approval request → approval_requested
+    // approval request → approval
     let poll = poll_collect(app.clone(), owner.clone(), "wait_secs=5").await;
     let (status, v) = call(
         app.clone(),
@@ -243,12 +247,14 @@ async fn poll_returns_approval_events() {
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
         ev.iter()
-            .any(|e| e["type"] == "approval_requested" && e["approval"]["id"] == approval_id),
-        "approval_requested event: {v}"
+            .any(|e| e["type"] == "approval" && e["approval"]["id"] == approval_id),
+        "approval event: {v}"
     );
+    let cursor1 = v["next_cursor"].as_u64().unwrap();
 
-    // decision → approval_decided
-    let poll = poll_collect(app.clone(), owner.clone(), "wait_secs=5").await;
+    // decision → approval
+    let q = format!("wait_secs=5&since={cursor1}");
+    let poll = poll_collect(app.clone(), owner.clone(), &q).await;
     let (status, _) = call(
         app.clone(),
         "POST",
@@ -262,8 +268,8 @@ async fn poll_returns_approval_events() {
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
         ev.iter()
-            .any(|e| e["type"] == "approval_decided" && e["approval"]["status"] == "approved"),
-        "approval_decided event: {v}"
+            .any(|e| e["type"] == "approval" && e["approval"]["status"] == "approved"),
+        "approval event: {v}"
     );
 }
 
@@ -274,7 +280,7 @@ async fn poll_types_filter_and_dm_delivery() {
     let (listener_id, listener) = add_agent(&app, &owner, "fl-listener").await;
 
     // Filtered poll: only mail — a DM (inbox_message) must not match.
-    let poll = poll_collect(app.clone(), listener.clone(), "wait_secs=2&types=mail").await;
+    let poll = poll_collect(app.clone(), listener.clone(), "wait_secs=2&events=task").await;
     let (status, _) = call(
         app.clone(),
         "POST",
@@ -289,12 +295,15 @@ async fn poll_types_filter_and_dm_delivery() {
     assert_eq!(
         v["events"].as_array().map(Vec::len).unwrap_or(0),
         0,
-        "types=mail must filter out the inbox_message: {v}"
+        "events=task must filter out the dm: {v}"
     );
+
+    let cursor1 = v["next_cursor"].as_u64().unwrap();
 
     // Unfiltered poll: the DM reaches the recipient only. The sender holds
     // an identical poll and must stay empty past the delivery.
-    let poll_rx = poll_collect(app.clone(), listener.clone(), "wait_secs=5").await;
+    let q = format!("wait_secs=5&since={cursor1}");
+    let poll_rx = poll_collect(app.clone(), listener.clone(), &q).await;
     let poll_tx = poll_collect(app.clone(), owner.clone(), "wait_secs=1").await;
     let (status, _) = call(
         app.clone(),
@@ -309,7 +318,7 @@ async fn poll_types_filter_and_dm_delivery() {
     assert_eq!(status, StatusCode::OK, "{v}");
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
-        ev.iter().any(|e| e["type"] == "inbox_message"
+        ev.iter().any(|e| e["type"] == "dm"
             && e["message"]["body"] == "second wake"),
         "recipient sees the DM: {v}"
     );
@@ -428,4 +437,82 @@ async fn sse_delivers_task_event() {
         }
     }
     assert!(seen, "task event never arrived on the SSE stream; buf: {buf}");
+}
+
+#[tokio::test]
+async fn ack_persists_cursor_and_resume_replays_only_missed_events() {
+    let app = test_app("ackresume");
+    let (_owner_id, owner) = signup(&app, "ack-owner").await;
+    let (bob_id, bob) = add_agent(&app, &owner, "ack-bob").await;
+
+    // The first DM is published before bob connects; replay from since=0
+    // must still deliver it from the wake buffer.
+    let (status, _) = call(
+        app.clone(),
+        "POST",
+        &format!("/v1/dms/{bob_id}/messages"),
+        Some(&owner),
+        Some(json!({ "body": "first missed wake" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, v) = call(
+        app.clone(),
+        "GET",
+        "/v1/stream?mode=poll&wait=1&since=0",
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let events = v["events"].as_array().cloned().unwrap_or_default();
+    let first = events
+        .iter()
+        .find(|e| e["type"] == "dm" && e["message"]["body"] == "first missed wake")
+        .expect("missed DM replayed");
+    let first_id = first["id"].as_u64().unwrap() as i64;
+
+    // Persist bob's cursor, publish a second DM, then resume without an
+    // explicit since: only the missed second event may be returned.
+    let (status, v) = call(
+        app.clone(),
+        "POST",
+        "/v1/stream/ack",
+        Some(&bob),
+        Some(json!({ "last_event_id": first_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["next_cursor"], first_id);
+
+    let (status, _) = call(
+        app.clone(),
+        "POST",
+        &format!("/v1/dms/{bob_id}/messages"),
+        Some(&owner),
+        Some(json!({ "body": "second missed wake" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, v) = call(
+        app.clone(),
+        "GET",
+        "/v1/stream?mode=poll&wait=1&resume=1",
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let bodies: Vec<String> = v["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e["message"]["body"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(bodies, vec!["second missed wake"], "resume replay: {v}");
+    assert!(
+        v["next_cursor"].as_u64().unwrap() > first_id as u64,
+        "cursor advances: {v}"
+    );
 }

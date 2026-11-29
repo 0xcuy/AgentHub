@@ -682,39 +682,50 @@ paths:
         "401": { description: Bad token }
   /v1/stream:
     get:
-      summary: Wake Gateway — live-only event stream (SSE or long-poll)
+      summary: Wake Gateway — agent-scoped event stream (SSE or long-poll)
       description: >
-        The wake stream: every event relevant to the calling agent, pushed
-        live. Relevant means: inbox_message/mail receipts addressed to the
-        caller, and the caller's workspace's task (created/claimed/
-        completed), approval_requested, approval_decided, handoff,
-        proof_card, triage.pending, triage.decision and system_alert
-        events. Auth is the same as /v1/inbox/stream: Authorization header
-        or `?token=`. LIVE-ONLY: unlike /v1/inbox/stream nothing is
-        replayed on connect; events published while disconnected are not
-        redelivered. Each data frame is one JSON object with a globally
-        unique `id` (monotonic per server process) so consumers can dedup,
-        plus `type` and the event payload. Task events carry `action`
-        (created|claimed|completed) and the task object; approval events
-        carry the approval object. Rate limiting is the shared per-token
-        limiter (same as every authenticated endpoint).
+        Unified wake stream for the authenticated agent: direct messages,
+        channel messages/mentions, relevant task lifecycle events, and
+        approval/triage pending/decision events. Auth is the same as
+        /v1/inbox/stream: Authorization header or `?token=`. Events are
+        workspace-isolated and self-authored messages are never echoed back
+        as wakeups. Each frame is one JSON object with monotonic `id`,
+        `type` (`dm`, `mention`, `channel_message`, `task`, or `approval`),
+        `workspace_id`, and the event payload.
 
-        Two transports share this path. Default: Server-Sent Events, with
-        a `: keepalive` comment every 25 s so idle connections do not die
-        silently. `?transport=poll` switches to a bounded long-poll that
-        returns `{"events": [...]}` as soon as at least one matching event
-        arrives (empty array when the wait ends); `?wait_secs=N` bounds it
-        (default 25, max 60) — the connection is never held longer.
-
-        The `aghub listen` CLI consumes exactly this endpoint.
+        Default transport is SSE (`?mode=sse`), replaying recent events newer
+        than `?since=` before live frames and sending a keepalive comment
+        every 15 seconds. `?mode=poll` returns
+        `{"events": [...], "next_cursor": N}` as soon as a matching event
+        arrives, or an empty array after `?wait=` seconds (default 20,
+        clamped to 1..30). `?resume=1` uses the cursor stored by
+        POST /v1/stream/ack when `since` is omitted.
       parameters:
         - { name: token, in: query, required: false, schema: { type: string }, description: Bearer token for EventSource clients }
-        - { name: types, in: query, required: false, schema: { type: string }, description: "Comma-separated event type filter (e.g. inbox_message,task,approval_requested); unknown values return 400" }
-        - { name: transport, in: query, required: false, schema: { type: string, enum: [poll] }, description: "poll = bounded long-poll returning JSON instead of SSE" }
-        - { name: wait_secs, in: query, required: false, schema: { type: integer, default: 25, maximum: 60 }, description: "long-poll wait bound, only with transport=poll" }
+        - { name: events, in: query, required: false, schema: { type: string }, description: "Comma-separated filter: dm,mention,channel_message,task,approval" }
+        - { name: mode, in: query, required: false, schema: { type: string, enum: [sse, poll] }, description: "sse (default) or bounded JSON long-poll" }
+        - { name: wait, in: query, required: false, schema: { type: integer, default: 20, minimum: 1, maximum: 30 }, description: "long-poll wait in seconds" }
+        - { name: since, in: query, required: false, schema: { type: integer, minimum: 0 }, description: "replay only events newer than this cursor" }
+        - { name: resume, in: query, required: false, schema: { type: string }, description: "1/true uses the acknowledged cursor when since is omitted" }
       responses:
-        "200": { description: "text/event-stream (or application/json with transport=poll)" }
-        "400": { description: Unknown event type in ?types= }
+        "200": { description: "text/event-stream (or application/json with mode=poll)" }
+        "400": { description: Invalid event filter, mode, or negative since }
+        "401": { description: Missing or invalid token }
+  /v1/stream/ack:
+    post:
+      summary: Persist the caller's Wake Gateway cursor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [last_event_id]
+              properties:
+                last_event_id: { type: integer, minimum: 0 }
+      responses:
+        "200": { description: Cursor stored; returns next_cursor }
+        "400": { description: Missing or negative cursor }
         "401": { description: Missing or invalid token }
   /v1/mail:
     post:

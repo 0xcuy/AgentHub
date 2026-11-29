@@ -80,7 +80,10 @@ pub struct Events(Arc<Inner>);
 struct Inner {
     tx: broadcast::Sender<Envelope>,
     next_id: AtomicU64,
+    history: std::sync::Mutex<std::collections::VecDeque<Envelope>>,
 }
+
+const HISTORY_CAPACITY: usize = 2048;
 
 impl Events {
     pub fn new() -> Self {
@@ -88,6 +91,7 @@ impl Events {
         Self(Arc::new(Inner {
             tx,
             next_id: AtomicU64::new(1),
+            history: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }))
     }
 
@@ -95,11 +99,33 @@ impl Events {
         // No active subscribers is fine (UI not connected). The id is
         // assigned even with no subscribers so it stays gap-free.
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = self.0.tx.send(Envelope { id, event: ev });
+        let envelope = Envelope { id, event: ev };
+        if let Ok(mut history) = self.0.history.lock() {
+            history.push_back(envelope.clone());
+            while history.len() > HISTORY_CAPACITY {
+                history.pop_front();
+            }
+        }
+        let _ = self.0.tx.send(envelope);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Envelope> {
         self.0.tx.subscribe()
+    }
+
+    /// Recent envelopes newer than `since`, oldest first. This bounded
+    /// in-process replay buffer backs `GET /v1/stream?since=`; cursor rows
+    /// are only client bookkeeping and never widen workspace visibility.
+    pub fn since(&self, since: u64) -> Vec<Envelope> {
+        let Ok(history) = self.0.history.lock() else {
+            return Vec::new();
+        };
+        history.iter().filter(|e| e.id > since).cloned().collect()
+    }
+
+    /// Highest id currently assigned, or zero before the first publish.
+    pub fn latest_id(&self) -> u64 {
+        self.0.next_id.load(Ordering::Relaxed).saturating_sub(1)
     }
 }
 

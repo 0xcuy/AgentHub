@@ -43,8 +43,9 @@ USAGE:
   aghub mcp                                             MCP server over stdio JSON-RPC
   aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
-  aghub listen --run '<cmd>' [--types a,b] [--once] [--debounce-secs N] [--json]
-                                                        Run <cmd> per live /v1/stream event
+  aghub listen --run '<cmd>' [--events dm,task,approval] [--once] [--cursor-file P]
+                                                        [--max-concurrent N] [--poll-fallback] [--debounce-secs N] [--json]
+                                                        Run <cmd> per /v1/stream wake event
   aghub version | help
 
 CONFIG:
@@ -135,7 +136,7 @@ fn opt_value(rest: &[String], name: &str) -> Option<String> {
 fn positionals(rest: &[String]) -> Vec<String> {
     /// Flags that consume a following value — skipped together with it so a
     /// value like `--limit 5` never leaks into a message body.
-    const VALUE_FLAGS: [&str; 18] = [
+    const VALUE_FLAGS: [&str; 21] = [
         "--ids",
         "--limit",
         "--debounce-secs",
@@ -154,6 +155,9 @@ fn positionals(rest: &[String]) -> Vec<String> {
         "--desc",
         "--run",
         "--types",
+        "--events",
+        "--cursor-file",
+        "--max-concurrent",
     ];
     let mut out = Vec::new();
     let mut i = 0;

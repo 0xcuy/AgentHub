@@ -788,11 +788,11 @@ fn listen_args_parse_flags_and_defaults() {
 #[test]
 fn listen_trigger_dedups_and_loop_guards() {
     let dm = json!({
-        "id": 7, "type": "inbox_message", "receipt_id": 11,
+        "id": 7, "type": "dm", "receipt_id": 11,
         "message": { "body": "cek deploy", "sender_handle": "sekar" }
     });
     let echo = json!({
-        "id": 8, "type": "inbox_message", "receipt_id": 12,
+        "id": 8, "type": "dm", "receipt_id": 12,
         "message": { "body": "[agenthub] DM dari x: y" }
     });
     let task = json!({ "id": 9, "type": "task", "action": "created", "task": { "id": 1 } });
@@ -835,6 +835,7 @@ async fn listen_runs_command_per_event_end_to_end() {
         once: true,
         debounce: Duration::ZERO,
         json: false,
+        ..Default::default()
     };
     let client = HubClient::new(&base, &bob_token).unwrap();
     let listener = tokio::spawn(listen::run_listen(client, opts));
@@ -853,11 +854,11 @@ async fn listen_runs_command_per_event_end_to_end() {
 
     let raw = std::fs::read_to_string(&ev_path).expect("command captured the event JSON");
     let ev: Value = serde_json::from_str(&raw).expect("stdin carried one JSON event");
-    assert_eq!(ev["type"], "inbox_message");
+    assert_eq!(ev["type"], "dm");
     assert_eq!(ev["message"]["body"], "wake up bob");
     assert!(ev["id"].as_u64().is_some(), "event id on the wire: {ev}");
     let ty = std::fs::read_to_string(&ty_path).expect("AGHUB_EVENT_TYPE env was set");
-    assert_eq!(ty, "inbox_message");
+    assert_eq!(ty, "dm");
 
     let _ = std::fs::remove_file(&ev_path);
     let _ = std::fs::remove_file(&ty_path);
