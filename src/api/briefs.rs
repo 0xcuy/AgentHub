@@ -387,6 +387,8 @@ fn list_traces_for_handoff(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// Longest alphanumeric word of at least 4 characters from the task title
+/// and description, or "" when the task carries no usable keyword.
 fn keyword_from_task(task: &super::tasks::Task) -> String {
     let text = format!(
         "{} {}",
@@ -400,6 +402,18 @@ fn keyword_from_task(task: &super::tasks::Task) -> String {
         .to_lowercase()
 }
 
+fn map_thread_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, i64>(0)?,
+        "channel_id": r.get::<_, Option<i64>>(1)?,
+        "channel_name": r.get::<_, String>(2)?,
+        "sender_id": r.get::<_, i64>(3)?,
+        "sender_handle": r.get::<_, String>(4)?,
+        "body": r.get::<_, String>(5)?,
+        "created_at": r.get::<_, String>(6)?,
+    }))
+}
+
 fn query_recent_thread(
     c: &rusqlite::Connection,
     workspace_id: i64,
@@ -407,35 +421,49 @@ fn query_recent_thread(
     assignee_id: Option<i64>,
     keyword: &str,
 ) -> rusqlite::Result<Vec<Value>> {
-    let pattern = format!("%{keyword}%");
-    let mut stmt = c.prepare(
-        "SELECT m.id, m.channel_id, ch.name, m.sender_id, a.handle, m.body, m.created_at
-         FROM messages m
-         JOIN channels ch ON ch.id = m.channel_id
-         JOIN agents a ON a.id = m.sender_id
-         WHERE ch.workspace_id = ?1
-           AND (m.sender_id IN (?2, ?3) OR lower(m.body) LIKE ?4)
-         ORDER BY m.id DESC LIMIT 10",
-    )?;
-    let rows = stmt.query_map(
-        params![
-            workspace_id,
-            caller_id,
-            assignee_id.unwrap_or(caller_id),
-            pattern
-        ],
-        |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "channel_id": r.get::<_, Option<i64>>(1)?,
-                "channel_name": r.get::<_, String>(2)?,
-                "sender_id": r.get::<_, i64>(3)?,
-                "sender_handle": r.get::<_, String>(4)?,
-                "body": r.get::<_, String>(5)?,
-                "created_at": r.get::<_, String>(6)?,
-            }))
-        },
-    )?;
+    // Without a keyword the LIKE pattern would match every message in the
+    // workspace; restrict the thread to the caller's and assignee's own
+    // messages instead.
+    let (sql, pattern) = if keyword.is_empty() {
+        (
+            "SELECT m.id, m.channel_id, ch.name, m.sender_id, a.handle, m.body, m.created_at
+             FROM messages m
+             JOIN channels ch ON ch.id = m.channel_id
+             JOIN agents a ON a.id = m.sender_id
+             WHERE ch.workspace_id = ?1 AND m.sender_id IN (?2, ?3)
+             ORDER BY m.id DESC LIMIT 10"
+                .to_string(),
+            None,
+        )
+    } else {
+        (
+            "SELECT m.id, m.channel_id, ch.name, m.sender_id, a.handle, m.body, m.created_at
+             FROM messages m
+             JOIN channels ch ON ch.id = m.channel_id
+             JOIN agents a ON a.id = m.sender_id
+             WHERE ch.workspace_id = ?1
+               AND (m.sender_id IN (?2, ?3) OR lower(m.body) LIKE ?4)
+             ORDER BY m.id DESC LIMIT 10"
+                .to_string(),
+            Some(format!("%{keyword}%")),
+        )
+    };
+    let mut stmt = c.prepare(&sql)?;
+    let rows = match pattern {
+        None => stmt.query_map(
+            params![workspace_id, caller_id, assignee_id.unwrap_or(caller_id)],
+            map_thread_row,
+        )?,
+        Some(pattern) => stmt.query_map(
+            params![
+                workspace_id,
+                caller_id,
+                assignee_id.unwrap_or(caller_id),
+                pattern
+            ],
+            map_thread_row,
+        )?,
+    };
     rows.collect()
 }
 
@@ -676,19 +704,11 @@ fn query_proofs(
     rows.collect()
 }
 
-async fn related_memories(
+async fn search_memories(
     state: &AppState,
     headers: &HeaderMap,
-    task: &super::tasks::Task,
+    query: String,
 ) -> Vec<Value> {
-    let query = format!(
-        "{} {}",
-        task.title,
-        task.description.clone().unwrap_or_default()
-    );
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
     let q = MemoryQuery {
         query: Some(query),
         kind: None,
@@ -704,6 +724,35 @@ async fn related_memories(
             .unwrap_or_default(),
         Err(_) => Vec::new(),
     }
+}
+
+/// Related memories for a task. Memory search ANDs every query term, so
+/// sending the full "title + description" makes one unrelated description
+/// word drop every candidate. Search the title first; if that finds
+/// nothing, fall back to the single most significant title keyword.
+async fn related_memories(
+    state: &AppState,
+    headers: &HeaderMap,
+    task: &super::tasks::Task,
+) -> Vec<Value> {
+    let title = task.title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let memories = search_memories(state, headers, title.to_string()).await;
+    if !memories.is_empty() {
+        return memories;
+    }
+    let keyword = title
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| word.len() >= 4)
+        .max_by_key(|word| word.len())
+        .unwrap_or("")
+        .to_lowercase();
+    if keyword.is_empty() || keyword == title.to_lowercase() {
+        return memories;
+    }
+    search_memories(state, headers, keyword).await
 }
 
 async fn task_brief(

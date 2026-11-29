@@ -704,7 +704,7 @@ paths:
         - { name: token, in: query, required: false, schema: { type: string }, description: Bearer token for EventSource clients }
         - { name: events, in: query, required: false, schema: { type: string }, description: "Comma-separated filter: dm,mention,channel_message,task,approval" }
         - { name: mode, in: query, required: false, schema: { type: string, enum: [sse, poll] }, description: "sse (default) or bounded JSON long-poll" }
-        - { name: wait, in: query, required: false, schema: { type: integer, default: 20, minimum: 1, maximum: 30 }, description: "long-poll wait in seconds" }
+        - { name: wait, in: query, required: false, schema: { type: integer, default: 20, minimum: 1, maximum: 30 }, description: "long-poll wait in seconds (only used with mode=poll)" }
         - { name: since, in: query, required: false, schema: { type: integer, minimum: 0 }, description: "replay only events newer than this cursor" }
         - { name: resume, in: query, required: false, schema: { type: string }, description: "1/true uses the acknowledged cursor when since is omitted" }
       responses:

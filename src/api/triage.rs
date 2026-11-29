@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::time::Duration;
 
 const MAX_PATTERN_LEN: usize = 200;
@@ -449,6 +449,25 @@ pub async fn decide(
     let now = now_iso();
     let decided = state.db.try_with(|c| {
         let tx = c.transaction()?;
+        // An A2A-gated item whose task reached a terminal state can no longer
+        // dispatch: approving it would be silently ignored by the bridge.
+        // Refuse with a clear status instead of pretending it took effect.
+        if input.status == "approved" {
+            let a2a_state: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM a2a_tasks WHERE workspace_id = ?1 AND triage_item_id = ?2",
+                    params![agent.workspace_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(state) = a2a_state
+                .filter(|s| matches!(s.as_str(), "canceled" | "failed" | "completed"))
+            {
+                return Err(ApiError::conflict(format!(
+                    "linked A2A task is already {state}; this triage item can no longer be approved"
+                )));
+            }
+        }
         let changed = tx.execute(
             "UPDATE triage_items
              SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
