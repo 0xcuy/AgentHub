@@ -86,6 +86,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0031_a2a_push_outcome_backfill",
         include_str!("../migrations/0031_a2a_push_outcome_backfill.sql"),
     ),
+    (
+        "0032_a2a_push_config_version",
+        include_str!("../migrations/0032_a2a_push_config_version.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];

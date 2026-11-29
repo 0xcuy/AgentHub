@@ -1020,48 +1020,43 @@ fn record_push_delivery(
     task_id: &str,
     outcome: &str,
     error: Option<&str>,
-    expected_url: &str,
-    expected_token: Option<&str>,
+    expected_config_version: i64,
 ) {
     let error = error.map(|e| e.chars().take(500).collect::<String>());
     let _ = state.db.with(|c| {
         c.execute(
             "UPDATE a2a_tasks SET push_last_error = ?1, push_last_attempt_at = ?2, push_last_outcome = ?3
-             WHERE id = ?4 AND push_webhook_url = ?5 AND push_auth_token IS ?6",
-            params![
-                error,
-                now_unix(),
-                outcome,
-                task_id,
-                expected_url,
-                expected_token
-            ],
+             WHERE id = ?4 AND push_config_version = ?5",
+            params![error, now_unix(), outcome, task_id, expected_config_version],
         )
     });
 }
 
-fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
+fn spawn_push_notification(
+    state: AppState,
+    task_id: String,
+    task: Value,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let cfg = state.db.with(|c| {
             c.query_row(
-                "SELECT push_webhook_url, push_auth_token FROM a2a_tasks WHERE id = ?1",
+                "SELECT push_webhook_url, push_auth_token, push_config_version FROM a2a_tasks WHERE id = ?1",
                 [task_id.clone()],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
                         r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
                     ))
                 },
             )
         });
-        let Ok((Some(url), token)) = cfg else {
+        let Ok((Some(url), token, config_version)) = cfg else {
             return;
         };
         if url.trim().is_empty() {
             return;
         }
-        let configured_url = url.clone();
-        let configured_token = token.clone();
         let (client, url) = match pinned_webhook_client(&url).await {
             Ok(v) => v,
             Err(e) => {
@@ -1070,8 +1065,7 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
                     &task_id,
                     "validation-error",
                     Some("webhook destination failed validation"),
-                    &configured_url,
-                    configured_token.as_deref(),
+                    config_version,
                 );
                 tracing::warn!(error = %e, "A2A push notification URL rejected");
                 return;
@@ -1083,25 +1077,11 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         }
         match req.send().await {
             Ok(res) if res.status().is_success() => {
-                record_push_delivery(
-                    &state,
-                    &task_id,
-                    "success",
-                    None,
-                    &configured_url,
-                    configured_token.as_deref(),
-                );
+                record_push_delivery(&state, &task_id, "success", None, config_version);
             }
             Ok(res) => {
                 let error = format!("webhook returned HTTP {}", res.status());
-                record_push_delivery(
-                    &state,
-                    &task_id,
-                    "http-error",
-                    Some(&error),
-                    &configured_url,
-                    configured_token.as_deref(),
-                );
+                record_push_delivery(&state, &task_id, "http-error", Some(&error), config_version);
                 tracing::warn!(status = %res.status(), "A2A push notification failed");
             }
             Err(e) => {
@@ -1111,8 +1091,7 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
                     &task_id,
                     "transport-error",
                     Some(&error),
-                    &configured_url,
-                    configured_token.as_deref(),
+                    config_version,
                 );
                 tracing::warn!(
                     error = %error,
@@ -1120,7 +1099,7 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
                 );
             }
         }
-    });
+    })
 }
 
 fn extract_message(params: &Value) -> Result<(String, String, Value), String> {
@@ -1667,7 +1646,8 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
     let updated = state.db.with(|c| {
         c.execute(
             "UPDATE a2a_tasks SET push_webhook_url = ?1, push_auth_token = ?2, updated_at = ?3,
-                push_last_error = NULL, push_last_attempt_at = NULL, push_last_outcome = NULL
+                push_last_error = NULL, push_last_attempt_at = NULL, push_last_outcome = NULL,
+                push_config_version = push_config_version + 1
              WHERE id = ?4 AND workspace_id = ?5",
             params![url, token, now_unix(), row.id, caller.workspace_id],
         )
@@ -1837,15 +1817,19 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{push_reachability, spawn_push_notification};
+    use super::{push_reachability, push_set_inner, spawn_push_notification};
     use rusqlite::params;
 
-    #[tokio::test]
-    async fn failed_delivery_records_generic_validation_outcome() {
+    fn push_test_state(test_name: &str, webhook_url: &str) -> crate::state::AppState {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let path = format!(
-            "/tmp/aghub-a2a-push-delivery-{}-{}.db",
+            "/tmp/aghub-a2a-push-{}-{}-{}.db",
+            test_name,
             std::process::id(),
-            super::now_unix()
+            unique
         );
         let db = crate::db::Db::open(&path).expect("open test db");
         db.migrate().expect("migrate");
@@ -1865,12 +1849,57 @@ mod tests {
                         (id, workspace_id, target_agent_id, caller_agent_id, context_id, state,
                          push_webhook_url, created_at, updated_at)
                      VALUES
-                        ('task-push-test', 1, 2, 1, 'ctx', 'completed',
-                         'https://receiver-not-started.invalid/hook', 0, 0)",
-                    [],
+                        ('task-push-test', 1, 2, 1, 'ctx', 'completed', ?1, 0, 0)",
+                    params![webhook_url],
                 )
             })
             .expect("insert task");
+        state
+    }
+
+    struct EnvRestore {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvRestore {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn caller_agent() -> crate::models::Agent {
+        crate::models::Agent {
+            id: 1,
+            handle: "caller".to_string(),
+            name: "caller".to_string(),
+            webhook_url: None,
+            role: String::new(),
+            created_at: "now".to_string(),
+            workspace_id: 1,
+            avatar: String::new(),
+            heartbeat_status: None,
+            current_task: None,
+            repo: None,
+            branch: None,
+            last_seen_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_delivery_records_generic_validation_outcome() {
+        let state = push_test_state("validation", "https://receiver-not-started.invalid/hook");
 
         spawn_push_notification(
             state.clone(),
@@ -1878,7 +1907,9 @@ mod tests {
             serde_json::json!({ "state": "completed" }),
         );
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Delivery allows DNS plus transport up to eight seconds; the test must
+        // outwait that deadline instead of racing a slow resolver.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let row = state
                 .db
@@ -1913,6 +1944,78 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn same_settings_reset_invalidates_inflight_delivery() {
+        let _restore = EnvRestore::set("AGHUB_ALLOW_PRIVATE_WEBHOOKS", "1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let url = format!(
+            "http://{}/hook",
+            listener.local_addr().expect("listener addr")
+        );
+        let state = push_test_state("same-reset", &url);
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((socket, _)) = listener.accept().await {
+                let _ = accepted_tx.send(());
+                let _ = release_rx.await;
+                drop(socket);
+            }
+        });
+
+        let delivery = spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), accepted_rx)
+            .await
+            .expect("webhook connection timed out")
+            .expect("webhook connection observed");
+
+        let response = push_set_inner(
+            &state,
+            &caller_agent(),
+            &serde_json::json!({
+                "id": "task-push-test",
+                "pushNotificationConfig": { "url": url }
+            }),
+            &serde_json::json!("reset"),
+        )
+        .await;
+        assert!(response.get("error").is_none(), "reset failed: {response}");
+        let _ = release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(2), delivery)
+            .await
+            .expect("in-flight delivery did not finish")
+            .expect("in-flight delivery task panicked");
+
+        let row = state
+            .db
+            .with(|c| {
+                c.query_row(
+                    "SELECT push_config_version, push_last_error, push_last_attempt_at, push_last_outcome
+                     FROM a2a_tasks WHERE id = 'task-push-test'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+            })
+            .expect("load reset outcome");
+        assert_eq!(row.0, 1);
+        assert_eq!(row.1, None, "stale in-flight error survived reset");
+        assert_eq!(row.2, None, "stale in-flight timestamp survived reset");
+        assert_eq!(row.3, None, "stale in-flight outcome survived reset");
     }
 
     #[test]
