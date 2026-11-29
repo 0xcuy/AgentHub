@@ -5116,6 +5116,8 @@ async fn triage_command_variants_require_human_and_compounds_never_auto_approve(
         "rm --recursive --force /tmp/x",
         "git push origin +main",
         "git push --force-with-lease",
+        "echo $(rm -rf /tmp/x)",
+        "rm -rf</tmp/input",
     ] {
         let (status, v) = triage_check(&router, &bot_tok, "low", command).await;
         assert_eq!(status, StatusCode::OK, "{command}: {v}");

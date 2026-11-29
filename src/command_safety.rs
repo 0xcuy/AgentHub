@@ -96,7 +96,7 @@ fn split_command_segments(text: &str) -> Vec<Vec<String>> {
     let mut current = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if matches!(c, '&' | '|' | ';' | '\n' | '\r') {
+        if matches!(c, '&' | '|' | ';' | '\n' | '\r' | '<' | '>' | '`' | '$' | '(' | ')') {
             if matches!(c, '&' | '|') && chars.peek() == Some(&c) {
                 chars.next();
             }
@@ -115,7 +115,7 @@ fn split_command_segments(text: &str) -> Vec<Vec<String>> {
                 .split_whitespace()
                 .map(|token| {
                     token
-                        .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}'))
+                        .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | '[' | ']'))
                         .to_string()
                 })
                 .filter(|token| !token.is_empty())
@@ -257,6 +257,9 @@ mod tests {
             "rm -r -f /tmp/x",
             "rm --recursive --force /tmp/x",
             "sudo rm -rf /tmp/x",
+            "echo $(rm -rf /tmp/x)",
+            "echo `rm -rf /tmp/x`",
+            "rm -rf</tmp/input",
         ] {
             assert_eq!(
                 builtin_require_human_match(text).unwrap().0,
@@ -269,6 +272,7 @@ mod tests {
             "git push -f",
             "git push --force-with-lease",
             "git push origin +main",
+            "git push origin +main 2>log",
             "git -C repo push -uf",
         ] {
             assert_eq!(
