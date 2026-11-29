@@ -1000,9 +1000,10 @@ pub fn sync_after_hub_task_change(state: &AppState, workspace_id: i64, hub_task_
 }
 
 async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::Url), String> {
-    crate::webhook_security::pinned_webhook_client(
+    crate::webhook_security::pinned_webhook_client_within(
         raw,
         crate::webhook_security::allow_private_webhooks_from_env(),
+        std::time::Duration::from_secs(8),
     )
     .await
 }
@@ -1034,10 +1035,7 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
                 return;
             }
         };
-        let mut req = client
-            .post(url)
-            .timeout(std::time::Duration::from_secs(8))
-            .json(&task);
+        let mut req = client.post(url).json(&task);
         if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
             req = req.bearer_auth(token);
         }

@@ -138,23 +138,20 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
         None => return, // run enqueued without a webhook; stays queued
     };
 
-    let outcome: Result<(), String> =
-        match crate::webhook_security::pinned_webhook_client(&url, allow_private_webhooks).await {
-            Err(e) => Err(e),
-            Ok((client, url)) => {
-                match client
-                    .post(url)
-                    .timeout(HTTP_TIMEOUT)
-                    .json(&payload)
-                    .send()
-                    .await
-                {
-                    Ok(resp) if resp.status().is_success() => Ok(()),
-                    Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
-                    Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
-                }
-            }
-        };
+    let outcome: Result<(), String> = match crate::webhook_security::pinned_webhook_client_within(
+        &url,
+        allow_private_webhooks,
+        HTTP_TIMEOUT,
+    )
+    .await
+    {
+        Err(e) => Err(e),
+        Ok((client, url)) => match client.post(url).json(&payload).send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
+            Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
+        },
+    };
 
     match outcome {
         Ok(()) => {

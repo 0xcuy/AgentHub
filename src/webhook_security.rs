@@ -6,8 +6,10 @@
 //! cannot bounce the hub back into the network.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 pub const MAX_WEBHOOK_URL_CHARS: usize = 2_048;
+pub const DEFAULT_WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn parse_host_ip(host: &str) -> Option<IpAddr> {
     let literal = host
@@ -86,42 +88,55 @@ pub fn validate_webhook_url_literal(raw: &str, allow_private: bool) -> Result<St
     Ok(trimmed.to_string())
 }
 
-/// Full validation, including the host's current DNS answers. Delivery uses
-/// this immediately before pinning the resolved addresses.
-pub async fn validate_webhook_url(raw: &str, allow_private: bool) -> Result<String, String> {
+async fn resolve_webhook_host(
+    host: &str,
+    port: u16,
+    deadline: Duration,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    let resolved = tokio::time::timeout(deadline, tokio::net::lookup_host((host, port)))
+        .await
+        .map_err(|_| "webhook host DNS resolution timed out".to_string())?
+        .map_err(|_| "webhook host could not be resolved".to_string())?;
+    Ok(resolved.collect())
+}
+
+async fn validate_webhook_url_for_delivery(
+    raw: &str,
+    allow_private: bool,
+    deadline: Duration,
+) -> Result<(String, Vec<std::net::SocketAddr>), String> {
     let validated = validate_webhook_url_literal(raw, allow_private)?;
-    if allow_private {
-        return Ok(validated);
-    }
     let url = reqwest::Url::parse(&validated).map_err(|_| "webhook url is invalid".to_string())?;
     let host = url
         .host_str()
         .ok_or_else(|| "webhook url must include a host".to_string())?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if parse_host_ip(&host).is_some() {
-        return Ok(validated);
-    }
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "webhook url has no valid port".to_string())?;
-    let resolved = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|_| "webhook host could not be resolved".to_string())?;
-    let mut any = false;
-    for addr in resolved {
-        any = true;
-        if ip_is_disallowed(addr.ip()) {
-            return Err(
-                "webhook host resolves to a private, loopback, link-local or metadata IP"
-                    .to_string(),
-            );
-        }
-    }
-    if !any {
+    let addrs = if let Some(ip) = parse_host_ip(&host) {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        resolve_webhook_host(&host, port, deadline).await?
+    };
+    if addrs.is_empty() {
         return Err("webhook host could not be resolved".to_string());
     }
-    Ok(validated)
+    if !allow_private && addrs.iter().any(|addr| ip_is_disallowed(addr.ip())) {
+        return Err(
+            "webhook host resolves to a private, loopback, link-local or metadata IP".to_string(),
+        );
+    }
+    Ok((validated, addrs))
+}
+
+/// Full validation, including the host's current DNS answers. Delivery uses
+/// this immediately before pinning the resolved addresses.
+pub async fn validate_webhook_url(raw: &str, allow_private: bool) -> Result<String, String> {
+    validate_webhook_url_for_delivery(raw, allow_private, DEFAULT_WEBHOOK_TIMEOUT)
+        .await
+        .map(|(validated, _)| validated)
 }
 
 /// Build a redirect-disabled client pinned to the validated DNS answers for
@@ -131,7 +146,23 @@ pub async fn pinned_webhook_client(
     raw: &str,
     allow_private: bool,
 ) -> Result<(reqwest::Client, reqwest::Url), String> {
-    let validated = validate_webhook_url(raw, allow_private).await?;
+    pinned_webhook_client_within(raw, allow_private, DEFAULT_WEBHOOK_TIMEOUT).await
+}
+
+/// Variant whose DNS validation and subsequent HTTP request share one total
+/// delivery deadline. The resolver answer is pinned, then the client timeout
+/// is reduced by the time DNS already consumed.
+pub async fn pinned_webhook_client_within(
+    raw: &str,
+    allow_private: bool,
+    total_timeout: Duration,
+) -> Result<(reqwest::Client, reqwest::Url), String> {
+    let started = std::time::Instant::now();
+    let (validated, addrs) =
+        validate_webhook_url_for_delivery(raw, allow_private, total_timeout).await?;
+    let remaining = total_timeout
+        .checked_sub(started.elapsed())
+        .ok_or_else(|| "webhook delivery deadline elapsed during DNS resolution".to_string())?;
     let url = reqwest::Url::parse(&validated).map_err(|_| "webhook url is invalid".to_string())?;
     // Preserve the exact URL host for the resolver override. In particular,
     // an absolute name ending in `.` is a different key inside reqwest's DNS
@@ -141,22 +172,9 @@ pub async fn pinned_webhook_client(
         .ok_or_else(|| "webhook url must include a host".to_string())?
         .to_ascii_lowercase();
     let lookup_host = original_host.trim_end_matches('.').to_string();
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "webhook url has no valid port".to_string())?;
-    let addrs: Vec<std::net::SocketAddr> = if let Some(ip) = parse_host_ip(&lookup_host) {
-        vec![std::net::SocketAddr::new(ip, port)]
-    } else {
-        tokio::net::lookup_host((lookup_host.as_str(), port))
-            .await
-            .map_err(|_| "webhook host could not be resolved".to_string())?
-            .filter(|addr| allow_private || !ip_is_disallowed(addr.ip()))
-            .collect()
-    };
-    if addrs.is_empty() {
-        return Err("webhook host has no allowed address".to_string());
-    }
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(remaining);
     if parse_host_ip(&lookup_host).is_none() {
         builder = builder.resolve_to_addrs(original_host.as_str(), &addrs);
         if lookup_host != original_host {
@@ -223,7 +241,10 @@ mod redirect_tests {
     #[tokio::test]
     async fn pinned_client_does_not_follow_redirects() {
         let app = Router::new()
-            .route("/start", post(|| async { axum::response::Redirect::to("/final") }))
+            .route(
+                "/start",
+                post(|| async { axum::response::Redirect::to("/final") }),
+            )
             .route("/final", post(|| async { axum::http::StatusCode::OK }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -232,6 +253,10 @@ mod redirect_tests {
         let raw = format!("http://{addr}/start");
         let (client, url) = pinned_webhook_client(&raw, true).await.unwrap();
         let resp = client.post(url).body("x").send().await.unwrap();
-        assert!(resp.status().is_redirection(), "redirect was followed: {}", resp.status());
+        assert!(
+            resp.status().is_redirection(),
+            "redirect was followed: {}",
+            resp.status()
+        );
     }
 }

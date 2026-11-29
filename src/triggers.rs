@@ -81,20 +81,15 @@ pub async fn deliver_run(db: Db, run_id: i64, allow_private_webhooks: bool) {
     let mut last_error = String::new();
     let mut success = false;
     for attempt in 1..=3 {
-        let outcome = match crate::webhook_security::pinned_webhook_client(
+        let outcome = match crate::webhook_security::pinned_webhook_client_within(
             &url,
             allow_private_webhooks,
+            std::time::Duration::from_secs(10),
         )
         .await
         {
             Err(e) => Err(e),
-            Ok((client, url)) => match client
-                .post(url)
-                .timeout(std::time::Duration::from_secs(10))
-                .json(payload)
-                .send()
-                .await
-            {
+            Ok((client, url)) => match client.post(url).json(payload).send().await {
                 Ok(resp) if resp.status().is_success() => Ok(resp),
                 Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
                 Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
