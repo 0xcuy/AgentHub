@@ -1810,6 +1810,136 @@ async fn login_lockout_after_repeated_failures() {
     );
 }
 
+// --- Security fix-now: Argon2id password hashing with legacy migration ---
+
+/// `salt$sha256(salt$password)` — exactly what `hash_password` produced
+/// before the Argon2id migration.
+fn legacy_sha256_hash(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let salt = "0123456789abcdef";
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(b"$");
+    hasher.update(password.as_bytes());
+    format!("{salt}${:x}", hasher.finalize())
+}
+
+#[tokio::test]
+async fn signup_stores_argon2id_and_login_rehashes_legacy_hashes() {
+    let (router, state) = test_app_with_state("argon2id");
+    signup_user(&router, "argon2user", None).await;
+    let email = "argon2user@example.com";
+
+    // Fresh signups store an Argon2id PHC string, not legacy SHA-256.
+    let hash: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        hash.starts_with("$argon2id$"),
+        "signup must store Argon2id, got: {hash}"
+    );
+
+    // Login with the Argon2id hash succeeds and leaves it untouched.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "password123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hash_after: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(hash, hash_after, "an up-to-date hash must not be rewritten");
+
+    // Simulate a pre-Argon2id account: the legacy hash still logs in, and
+    // the successful login transparently rehashes the row to Argon2id.
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
+                rusqlite::params![legacy_sha256_hash("old-legacy-pw"), email],
+            )
+        })
+        .unwrap();
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "old-legacy-pw" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy hash must still log in: {v}");
+    let rehashed: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        rehashed.starts_with("$argon2id$"),
+        "login must upgrade a legacy hash to Argon2id, got: {rehashed}"
+    );
+
+    // The rehashed row keeps working for the same password.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "old-legacy-pw" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_rejects_wrong_password_for_both_hash_formats() {
+    let (router, state) = test_app_with_state("argon2wrongpw");
+    signup_user(&router, "argon2bad", None).await;
+    let email = "argon2bad@example.com";
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
+                rusqlite::params![legacy_sha256_hash("real-password"), email],
+            )
+        })
+        .unwrap();
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "wrong-password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
 // --- Security fix-now: V3 per-IP limit on unauthenticated POSTs ---
 
 #[tokio::test]

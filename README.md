@@ -312,8 +312,11 @@ self-service reset flow — the hub operator resets a password directly in the
 hub's SQLite file. This is the "Forgot password?" answer the sign-in page
 points humans at.
 
-1. Generate a replacement hash in the same `salt$sha256(salt$password)`
-   format the server stores (see `hash_password` in `src/api/ui.rs`):
+1. Generate a replacement hash. New and rehashed passwords are stored as
+   Argon2id (see `hash_password` in `src/api/ui.rs`); for an operator reset
+   the legacy `salt$sha256(salt$password)` format below is also accepted —
+   a successful login with a legacy hash rehashes the row to Argon2id
+   automatically:
 
    ```sh
    python3 -c 'import hashlib, os; \
