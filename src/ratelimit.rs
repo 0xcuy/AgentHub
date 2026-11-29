@@ -186,20 +186,16 @@ pub async fn middleware(
     next: Next,
 ) -> Response {
     // Public status polling is intentionally unauthenticated and recurring.
-    // Isolate it per client IP so open dashboard tabs cannot consume the
-    // shared "anonymous" bucket used by sign-in, health checks and other
-    // unauthenticated API traffic.
-    let status_key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
-        Some(format!(
-            "status-json:{}",
-            client_ip(req.headers(), req.extensions())
-        ))
+    // Use one dedicated bucket instead of the shared "anonymous" quota so
+    // open status tabs cannot throttle sign-in/health checks. Do not key it
+    // by X-Forwarded-For: that public header is caller-controlled outside a
+    // verified trusted-proxy boundary and would let clients mint unlimited
+    // limiter entries while evading the quota.
+    let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
+        "status-json"
     } else {
-        None
+        bearer_token(req.headers())
     };
-    let key = status_key
-        .as_deref()
-        .unwrap_or_else(|| bearer_token(req.headers()));
     match state.limiter.check(key) {
         Ok(()) => next.run(req).await,
         Err(retry_after) => rate_limited(retry_after),
