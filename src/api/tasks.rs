@@ -12,6 +12,7 @@
 use super::agents::is_workspace_admin;
 use super::{extract_id, require_agent};
 use crate::error::ApiError;
+use crate::events::LiveEvent;
 use crate::models::now_iso;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -177,6 +178,31 @@ fn map_approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
     })
 }
 
+/// Broadcast a task event to the workspace's live subscribers.
+fn publish_task(state: &AppState, task: &Task, action: &str) {
+    state.events.publish(LiveEvent::Task {
+        workspace_id: task.workspace_id,
+        task: serde_json::to_value(task).unwrap_or(serde_json::Value::Null),
+        action: action.to_string(),
+    });
+}
+
+/// Broadcast an approval event to the workspace's live subscribers.
+fn publish_approval(state: &AppState, approval: &Approval, decided: bool) {
+    let ev = if decided {
+        LiveEvent::ApprovalDecided {
+            workspace_id: approval.workspace_id,
+            approval: serde_json::to_value(approval).unwrap_or(serde_json::Value::Null),
+        }
+    } else {
+        LiveEvent::ApprovalRequested {
+            workspace_id: approval.workspace_id,
+            approval: serde_json::to_value(approval).unwrap_or(serde_json::Value::Null),
+        }
+    };
+    state.events.publish(ev);
+}
+
 /// POST /v1/tasks — create a task in the caller's workspace.
 pub async fn create(
     State(state): State<AppState>,
@@ -221,7 +247,11 @@ pub async fn create(
             )
             .map_err(ApiError::from)
         })?;
-    Ok((axum::http::StatusCode::CREATED, Json(serde_json::json!({ "task": task }))))
+    publish_task(&state, &task, "created");
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(serde_json::json!({ "task": task })),
+    ))
 }
 
 /// GET /v1/tasks?status=&after_id=&limit= — the workspace queue.
@@ -293,6 +323,7 @@ pub async fn claim(
     })?;
     if claimed == 1 {
         let task = task_by_id(&state, &agent, id)?;
+        publish_task(&state, &task, "claimed");
         return Ok(Json(serde_json::json!({ "task": task, "claimed": true })));
     }
     // Lost the race or gone: distinguish for the caller without leaking
@@ -362,6 +393,7 @@ pub async fn complete(
         return Err(ApiError::not_found("task not found"));
     }
     let updated = task_by_id(&state, &agent, id)?;
+    publish_task(&state, &updated, "completed");
     Ok(Json(serde_json::json!({ "task": updated })))
 }
 
@@ -416,6 +448,7 @@ pub async fn create_approval(
         )
         .map_err(ApiError::from)
     })?;
+    publish_approval(&state, &approval, false);
     Ok((
         axum::http::StatusCode::CREATED,
         Json(serde_json::json!({ "approval": approval })),
@@ -527,6 +560,7 @@ pub async fn decide(
                 map_approval_row,
             )
         })?;
+        publish_approval(&state, &approval, true);
         return Ok(Json(serde_json::json!({ "approval": approval })));
     }
     let existing = state.db.try_with(|c| {

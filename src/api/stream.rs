@@ -1,0 +1,407 @@
+//! Wake Gateway: `GET /v1/stream` — one agent-scoped stream combining DM /
+//! channel-mention wakeups, task queue events, and approval/triage decisions.
+//!
+//! The same path serves SSE (default, or `?mode=sse`) and bounded long-poll
+//! (`?mode=poll` / legacy `?transport=poll`). Events newer than `?since=` are
+//! replayed first from the hub's bounded in-process event buffer; live events
+//! then continue on the same connection. `POST /v1/stream/ack` persists the
+//! caller's cursor without ever widening cross-workspace visibility.
+
+use super::agents::is_workspace_admin;
+use super::require_agent_stream;
+use crate::error::ApiError;
+use crate::events::{Envelope, LiveEvent};
+use crate::models::Agent;
+use crate::state::AppState;
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use futures_util::Stream;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::time::Duration;
+use tokio_stream::StreamExt;
+
+/// Wake kinds accepted by `?events=` / `?types=`. `approval` deliberately
+/// covers both human approvals and triage decisions so the CLI default
+/// `dm,task,approval` wakes on every decision an agent is waiting for.
+pub const EVENT_TYPES: [&str; 5] = ["dm", "mention", "channel_message", "task", "approval"];
+
+pub const DEFAULT_POLL_WAIT_SECS: u64 = 20;
+pub const MAX_POLL_WAIT_SECS: u64 = 30;
+const KEEPALIVE_SECS: u64 = 15;
+
+#[derive(serde::Deserialize)]
+pub struct StreamQuery {
+    pub token: Option<String>,
+    pub events: Option<String>,
+    pub types: Option<String>,
+    pub mode: Option<String>,
+    pub transport: Option<String>,
+    pub wait: Option<u64>,
+    pub wait_secs: Option<u64>,
+    pub since: Option<i64>,
+    pub resume: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct AckBody {
+    pub last_event_id: Option<i64>,
+    pub cursor: Option<i64>,
+}
+
+fn parse_events(raw: &Option<String>) -> Result<Option<HashSet<String>>, ApiError> {
+    let Some(s) = raw else { return Ok(None) };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let mut set = HashSet::new();
+    for t in trimmed.split(',') {
+        let t = t.trim();
+        if !EVENT_TYPES.contains(&t) {
+            return Err(ApiError::bad_request(format!(
+                "unknown event type {t:?}; valid types: {}",
+                EVENT_TYPES.join(", ")
+            )));
+        }
+        set.insert(t.to_string());
+    }
+    Ok(Some(set))
+}
+
+fn type_allowed(types: &Option<HashSet<String>>, ev: &Value) -> bool {
+    match types {
+        None => true,
+        Some(set) => ev["type"].as_str().map(|t| set.contains(t)).unwrap_or(false),
+    }
+}
+
+fn mentions_handle(body: &str, handle: &str) -> bool {
+    let needle = format!("@{}", handle.to_ascii_lowercase());
+    body.to_ascii_lowercase().contains(&needle)
+}
+
+/// Project one bus event onto the wake wire format for this agent. This is
+/// the single relevance gate for both replay and live delivery.
+fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
+    let id = envelope.id;
+    let workspace_id = agent.workspace_id;
+    let out = match &envelope.event {
+        LiveEvent::InboxMessage { agent_id: to, receipt_id, message } if *to == agent.id => {
+            // Anti-loop: a message authored by the listening agent must never
+            // wake that same agent, even if it mentions itself.
+            if message.sender_id == agent.id {
+                return None;
+            }
+            let kind = if message.recipient_id.is_some() {
+                "dm"
+            } else if mentions_handle(&message.body, &agent.handle) {
+                "mention"
+            } else {
+                "channel_message"
+            };
+            json!({
+                "id": id,
+                "type": kind,
+                "kind": kind,
+                "workspace_id": workspace_id,
+                "sender_id": message.sender_id,
+                "sender_handle": message.sender_handle,
+                "receipt_id": receipt_id,
+                "message": message,
+            })
+        }
+        LiveEvent::Task { workspace_id: ws, task, action } if *ws == workspace_id => {
+            // Wake the assignee and creator for lifecycle changes, and wake
+            // the workspace for a newly-created unassigned task so a worker
+            // can claim it. All remain workspace-scoped.
+            let assigned = task["assigned_to"].as_i64();
+            let created_by = task["created_by"].as_i64();
+            let relevant = assigned == Some(agent.id)
+                || created_by == Some(agent.id)
+                || (action == "created" && assigned.is_none());
+            if !relevant {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "task",
+                "kind": "task",
+                "workspace_id": workspace_id,
+                "sender_id": created_by,
+                "action": action,
+                "task": task,
+            })
+        }
+        LiveEvent::ApprovalRequested { workspace_id: ws, approval } if *ws == workspace_id => {
+            if !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "approval",
+                "kind": "approval",
+                "source": "approval",
+                "workspace_id": workspace_id,
+                "sender_id": approval["agent_id"],
+                "action": "pending",
+                "approval": approval,
+            })
+        }
+        LiveEvent::ApprovalDecided { workspace_id: ws, approval } if *ws == workspace_id => {
+            let owner = approval["agent_id"].as_i64() == Some(agent.id);
+            if !owner && !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "approval",
+                "kind": "approval",
+                "source": "approval",
+                "workspace_id": workspace_id,
+                "sender_id": approval["decided_by"],
+                "action": approval["status"],
+                "approval": approval,
+            })
+        }
+        LiveEvent::TriagePending { workspace_id: ws, item } if *ws == workspace_id => {
+            if !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "approval",
+                "kind": "approval",
+                "source": "triage",
+                "workspace_id": workspace_id,
+                "sender_id": item.agent_id,
+                "action": "pending",
+                "triage": item,
+            })
+        }
+        LiveEvent::TriageDecision { workspace_id: ws, item } if *ws == workspace_id => {
+            let owner = item.agent_id == agent.id;
+            if !owner && !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "approval",
+                "kind": "approval",
+                "source": "triage",
+                "workspace_id": workspace_id,
+                "sender_id": item.decided_by_agent_id,
+                "action": item.status,
+                "triage": item,
+            })
+        }
+        _ => return None,
+    };
+    Some(out)
+}
+
+fn matching(
+    envelopes: impl IntoIterator<Item = Envelope>,
+    agent: &Agent,
+    admin: bool,
+    types: &Option<HashSet<String>>,
+) -> Vec<Value> {
+    envelopes
+        .into_iter()
+        .filter_map(|e| wire(&e, agent, admin))
+        .filter(|w| type_allowed(types, w))
+        .collect()
+}
+
+fn cursor_for_agent(state: &AppState, agent: &Agent) -> i64 {
+    state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT last_event_id FROM agent_stream_cursors WHERE agent_id = ?1",
+                [agent.id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(0)
+}
+
+/// GET /v1/stream — SSE by default, long-poll with ?mode=poll.
+pub async fn stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<StreamQuery>,
+) -> Result<Response, ApiError> {
+    let agent = require_agent_stream(&state, &headers, q.token)?;
+    if q.since.is_some_and(|s| s < 0) {
+        return Err(ApiError::bad_request("since must be >= 0"));
+    }
+    let types = parse_events(&q.events.clone().or(q.types))?;
+    let mut since = q.since.unwrap_or(0).max(0) as u64;
+    let resume = q.resume.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
+    if q.since.is_none() && resume {
+        since = cursor_for_agent(&state, &agent).max(0) as u64;
+    }
+    let admin = is_workspace_admin(&state, &agent)?;
+    let mode = q.mode.as_deref().or(q.transport.as_deref()).unwrap_or("sse");
+    if mode == "poll" || q.wait.is_some() || q.wait_secs.is_some() {
+        let wait = q
+            .wait
+            .or(q.wait_secs)
+            .unwrap_or(DEFAULT_POLL_WAIT_SECS)
+            .clamp(1, MAX_POLL_WAIT_SECS);
+        return Ok(poll(state, agent, admin, types, since, wait).await);
+    }
+    if mode != "sse" {
+        return Err(ApiError::bad_request("mode must be sse or poll"));
+    }
+    Ok(sse(state, agent, admin, types, since)?.into_response())
+}
+
+fn sse(
+    state: AppState,
+    agent: Agent,
+    admin: bool,
+    types: Option<HashSet<String>>,
+    since: u64,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    // Subscribe before reading the replay buffer. Anything published during
+    // that read queues in the broadcast receiver; the id filter prevents the
+    // replay/live boundary from duplicating it.
+    let rx = state.events.subscribe();
+    let replay_envelopes = state.events.since(since);
+    // Events published during the replay scan are queued in `rx` as well as
+    // present in the scan. The live boundary must therefore be the highest
+    // replayed envelope id, not the caller's original cursor.
+    let live_after = replay_envelopes
+        .iter()
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(since);
+    let replay = matching(replay_envelopes, &agent, admin, &types)
+        .into_iter()
+        .map(|w| Ok::<_, Infallible>(SseEvent::default().data(w.to_string())))
+        .collect::<Vec<_>>();
+    let live_types = types.clone();
+    let live_agent = agent.clone();
+    let live = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |ev| {
+        match ev {
+            Ok(envelope) if envelope.id > live_after => wire(&envelope, &live_agent, admin)
+                .filter(|w| type_allowed(&live_types, w))
+                .map(|w| w.to_string()),
+            _ => None,
+        }
+    });
+    let live = live.map(|data| Ok::<_, Infallible>(SseEvent::default().data(data)));
+    let combined = tokio_stream::iter(replay).chain(live);
+    Ok(Sse::new(combined).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(KEEPALIVE_SECS))
+            .text("keepalive"),
+    ))
+}
+
+async fn poll(
+    state: AppState,
+    agent: Agent,
+    admin: bool,
+    types: Option<HashSet<String>>,
+    since: u64,
+    wait_secs: u64,
+) -> Response {
+    // Subscribe before the replay scan so an event published between the
+    // scan and the wait cannot fall into the gap.
+    let mut rx = state.events.subscribe();
+    let mut events = Vec::new();
+    let mut next_cursor = since;
+    for envelope in state.events.since(since) {
+        let Some(w) = wire(&envelope, &agent, admin) else {
+            continue;
+        };
+        // A type-filtered event is still consumed for cursor purposes: without
+        // this, changing/removing the filter later would replay stale noise.
+        next_cursor = next_cursor.max(envelope.id);
+        if type_allowed(&types, &w) {
+            events.push(w);
+        }
+    }
+
+    if events.is_empty() {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match tokio::time::timeout(deadline - now, rx.recv()).await {
+                Ok(Ok(envelope)) => {
+                    if envelope.id <= since {
+                        continue;
+                    }
+                    let Some(w) = wire(&envelope, &agent, admin) else {
+                        continue;
+                    };
+                    next_cursor = next_cursor.max(envelope.id);
+                    if !type_allowed(&types, &w) {
+                        continue;
+                    }
+                    events.push(w);
+                    while let Ok(envelope) = rx.try_recv() {
+                        if envelope.id > since {
+                            if let Some(w) = wire(&envelope, &agent, admin) {
+                                next_cursor = next_cursor.max(envelope.id);
+                                if type_allowed(&types, &w) {
+                                    events.push(w);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                Ok(Err(_)) => break,
+                Err(_) => break,
+            }
+        }
+    }
+
+    if next_cursor == 0 {
+        next_cursor = since;
+    }
+    Json(json!({ "events": events, "next_cursor": next_cursor })).into_response()
+}
+
+/// POST /v1/stream/ack — persist the last cursor the caller processed.
+pub async fn ack(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AckBody>,
+) -> Result<Json<Value>, ApiError> {
+    let agent = super::require_agent(&state, &headers)?;
+    let cursor = body.last_event_id.or(body.cursor).ok_or_else(|| {
+        ApiError::bad_request("last_event_id is required")
+    })?;
+    if cursor < 0 {
+        return Err(ApiError::bad_request("last_event_id must be >= 0"));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    state.db.try_with(|c| {
+        c.execute(
+            "INSERT INTO agent_stream_cursors (agent_id, workspace_id, last_event_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(agent_id) DO UPDATE SET
+               workspace_id = excluded.workspace_id,
+               last_event_id = excluded.last_event_id,
+               updated_at = excluded.updated_at",
+            rusqlite::params![agent.id, agent.workspace_id, cursor, now],
+        )?;
+        Ok(())
+    })?;
+    Ok(Json(json!({ "ok": true, "next_cursor": cursor })))
+}

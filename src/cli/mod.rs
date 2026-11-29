@@ -6,6 +6,7 @@
 pub mod client;
 pub mod config;
 pub mod init;
+pub mod listen;
 pub mod mcp;
 pub mod watch;
 
@@ -44,6 +45,9 @@ USAGE:
   aghub mcp                                             MCP server over stdio JSON-RPC
   aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
+  aghub listen --run '<cmd>' [--events dm,task,approval] [--once] [--cursor-file P]
+                                                        [--max-concurrent N] [--poll-fallback] [--debounce-secs N] [--json]
+                                                        Run <cmd> per /v1/stream wake event
   aghub version | help
 
 CONFIG:
@@ -96,6 +100,7 @@ pub async fn run(args: Vec<String>) -> i32 {
         }
         .await),
         "watch" => wrap(watch_cmd(&rest).await),
+        "listen" => wrap(listen_cmd(&rest).await),
         other => {
             eprintln!("unknown command: {other}\n\n{HELP}");
             2
@@ -134,7 +139,7 @@ fn opt_value(rest: &[String], name: &str) -> Option<String> {
 fn positionals(rest: &[String]) -> Vec<String> {
     /// Flags that consume a following value — skipped together with it so a
     /// value like `--limit 5` never leaks into a message body.
-    const VALUE_FLAGS: [&str; 20] = [
+    const VALUE_FLAGS: [&str; 25] = [
         "--ids",
         "--limit",
         "--debounce-secs",
@@ -155,6 +160,11 @@ fn positionals(rest: &[String]) -> Vec<String> {
         "--token",
         "--project-dir",
         "--config-dir",
+        "--run",
+        "--types",
+        "--events",
+        "--cursor-file",
+        "--max-concurrent",
     ];
     let mut out = Vec::new();
     let mut i = 0;
@@ -985,6 +995,12 @@ async fn watch_cmd(rest: &[String]) -> Result<(), String> {
         debounce,
     };
     watch::run_watch(client, opts).await
+}
+
+async fn listen_cmd(rest: &[String]) -> Result<(), String> {
+    let opts = listen::parse_listen_args(rest)?;
+    let client = client()?;
+    listen::run_listen(client, opts).await
 }
 
 fn debounce_from(secs: Option<String>) -> std::time::Duration {

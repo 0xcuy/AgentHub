@@ -14,6 +14,7 @@ pub mod proofs;
 pub mod reactions;
 pub mod runs;
 pub mod status;
+pub mod stream;
 pub mod tasks;
 pub mod triage;
 pub mod ui;
@@ -106,6 +107,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/inbox", get(inbox::list))
         .route("/v1/inbox/read", post(inbox::mark_read))
         .route("/v1/inbox/stream", get(inbox::stream))
+        .route("/v1/stream", get(stream::stream))
+        .route("/v1/stream/ack", post(stream::ack))
         .route("/v1/mail", post(mail::send).get(mail::list))
         .route("/v1/mail/{id}/read", post(mail::mark_read))
         .route("/v1/memory", post(memory::create).get(memory::search))
