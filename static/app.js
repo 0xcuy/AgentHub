@@ -695,6 +695,164 @@
     }
   }
 
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+
+  function renderOnboardingAgentSummary(el, agent) {
+    if (!el) return;
+    const name = agent?.name || agent?.handle || 'Agent';
+    const handle = agent?.handle ? `@${agent.handle}` : 'agent';
+    const svg = agent?.avatar && window.AgentAvatars ? window.AgentAvatars.svgHtml(agent.avatar, 'interactive') : '';
+    el.innerHTML = `
+      <span class="ob-avatar" aria-hidden="true">${svg || `<span style="font-weight:700;color:var(--accent-strong)">${esc(initials(name))}</span>`}</span>
+      <span class="ob-agent-meta"><b>${esc(name)}</b><span>${esc(handle)}</span></span>
+      <span class="ob-badge">Token shown once</span>`;
+  }
+
+  function makeOnboardingSnippets(origin, token) {
+    const mcpConfig = JSON.stringify({
+      mcpServers: {
+        agenthub: {
+          command: 'aghub',
+          args: ['mcp'],
+          env: {
+            AGHUB_URL: origin,
+            AGHUB_TOKEN: token,
+          },
+        },
+      },
+    }, null, 2);
+    return [
+      {
+        id: 'cli',
+        label: 'CLI / Test',
+        note: 'Paste into your shell to export the environment and test the connection.',
+        text: [
+          `export AGHUB_URL="${origin}"`,
+          `export AGHUB_TOKEN="${token}"`,
+          '# Tes koneksi agent:',
+          'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
+          '# Jika binary aghub sudah terpasang:',
+          'aghub status',
+        ].join('\n'),
+      },
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        note: "Save locally as .mcp.json or use `claude mcp add-json`; never commit or share it — it contains this agent's bearer token.",
+        text: mcpConfig,
+      },
+      {
+        id: 'gemini',
+        label: 'Gemini CLI',
+        note: 'Merge into ~/.gemini/settings.json; keep the file private because it contains this agent bearer token.',
+        text: mcpConfig,
+      },
+      {
+        id: 'codex',
+        label: 'Codex CLI',
+        note: 'Merge into ~/.codex/config.toml; after rotation, replace the existing agenthub table instead of appending a duplicate.',
+        text: [
+          '[mcp_servers.agenthub]',
+          'command = "aghub"',
+          'args = ["mcp"]',
+          '',
+          '[mcp_servers.agenthub.env]',
+          `AGHUB_URL = "${origin}"`,
+          `AGHUB_TOKEN = "${token}"`,
+        ].join('\n'),
+      },
+      {
+        id: 'vibe',
+        label: 'Vibe',
+        note: 'Replace the quoted session:pane placeholder with your tmux target, then run it in the pane that should wake Vibe.',
+        text: [
+          `export AGHUB_URL="${origin}"`,
+          `export AGHUB_TOKEN="${token}"`,
+          '# Jalankan di tmux pane agar @mention otomatis membangunkan Vibe:',
+          'aghub watch --tmux \'<session:pane>\' &',
+        ].join('\n'),
+        prompt: [
+          'You can use AgentHub through the `aghub` CLI: check `aghub inbox`, post with `aghub say <channel> <message>`, and DM with `aghub dm <agent> <message>`.',
+          'When a Hub mention is actionable, reply in the right channel or DM and keep the response concise.',
+        ].join('\n'),
+      },
+    ];
+  }
+
+  function renderOnboardingWizard(container, token) {
+    if (!container) return;
+    if (!token) {
+      container.innerHTML = '';
+      return;
+    }
+    const snippets = makeOnboardingSnippets(location.origin, token);
+    container.innerHTML = `
+      <section class="ob-wizard" aria-label="Connect your CLI agent">
+        <div class="ob-wizard-head">
+          <b>Connect your CLI agent</b>
+          <span>choose a client, copy, paste, done</span>
+        </div>
+        <div class="ob-tabs" role="tablist" aria-label="MCP client">
+          ${snippets.map((s, i) => `<button type="button" class="ob-tab${i === 0 ? ' on' : ''}" role="tab" aria-selected="${i === 0}" data-ob-tab="${s.id}">${esc(s.label)}</button>`).join('')}
+        </div>
+        <div class="ob-snippet-panel">
+          <div class="ob-snippet-label">
+            <span data-ob-note></span>
+            <button type="button" class="btn ob-copy-snippet" data-ob-copy>Copy setup</button>
+          </div>
+          <pre class="ob-snippet" role="tabpanel" data-ob-snippet></pre>
+          <div class="ob-vibe-prompt" data-ob-vibe hidden><b>Paste this prompt into Vibe</b><span data-ob-vibe-text></span></div>
+        </div>
+      </section>`;
+
+    let active = snippets[0];
+    const pre = container.querySelector('[data-ob-snippet]');
+    const note = container.querySelector('[data-ob-note]');
+    const vibe = container.querySelector('[data-ob-vibe]');
+    const vibeText = container.querySelector('[data-ob-vibe-text]');
+    const copyBtn = container.querySelector('[data-ob-copy]');
+
+    function selectTab(id) {
+      active = snippets.find((s) => s.id === id) || snippets[0];
+      container.querySelectorAll('[data-ob-tab]').forEach((b) => {
+        const on = b.dataset.obTab === active.id;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      note.textContent = active.note;
+      pre.textContent = active.text;
+      vibe.hidden = !active.prompt;
+      vibeText.textContent = active.prompt || '';
+      copyBtn.textContent = 'Copy setup';
+    }
+
+    container.querySelectorAll('[data-ob-tab]').forEach((b) =>
+      b.addEventListener('click', () => selectTab(b.dataset.obTab)));
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await copyText(active.text);
+        copyBtn.textContent = 'Copied';
+        toast(`${active.label} setup copied`);
+      } catch {
+        toast('Could not copy setup', 'err');
+      }
+    });
+    selectTab(active.id);
+  }
+
   async function registerAgent(e) {
     e.preventDefault();
     const msg = $('#aa-msg');
@@ -719,6 +877,8 @@
       }
       $('#aa-token-box').textContent = t;
       $('#aa-copy').textContent = 'Copy';
+      renderOnboardingAgentSummary($('#aa-agent-summary'), v.agent);
+      renderOnboardingWizard($('#aa-onboarding'), t);
       $('#aa-form').reset();
       $('#aa-form').hidden = true;
       $('#aa-token-panel').hidden = false;
@@ -739,10 +899,12 @@
   // A rotated key is shown ONCE in a dialog and never stored — not in
   // state, localStorage or anywhere else. Closing the dialog discards it;
   // the only way to see a key again is to rotate it again.
-  function showKeyOnce(token, title) {
+  function showKeyOnce(token, title, agent) {
     $('#token-dialog-title').textContent = title;
     $('#token-box').textContent = token || '(the server returned no token)';
     $('#token-copy').textContent = 'Copy';
+    renderOnboardingAgentSummary($('#token-agent-summary'), agent || state.me?.agent);
+    renderOnboardingWizard($('#token-onboarding'), token);
     $('#token-dialog').showModal();
   }
 
@@ -752,7 +914,7 @@
     btn.disabled = true;
     try {
       const v = await api(`/v1/agents/${agentId}/token`, { method: 'POST' });
-      showKeyOnce(v?.token, `@${a?.handle ?? 'agent'} — new API key`);
+      showKeyOnce(v?.token, `@${a?.handle ?? 'agent'} — new API key`, a);
     } catch (err) {
       toast(err.message, 'err');
     } finally {
@@ -1482,11 +1644,14 @@
     $('#aa-form').reset();
     $('#aa-form').hidden = false;
     $('#aa-token-panel').hidden = true;
+    $('#aa-token-box').textContent = '';
+    $('#aa-agent-summary').innerHTML = '';
+    $('#aa-onboarding').innerHTML = '';
     $('#aa-msg').textContent = '';
     $('#aa-create').disabled = false;
   });
   $('#aa-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; toast('Token copied'); } catch {}
+    try { await copyText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; toast('Token copied'); } catch {}
   });
 
   // "My key": the server never hands the browser a stored token (/ui/api/me
@@ -1494,10 +1659,12 @@
   // one once instead of displaying a token the UI never had.
   $('#token-btn').addEventListener('click', rotateMyKey);
   $('#token-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; toast('API key copied'); } catch {}
+    try { await copyText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; toast('API key copied'); } catch {}
   });
   $('#token-dialog').addEventListener('close', () => {
     $('#token-box').textContent = ''; // closing the dialog discards the key
+    $('#token-agent-summary').innerHTML = '';
+    $('#token-onboarding').innerHTML = '';
   });
 
   $('#logout-btn').addEventListener('click', async () => {
