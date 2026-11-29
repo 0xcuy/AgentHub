@@ -43,51 +43,28 @@ fn map_task_row(r: &rusqlite::Row) -> rusqlite::Result<super::tasks::Task> {
     })
 }
 
-fn ensure_a2a_task_access(
-    state: &AppState,
-    agent: &crate::models::Agent,
-    task_id: i64,
-) -> Result<(), ApiError> {
-    let admin = super::agents::is_workspace_admin(state, agent)?;
-    if admin {
-        return Ok(());
-    }
-    state.db.try_with(|c| {
-        let linked: i64 = c.query_row(
-            "SELECT COUNT(*) FROM a2a_tasks WHERE hub_task_id = ?1 AND workspace_id = ?2",
-            params![task_id, agent.workspace_id],
-            |r| r.get(0),
-        )?;
-        if linked == 0 {
-            return Ok(());
-        }
-        let participant: i64 = c.query_row(
-            "SELECT COUNT(*) FROM a2a_tasks
-             WHERE hub_task_id = ?1 AND workspace_id = ?2
-               AND (caller_agent_id = ?3 OR target_agent_id = ?3)",
-            params![task_id, agent.workspace_id, agent.id],
-            |r| r.get(0),
-        )?;
-        if participant == 0 {
-            return Err(ApiError::not_found("task not found"));
-        }
-        Ok(())
-    })
-}
-
 fn select_task(
     c: &rusqlite::Connection,
     id: i64,
     workspace_id: i64,
+    agent_id: i64,
+    admin: bool,
 ) -> Result<super::tasks::Task, ApiError> {
     c.query_row(
         &format!(
             "SELECT {TASK_COLS} FROM tasks t
              LEFT JOIN agents a1 ON a1.id = t.assigned_to
              JOIN agents a2 ON a2.id = t.created_by
-             WHERE t.id = ?1 AND t.workspace_id = ?2"
+             WHERE t.id = ?1 AND t.workspace_id = ?2
+               AND (?3 = 1 OR NOT EXISTS (
+                     SELECT 1 FROM a2a_tasks x WHERE x.hub_task_id = t.id
+                   ) OR EXISTS (
+                     SELECT 1 FROM a2a_tasks x
+                     WHERE x.hub_task_id = t.id
+                       AND (x.caller_agent_id = ?4 OR x.target_agent_id = ?4)
+                   ))"
         ),
-        params![id, workspace_id],
+        params![id, workspace_id, admin, agent_id],
         map_task_row,
     )
     .optional()?
@@ -745,10 +722,10 @@ async fn task_brief(
 ) -> Result<Json<Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
-    ensure_a2a_task_access(&state, &agent, id)?;
+    let admin = super::agents::is_workspace_admin(&state, &agent)?;
     let task = state
         .db
-        .try_with(|c| select_task(c, id, agent.workspace_id))?;
+        .try_with(|c| select_task(c, id, agent.workspace_id, agent.id, admin))?;
     let memory_headers = headers.clone();
     let memories = related_memories(&state, &memory_headers, &task).await;
     let caller_id = agent.id;
@@ -792,9 +769,9 @@ async fn create_task_trace(
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
     let valid = validate_trace(input)?;
-    ensure_a2a_task_access(&state, &agent, id)?;
+    let admin = super::agents::is_workspace_admin(&state, &agent)?;
     let trace = state.db.try_with(|c| {
-        select_task(c, id, agent.workspace_id)?;
+        select_task(c, id, agent.workspace_id, agent.id, admin)?;
         insert_trace(c, agent.workspace_id, agent.id, Some(id), None, valid)
     })?;
     Ok((StatusCode::CREATED, Json(json!({ "trace": trace }))))
@@ -807,9 +784,9 @@ async fn list_task_traces(
 ) -> Result<Json<Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
-    ensure_a2a_task_access(&state, &agent, id)?;
+    let admin = super::agents::is_workspace_admin(&state, &agent)?;
     let traces = state.db.try_with(|c| {
-        select_task(c, id, agent.workspace_id)?;
+        select_task(c, id, agent.workspace_id, agent.id, admin)?;
         list_traces_for_task(c, id, agent.workspace_id)
     })?;
     Ok(Json(json!({ "traces": traces, "count": traces.len() })))
