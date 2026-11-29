@@ -182,9 +182,24 @@
     countEl.textContent = n > 99 ? '99+' : String(n);
   }
 
+  async function fetchQueue(status) {
+    const items = [];
+    let pendingCount = 0;
+    let offset = 0;
+    for (;;) {
+      const page = await api(`/v1/triage/queue?status=${status}&limit=200&offset=${offset}`);
+      const pageItems = page.items || [];
+      items.push(...pageItems);
+      pendingCount = page.pending_count ?? pendingCount;
+      if (!page.has_more || pageItems.length === 0) break;
+      offset += pageItems.length;
+    }
+    return { items, pending_count: pendingCount };
+  }
+
   async function refreshBadge() {
     try {
-      const v = await api('/v1/triage/queue?status=pending');
+      const v = await api('/v1/triage/queue?status=pending&limit=1');
       updateBadge(v.pending_count ?? (v.items || []).length);
       return v;
     } catch {
@@ -230,7 +245,7 @@
       try {
         const identity = await ensureMe();
         const [queue, watchdog, rules] = await Promise.all([
-          api('/v1/triage/queue?status=all'),
+          fetchQueue('all'),
           api('/v1/watchdog/agents'),
           api('/v1/triage/rules'),
         ]);

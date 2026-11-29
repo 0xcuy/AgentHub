@@ -1269,13 +1269,22 @@ paths:
         `status=pending` (the default) returns only items waiting for a human;
         `status=all` also returns audit/decided items. Ordering puts pending
         high-risk items first. `pending_count` powers the Needs You badge.
+        Results are paginated: `limit` is clamped to 1..200 (default 200) and
+        `offset` skips already-read rows; `has_more` tells callers whether
+        another page exists.
       security: [{ bearerAuth: [] }]
       parameters:
         - name: status
           in: query
           schema: { type: string, enum: [pending, all], default: pending }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
-        "200": { description: "OK; returns { items: [TriageItem], pending_count }" }
+        "200": { description: "OK; returns { items: [TriageItem], pending_count, limit, offset, has_more }" }
         "400": { description: Invalid status filter }
         "401": { description: Missing or invalid bearer token }
   /v1/triage/{id}/decide:
@@ -1284,8 +1293,9 @@ paths:
       description: >
         Records the deciding owner agent, optional note and decision time, then
         emits a workspace-scoped `triage.decision` SSE event so waiting agents
-        can wake immediately. Members/bots receive 403; cross-workspace items
-        return 404.
+        can wake immediately. Only the first decision wins: an item that is no
+        longer pending returns 409 instead of overwriting another tab's
+        decision. Members/bots receive 403; cross-workspace items return 404.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       requestBody:

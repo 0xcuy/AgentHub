@@ -4353,6 +4353,24 @@ async fn triage_admin_permissions_and_cross_workspace_isolation() {
     assert_eq!(v["item"]["status"], "approved");
     assert_eq!(v["item"]["decision_note"], "looks safe");
 
+    let (s, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&owner_tok),
+        Some(json!({ "status": "rejected", "decision_note": "second tab" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "decided item must not be overwritten: {v}");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=all", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let item = v["items"].as_array().unwrap().iter()
+        .find(|i| i["id"] == item_id)
+        .unwrap();
+    assert_eq!(item["status"], "approved");
+    assert_eq!(item["decision_note"], "looks safe");
+
     let (s, _) = call(
         &router,
         "DELETE",
@@ -4362,6 +4380,84 @@ async fn triage_admin_permissions_and_cross_workspace_isolation() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "member must not delete rules");
+}
+
+#[tokio::test]
+async fn triage_never_auto_approves_titles_or_questions_and_queue_paginates() {
+    let router = test_app("triageSafety");
+    let (_, owner_tok) = register(&router, "safe-owner", None).await;
+    let (_, bot_tok) = add_agent(&router, &owner_tok, "safe-bot", None).await;
+
+    // A descriptive title mentioning a safe builtin must not approve an
+    // unrelated command that no safe rule matches.
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/check",
+        Some(&bot_tok),
+        Some(json!({
+            "kind": "action_approval",
+            "title": "check git status first",
+            "command_or_context": "some-unknown-mutating-command --now",
+            "risk_level": "low",
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    // Questions are human questions even when their text mentions a safe
+    // command; they are not executable actions eligible for auto-approval.
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/check",
+        Some(&bot_tok),
+        Some(json!({
+            "kind": "blocker_question",
+            "title": "Should I run cargo test?",
+            "command_or_context": "cargo test is green locally; which suite should run next?",
+            "risk_level": "medium",
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    // Pagination exposes every matching item instead of cutting the queue off
+    // at the first page. These three items are enough to exercise limit+offset.
+    let (s, v) = triage_check(&router, &bot_tok, "high", "rm -rf /tmp/pagination").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    let (s, first) = call(
+        &router,
+        "GET",
+        "/v1/triage/queue?status=pending&limit=2&offset=0",
+        Some(&owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first["pending_count"], 3);
+    assert_eq!(first["has_more"], true);
+
+    let (s, second) = call(
+        &router,
+        "GET",
+        "/v1/triage/queue?status=pending&limit=2&offset=2",
+        Some(&owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["has_more"], false);
+    let first_ids: Vec<_> = first["items"].as_array().unwrap().iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    let second_ids: Vec<_> = second["items"].as_array().unwrap().iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    assert!(first_ids.iter().all(|id| !second_ids.contains(id)));
+    assert_eq!(first_ids.len() + second_ids.len(), 3);
 }
 
 #[tokio::test]

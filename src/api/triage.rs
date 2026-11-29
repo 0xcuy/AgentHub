@@ -323,13 +323,21 @@ pub async fn check(
     }
 
     let rules = state.db.with(|c| custom_rules(c, agent.workspace_id))?;
-    let match_text = format!("{title}\n{}", input.command_or_context);
-    let (status, matched_pattern, risk_level) = evaluate_rules(
-        &rules,
-        agent.workspace_id,
-        &match_text,
-        &input.risk_level,
-    );
+    let (status, matched_pattern, risk_level) = if input.kind == "action_approval" {
+        // Titles are descriptive user/agent-supplied text, not the operation
+        // being approved. Match only the operation/context so a title like
+        // "check git status before deploying" cannot auto-approve an unrelated
+        // command. Non-action kinds are questions/state reports for a human,
+        // never commands that can be auto-approved.
+        evaluate_rules(
+            &rules,
+            agent.workspace_id,
+            &input.command_or_context,
+            &input.risk_level,
+        )
+    } else {
+        ("pending".to_string(), None, input.risk_level.clone())
+    };
     let note = matched_pattern.map(|p| format!("matched rule: {p}"));
     let item = state.db.with(|c| {
         insert_item(
@@ -360,6 +368,8 @@ pub async fn check(
 #[derive(serde::Deserialize)]
 pub struct QueueQuery {
     pub status: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 
 pub async fn queue(
@@ -372,6 +382,8 @@ pub async fn queue(
     if status != "pending" && status != "all" {
         return Err(ApiError::bad_request("status must be pending or all"));
     }
+    let limit = q.limit.unwrap_or(200).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0).max(0);
     let items = state.db.with(|c| {
         let where_status = if status == "pending" { "WHERE i.workspace_id = ?1 AND i.status = 'pending'" } else { "WHERE i.workspace_id = ?1" };
         let mut stmt = c.prepare(&format!(
@@ -379,20 +391,37 @@ pub async fn queue(
              ORDER BY CASE WHEN i.status = 'pending' THEN 0 ELSE 1 END,
                       CASE i.risk_level WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
                       i.id DESC
-             LIMIT 200"
+             LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map([agent.workspace_id], map_item_row)?
+        let rows = stmt.query_map(params![agent.workspace_id, limit, offset], map_item_row)?
             .collect::<Result<Vec<_>, _>>();
         rows
     })?;
-    let pending_count = state.db.with(|c| {
-        c.query_row(
+    let (pending_count, total_matching) = state.db.with(|c| {
+        let pending: i64 = c.query_row(
             "SELECT COUNT(*) FROM triage_items WHERE workspace_id = ?1 AND status = 'pending'",
             [agent.workspace_id],
-            |r| r.get::<_, i64>(0),
-        )
+            |r| r.get(0),
+        )?;
+        let total: i64 = if status == "pending" {
+            pending
+        } else {
+            c.query_row(
+                "SELECT COUNT(*) FROM triage_items WHERE workspace_id = ?1",
+                [agent.workspace_id],
+                |r| r.get(0),
+            )?
+        };
+        Ok::<(i64, i64), rusqlite::Error>((pending, total))
     })?;
-    Ok(Json(serde_json::json!({ "items": items, "pending_count": pending_count })))
+    let has_more = offset + (items.len() as i64) < total_matching;
+    Ok(Json(serde_json::json!({
+        "items": items,
+        "pending_count": pending_count,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+    })))
 }
 
 pub async fn decide(
@@ -412,25 +441,22 @@ pub async fn decide(
         }
     }
     let now = now_iso();
-    let item = state.db.with(|c| {
-        let updated = c.execute(
+    let updated = state.db.with(|c| {
+        c.execute(
             "UPDATE triage_items
              SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
-             WHERE id = ?5 AND workspace_id = ?6",
+             WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
             params![input.status, agent.id, input.decision_note, now, id, agent.workspace_id],
-        )?;
-        if updated == 0 {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
+        )
+    })?;
+    if updated == 0 {
+        let existing = state.db.with(|c| item_by_id(c, agent.workspace_id, id));
+        if matches!(existing, Ok(ref item) if item.status != "pending") {
+            return Err(ApiError::conflict("triage item was already decided"));
         }
-        item_by_id(c, agent.workspace_id, id)
-    });
-    let item = match item {
-        Ok(item) => item,
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            return Err(ApiError::not_found("triage item not found"));
-        }
-        Err(e) => return Err(e.into()),
-    };
+        return Err(ApiError::not_found("triage item not found"));
+    }
+    let item = state.db.with(|c| item_by_id(c, agent.workspace_id, id))?;
     state.events.publish(LiveEvent::TriageDecision {
         workspace_id: agent.workspace_id,
         item: item.clone(),
@@ -639,6 +665,8 @@ mod tests {
         assert!(pattern_matches("cargo test", "run cargo test --workspace"));
         assert!(pattern_matches("DROP TABLE", "x drop table users"));
         assert!(pattern_matches("git * --force", "git push --force"));
+        assert!(pattern_matches("git push *", "git push origin *"));
+        assert!(pattern_matches("git * --force", "git push * --force"));
         assert!(!pattern_matches("git * --force", "git push"));
         assert!(!pattern_matches("rm -rf", "cargo test"));
     }
