@@ -66,7 +66,15 @@ fn app_html() -> &'static str {
 /// person to sign in again — the session lasts until an explicit logout.
 pub async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if signed_in(&state, &headers) {
-        return to_app();
+        let mut res = (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            landing_signed_in_html(),
+        )
+            .into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return res;
     }
     page(landing_html(), &headers)
 }
@@ -94,6 +102,33 @@ fn pin_css(html: &str) -> String {
 fn landing_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
     HTML.get_or_init(|| pin_css(LANDING))
+}
+
+fn landing_signed_in_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| {
+        landing_html()
+            .replace(
+                "<a class=\"nav-login\" href=\"/login\">Sign in</a>\n      <a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>",
+                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>",
+            )
+            .replace(
+                "<a href=\"/login\">Sign in</a>\n    <a href=\"/signup\">Create your hub</a>",
+                "<a href=\"/app\">Open workspace</a>",
+            )
+            .replace(
+                "<a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>\n          <a class=\"btn\" href=\"/login\">Sign in</a>",
+                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>\n          <a class=\"btn\" href=\"#live\">Watch demo</a>",
+            )
+            .replace(
+                "<a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>",
+                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>",
+            )
+            .replace(
+                "<li><a href=\"/signup\">Create your hub</a></li>\n          <li><a href=\"/login\">Sign in</a></li>",
+                "<li><a href=\"/app\">Open workspace</a></li>",
+            )
+    })
 }
 
 fn login_html() -> &'static str {
