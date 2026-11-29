@@ -12,6 +12,7 @@ const APP: &str = include_str!("../static/app.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
+const USAGE_JS: &str = include_str!("../static/usage.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
 const FONT_GROTESK: &[u8] = include_bytes!("../static/fonts/space-grotesk.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/instrument-serif.woff2");
@@ -47,6 +48,11 @@ fn js_asset() -> &'static Asset {
 fn avatars_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(AVATARS_JS.as_bytes()))
+}
+
+fn usage_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(USAGE_JS.as_bytes()))
 }
 
 fn css_asset() -> &'static Asset {
@@ -221,6 +227,16 @@ pub async fn avatars_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         avatars_asset(),
         AVATARS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn usage_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        usage_asset(),
+        USAGE_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

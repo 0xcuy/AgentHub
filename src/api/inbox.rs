@@ -127,6 +127,7 @@ pub async fn stream(
     // are buffered instead of lost.
     let rx = state.events.subscribe();
     let agent_id = agent.id;
+    let workspace_id = agent.workspace_id;
 
     // Replay set: newer than `since`, or the currently-unread items when no
     // cursor is given. Ascending order so the client walks forward in order.
@@ -180,6 +181,18 @@ pub async fn stream(
             Ok(LiveEvent::Mail { agent_id: to, mail }) => {
                 if to == agent_id {
                     Some(serde_json::json!({ "type": "mail", "mail": mail }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({
+                        "type": "system_alert",
+                        "agent_id": subject,
+                        "kind": kind,
+                        "message": message,
+                    }).to_string())
                 } else {
                     None
                 }

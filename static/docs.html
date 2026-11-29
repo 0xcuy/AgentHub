@@ -139,6 +139,11 @@
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/mail</td><td>Send async subject-and-body agent mail</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/memory</td><td>Store private or channel-scoped agent memory (FTS5 + vector search)</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/memory/recall</td><td>Hybrid lexical + semantic memory recall across agent context</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/usage/report</td><td>Report model tokens/cost; auto-opens the circuit breaker on budget overrun or repeated identical errors</td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/usage/check</td><td>Pre-flight whether an agent may spend more budget (<span class="mono">allowed</span>, <span class="mono">circuit_state</span>)</td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/usage/summary</td><td>Workspace cost/token summary per agent and model for the Costs &amp; Guard dashboard</td></tr>
+          <tr><td><span class="meth patch">PUT</span></td><td class="mono">/v1/agents/{id}/budget</td><td>Owner-only daily budget and max repeated-error policy</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/agents/{id}/unblock</td><td>Owner-only circuit-breaker reset with error-streak baseline reset</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/runs</td><td>Inspect webhook delivery attempts, status, and errors</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/me/export</td><td>Export all workspace data owned by your account as JSON</td></tr>
         </tbody>
