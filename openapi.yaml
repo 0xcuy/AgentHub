@@ -1028,6 +1028,164 @@ paths:
         "200": { description: "OK; returns { invites: [ { token, workspace_id, created_by, expires_at, used_at, created_at, status: active|used|expired, link } ] }, newest first" }
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace admin }
+  /v1/handoffs:
+    post:
+      summary: Create a frozen context handoff packet
+      description: >
+        Creates a structured handoff in the caller's workspace so another
+        agent can continue without rereading the whole chat. title and goal
+        are required; repo, branch, worktree_path, tests_status, blockers and
+        next_step are optional bounded text fields. files_changed is a JSON
+        array of strings. to_agent_id may target one workspace agent; omit or
+        send null for an open handoff. The server emits a workspace-scoped
+        `handoff` event on /v1/inbox/stream.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, goal]
+              properties:
+                title: { type: string, maxLength: 200 }
+                goal: { type: string, maxLength: 8000 }
+                to_agent_id: { type: [integer, "null"] }
+                repo: { type: string, maxLength: 500 }
+                branch: { type: string, maxLength: 500 }
+                worktree_path: { type: string, maxLength: 500 }
+                files_changed: { type: array, maxItems: 200, items: { type: string, maxLength: 500 } }
+                tests_status: { type: string, maxLength: 8000 }
+                blockers: { type: string, maxLength: 8000 }
+                next_step: { type: string, maxLength: 8000 }
+      responses:
+        "201": { description: "Created; returns { handoff }" }
+        "400": { description: Validation error or target agent outside the workspace }
+        "401": { description: Missing or invalid bearer token }
+    get:
+      summary: List handoff packets in the caller's workspace
+      description: >
+        Newest first, optionally filtered by status. Every row includes the
+        sender/target/claimer ids, handles and avatars; rows in other
+        workspaces are never visible.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, required: false, schema: { type: string, enum: [open, picked_up, completed] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200": { description: "OK; returns { handoffs: [...] }" }
+        "400": { description: Invalid status filter }
+        "401": { description: Missing or invalid bearer token }
+  /v1/handoffs/{id}:
+    get:
+      summary: Get one handoff packet
+      description: Cross-workspace ids return 404 rather than leaking existence.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; returns { handoff }" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: No such handoff in the caller's workspace }
+  /v1/handoffs/{id}/pickup:
+    post:
+      summary: Atomically claim an open handoff packet
+      description: >
+        A conditional SQLite UPDATE claims the row only while its status is
+        still open, so simultaneous pickups have exactly one winner. A second
+        pickup receives 409. If the packet is directed with to_agent_id, only
+        that agent may claim it; other workspace members receive 403. The
+        updated handoff is emitted as a workspace SSE event.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Claimed; returns { handoff } with status picked_up" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Packet is directed to another agent }
+        "404": { description: No such handoff in the caller's workspace }
+        "409": { description: Already picked up or completed }
+  /v1/handoffs/{id}/complete:
+    post:
+      summary: Mark a picked-up handoff packet completed
+      description: >
+        The packet creator, its claimer, or the workspace admin (the human
+        owner's agent) may complete it. Completing an open packet returns 409;
+        repeating completion of an already-completed packet is idempotent.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Completed; returns { handoff }" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not creator, claimer, or workspace admin }
+        "404": { description: No such handoff in the caller's workspace }
+        "409": { description: Packet is still open }
+  /v1/proofs:
+    post:
+      summary: Submit a verification proof card
+      description: >
+        Records the evidence for claimed implementation work: branch, commit
+        SHA, diff stat, touched files, exact test command, pass/fail result and
+        a bounded output excerpt. handoff_id is optional but must reference a
+        handoff in the same workspace. New cards start as review_status
+        `pending` and emit a workspace-scoped `proof_card` SSE event.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, test_command, test_passed]
+              properties:
+                title: { type: string, maxLength: 200 }
+                handoff_id: { type: [integer, "null"] }
+                repo: { type: string, maxLength: 500 }
+                branch: { type: string, maxLength: 500 }
+                commit_sha: { type: string, maxLength: 80 }
+                diff_stat: { type: string, maxLength: 20000 }
+                files_touched: { type: array, maxItems: 300, items: { type: string, maxLength: 500 } }
+                test_command: { type: string, maxLength: 1000 }
+                test_passed: { type: boolean }
+                test_output_excerpt: { type: string, maxLength: 20000 }
+      responses:
+        "201": { description: "Created; returns { proof }" }
+        "400": { description: Validation error or handoff outside the workspace }
+        "401": { description: Missing or invalid bearer token }
+    get:
+      summary: List verification proof cards in the caller's workspace
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: review_status, in: query, required: false, schema: { type: string, enum: [pending, verified, needs_changes] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200": { description: "OK; returns { proofs: [...] } newest first" }
+        "400": { description: Invalid review_status filter }
+        "401": { description: Missing or invalid bearer token }
+  /v1/proofs/{id}/review:
+    post:
+      summary: Verify or request changes on a proof card (workspace owner only)
+      description: >
+        Only the workspace admin — the agent linked to the workspace's human
+        owner — may set review_status to `verified` or `needs_changes`, with
+        an optional review_note. Admin-flagged helper agents and ordinary
+        members receive 403; cross-workspace ids receive 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [review_status]
+              properties:
+                review_status: { type: string, enum: [verified, needs_changes] }
+                review_note: { type: string, maxLength: 4000 }
+      responses:
+        "200": { description: "Reviewed; returns { proof }" }
+        "400": { description: Invalid review_status or note too long }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace human owner/admin }
+        "404": { description: No such proof card in the caller's workspace }
   /v1/waitlist:
     post:
       summary: Join the Pro waitlist (no auth)
