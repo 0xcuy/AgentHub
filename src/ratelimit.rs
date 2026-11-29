@@ -129,12 +129,13 @@ impl RateLimiter {
     }
 }
 
-/// Counts failed logins per client IP in a fixed window and blocks the IP
-/// once the failure count reaches the maximum. Only 401 responses count as
-/// failures; a successful login wipes the counter for that IP.
+/// Counts failed logins in a fixed window. IP throttles and per-account
+/// throttles use separate bounded maps so source-IP churn cannot evict or
+/// crowd out the account lockout that stops distributed password guessing.
 #[derive(Clone)]
 pub struct LoginThrottle {
-    inner: std::sync::Arc<std::sync::Mutex<HashMap<String, Window>>>,
+    ip_inner: std::sync::Arc<std::sync::Mutex<HashMap<String, Window>>>,
+    email_inner: std::sync::Arc<std::sync::Mutex<HashMap<String, Window>>>,
     max_failures: usize,
     window: Duration,
     max_entries: usize,
@@ -147,16 +148,25 @@ impl LoginThrottle {
 
     pub fn with_max_entries(max_failures: usize, window: Duration, max_entries: usize) -> Self {
         Self {
-            inner: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            ip_inner: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            email_inner: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             max_failures,
             window,
             max_entries: max_entries.max(1),
         }
     }
 
-    /// How much longer this IP is locked out, or None when it may try again.
+    fn entries(&self, key: &str) -> &std::sync::Mutex<HashMap<String, Window>> {
+        if key.starts_with("email:") {
+            &self.email_inner
+        } else {
+            &self.ip_inner
+        }
+    }
+
+    /// How much longer this key is locked out, or None when it may try again.
     pub fn blocked_for(&self, ip: &str) -> Option<Duration> {
-        let map = self.inner.lock().unwrap();
+        let map = self.entries(ip).lock().unwrap();
         let now = Instant::now();
         match map.get(ip) {
             Some(w) if w.count >= self.max_failures as u64 && now < w.reset_at => {
@@ -166,10 +176,10 @@ impl LoginThrottle {
         }
     }
 
-    /// Record a failed login (401) for this IP. The first failure starts a
+    /// Record a failed login (401) for this key. The first failure starts a
     /// fresh window; an expired window restarts the count.
     pub fn record_failure(&self, ip: &str) {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.entries(ip).lock().unwrap();
         let now = Instant::now();
         if !map.contains_key(ip) {
             if make_room(&mut map, now, self.max_entries).is_err() {
@@ -189,9 +199,9 @@ impl LoginThrottle {
         entry.count += 1;
     }
 
-    /// A successful login resets the failure counter for this IP.
+    /// A successful login resets the failure counter for this key.
     pub fn reset(&self, ip: &str) {
-        self.inner.lock().unwrap().remove(ip);
+        self.entries(ip).lock().unwrap().remove(ip);
     }
 }
 
@@ -372,7 +382,17 @@ mod tests {
         throttle.record_failure("a");
         throttle.record_failure("b");
         throttle.record_failure("c");
-        assert!(throttle.inner.lock().unwrap().len() <= 2);
+        assert!(throttle.ip_inner.lock().unwrap().len() <= 2);
+        let email_a = login_email_key("a@example.com");
+        let email_b = login_email_key("b@example.com");
+        for _ in 0..5 {
+            throttle.record_failure(&email_a);
+        }
+        for ip in 0..5 {
+            throttle.record_failure(&format!("10.0.0.{ip}"));
+        }
+        assert!(throttle.blocked_for(&email_a).is_some());
+        assert!(throttle.blocked_for(&email_b).is_none());
     }
 
     #[test]
