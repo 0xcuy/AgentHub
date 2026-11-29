@@ -9,9 +9,54 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-file="${1:?usage: scripts/restore.sh <backup-file.sql>}"
+file="${1:?usage: scripts/restore.sh <backup-file.sql>   (scratch verify: AGHUB_RESTORE_TO=<db> scripts/restore.sh <backup-file.sql>)}"
 [[ -f "$file" ]] || { echo "no such file: $file" >&2; exit 1; }
 key="${LEDGER_KEY:-$file.ledger.key}"
+
+# Scratch verify mode: rebuild the backup into a separate database file and
+# verify it — tables, row counts, and the signed ledger against the backup's
+# key — without touching the live database or stopping any service. Use it to
+# prove a backup is restorable before a real restore. It runs the aghub binary
+# from this checkout (AGHUB_BIN), not the Docker image.
+if [[ -n "${AGHUB_RESTORE_TO:-}" ]]; then
+    target="$AGHUB_RESTORE_TO"
+    command -v python3 >/dev/null 2>&1 || { echo "scratch restore requires python3" >&2; exit 1; }
+    bin="${AGHUB_BIN:-$PWD/target/release/aghub}"
+    [[ -x "$bin" ]] || { echo "scratch restore needs the aghub binary; build it (cargo build --release) or set AGHUB_BIN" >&2; exit 1; }
+    if [[ -e "$target" ]]; then
+        echo "refusing to overwrite existing file: $target; remove it first" >&2
+        exit 1
+    fi
+    rm -f "$target-wal" "$target-shm"
+    python3 - "$file" "$target" <<'PY'
+import sqlite3, sys
+src, dst = sys.argv[1], sys.argv[2]
+c = sqlite3.connect(dst)
+c.executescript(open(src, encoding="utf-8").read())
+c.close()
+PY
+    echo "restored $file into $target"
+    if [[ -f "$key" ]]; then
+        key_abs="$(cd "$(dirname "$key")" && pwd)/$(basename "$key")"
+        AGHUB_DB="$target" AGHUB_LEDGER_KEY_FILE="$key_abs" "$bin" check-ledger-key "$target"
+    else
+        AGHUB_DB="$target" "$bin" check-ledger-key "$target" || {
+            echo "the backup holds a signed ledger but its key file is missing ($key); pass LEDGER_KEY=<path>" >&2
+            exit 1
+        }
+    fi
+    python3 - "$target" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+tables = [r[0] for r in c.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+print(f"{len(tables)} tables restored")
+for t in tables:
+    print(f"  {t}: {c.execute(f'SELECT COUNT(*) FROM \"{t}\"').fetchone()[0]} rows")
+PY
+    echo "scratch restore verified; the live database was not touched"
+    exit 0
+fi
 
 command -v python3 >/dev/null 2>&1 || { echo "restore requires python3 on the Docker host for safe ledger environment comparison" >&2; exit 1; }
 

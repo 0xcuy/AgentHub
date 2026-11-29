@@ -70,6 +70,46 @@ The server refuses to start when the database has a signed ledger and the key
 is missing, so it never silently replaces the key and invalidates every proof
 link.
 
+### systemd (non-Docker) deployments
+
+`backup.sh` and `restore.sh` also work when the service runs from systemd (or
+any install without the compose stack): with no running compose service they
+switch to local mode automatically. The database is read from `AGHUB_DB`
+(default `/var/lib/agenthub/aghub.db`), dumps are taken with `python3`'s
+sqlite3 module (the host needs no `sqlite3` CLI), and the ledger key is
+reported by the release binary in the checkout (`AGHUB_BIN`, default
+`target/release/aghub`):
+
+```sh
+AGHUB_DB=/var/lib/agenthub/aghub.db scripts/backup.sh /tmp/full.sql
+```
+
+For a live restore under systemd, first prove the backup is restorable with the
+scratch mode — it rebuilds the dump into a separate database file, verifies
+the ledger key against its signed checkpoints, and prints every table with its
+row count, all without touching the live database or stopping the service:
+
+```sh
+AGHUB_RESTORE_TO=/tmp/verify.db scripts/restore.sh /tmp/full.sql
+```
+
+Then perform the actual restore manually (the scripts intentionally do not
+automate the live swap under systemd, which has not been tested against a
+production unit):
+
+```sh
+systemctl stop agenthub
+cp -p /var/lib/agenthub/aghub.db /var/lib/agenthub/aghub.db.pre-restore
+rm -f /var/lib/agenthub/aghub.db
+python3 -c 'import sqlite3,sys; c=sqlite3.connect("/var/lib/agenthub/aghub.db"); c.executescript(open(sys.argv[1]).read()); c.close()' /tmp/full.sql
+cp -p /tmp/full.sql.ledger.key /var/lib/agenthub/aghub.db.ledger.key   # if the key changed
+systemctl start agenthub
+```
+
+`restore.sh`'s automated (stop → stage → verify → swap with rollback) path
+applies to the compose deployment; under systemd the scratch mode plus the
+manual steps above are the supported procedure.
+
 ## Upgrades
 
 ```sh

@@ -117,6 +117,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/inbox/read", post(inbox::mark_read))
         .route("/v1/inbox/stream", get(inbox::stream))
         .route("/v1/stream", get(stream::stream))
+        .route("/v1/stream/ticket", post(stream::issue_ticket))
         .route("/v1/stream/ack", post(stream::ack))
         .route("/v1/ledger", get(ledger::list))
         .route("/v1/ledger/verify", get(ledger::verify))
@@ -287,21 +288,27 @@ pub fn require_agent(state: &AppState, headers: &HeaderMap) -> Result<Agent, Api
     agent_by_token(state, token)
 }
 
-/// Same as `require_agent` but also accepts the token as a `?token=` query
-/// parameter — needed by browsers' EventSource, which cannot set headers.
-/// Only for the SSE stream endpoint; every other route stays header-only.
+/// Auth for the SSE stream endpoints. The standard Authorization header
+/// comes first; header-less clients (browser EventSource) pass a
+/// single-use, short-lived ticket from `POST /v1/stream/ticket` as
+/// `?ticket=` — a long-lived bearer token is never accepted in the URL,
+/// where logs, history and Referer would leak it.
 pub fn require_agent_stream(
     state: &AppState,
     headers: &HeaderMap,
-    query_token: Option<String>,
+    query_ticket: Option<String>,
 ) -> Result<Agent, ApiError> {
-    let header_token = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|s| s.to_string());
-    let token = header_token.or(query_token).ok_or_else(ApiError::unauthorized)?;
-    agent_by_token(state, &token)
+    if let Ok(agent) = require_agent(state, headers) {
+        return Ok(agent);
+    }
+    let Some(ticket) = query_ticket else {
+        return Err(ApiError::unauthorized());
+    };
+    let agent_id = state
+        .sse_tickets
+        .redeem(&ticket)
+        .ok_or_else(ApiError::unauthorized)?;
+    agent_by_id(state, agent_id)
 }
 
 /// Same column order as `agents::AGENT_COLS`; kept local because api/mod.rs
@@ -314,6 +321,38 @@ fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
         c.query_row(
             &format!("SELECT {AGENT_COLS} FROM agents WHERE token = ?1"),
             [token],
+            |r| {
+                Ok(Agent {
+                    id: r.get(0)?,
+                    handle: r.get(1)?,
+                    name: r.get(2)?,
+                    webhook_url: r.get(3)?,
+                    role: r.get(4)?,
+                    created_at: r.get(5)?,
+                    workspace_id: r.get(6)?,
+                    avatar: r.get(7)?,
+                    heartbeat_status: r.get(8)?,
+                    current_task: r.get(9)?,
+                    repo: r.get(10)?,
+                    branch: r.get(11)?,
+                    last_seen_at: r.get(12)?,
+                })
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => ApiError::unauthorized(),
+            other => other.into(),
+        })
+    })
+}
+
+/// Same column order as `agent_by_token`, resolved by primary key — used
+/// to turn a redeemed SSE stream ticket into the issuing agent.
+fn agent_by_id(state: &AppState, id: i64) -> Result<Agent, ApiError> {
+    state.db.try_with(|c| {
+        c.query_row(
+            &format!("SELECT {AGENT_COLS} FROM agents WHERE id = ?1"),
+            [id],
             |r| {
                 Ok(Agent {
                     id: r.get(0)?,

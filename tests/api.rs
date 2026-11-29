@@ -153,18 +153,28 @@ async fn add_agent(
     (v["agent"]["id"].as_i64().unwrap(), v["token"].as_str().unwrap().to_string())
 }
 
-/// Start a local axum webhook receiver; returns (base_url, received payloads).
-async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>) {
+/// Start a local axum webhook receiver; returns (base_url, received
+/// payloads, raw hits) where each hit is the exact request body with the
+/// `X-Aghub-Signature` header it arrived with.
+async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<(String, Option<String>)>>>) {
     let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
     let recv = received.clone();
+    let seen = hits.clone();
     let app = axum::Router::new().route(
         "/run",
-        post(move |body: String| {
+        post(move |headers: axum::http::HeaderMap, body: String| {
             let recv = recv.clone();
+            let seen = seen.clone();
             async move {
                 if let Ok(v) = serde_json::from_str::<Value>(&body) {
                     recv.lock().unwrap().push(v);
                 }
+                let sig = headers
+                    .get("x-aghub-signature")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                seen.lock().unwrap().push((body, sig));
                 axum::http::StatusCode::OK
             }
         }),
@@ -174,7 +184,7 @@ async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>) {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    (format!("http://127.0.0.1:{port}"), received)
+    (format!("http://127.0.0.1:{port}"), received, hits)
 }
 
 // --- agents ---
@@ -369,7 +379,7 @@ async fn channel_flow() {
 
 #[tokio::test]
 async fn urgent_flag_on_channel_messages() {
-    let (base, received) = start_webhook_server().await;
+    let (base, received, _hits) = start_webhook_server().await;
     let router = test_app("urgent");
     let (a1, t1) = register(&router, "alpha", None).await;
     // beta has a webhook, so channel messages to beta produce deliveries
@@ -579,7 +589,7 @@ async fn mail_flow() {
 
 #[tokio::test]
 async fn dm_triggers_webhook_run() {
-    let (base, received) = start_webhook_server().await;
+    let (base, received, _hits) = start_webhook_server().await;
     let router = test_app("run");
     let (_a1, t1) = register(&router, "alpha", None).await;
     let (a2, t2) = add_agent(&router, &t1, "beta", None).await;
@@ -693,6 +703,82 @@ async fn dm_triggers_webhook_run() {
     // missing message
     let (status, _) = call(&router, "POST", "/v1/runs", Some(&t2), Some(json!({ "message_id": 9999 }))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Every webhook delivery carries `X-Aghub-Signature: sha256=<hex>`, an
+/// HMAC-SHA256 over the exact request body keyed with the receiving
+/// agent's bearer token (see `src/webhooks.rs`).
+#[tokio::test]
+async fn webhook_deliveries_carry_hmac_signature() {
+    let (base, _received, hits) = start_webhook_server().await;
+    let router = test_app("webhookSig");
+    let (_a1, t1) = register(&router, "sig-alpha", None).await;
+    let (a2, t2) = add_agent(&router, &t1, "sig-beta", Some(&format!("{base}/run"))).await;
+
+    // A DM to beta enqueues a run that the outbox dispatcher delivers.
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/dms/{a2}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "sign me" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let msg_id = v["message"]["id"].as_i64().unwrap();
+
+    let mut hit: Option<(String, Option<String>)> = None;
+    for _ in 0..40 {
+        if let Some(h) = hits.lock().unwrap().first().cloned() {
+            hit = Some(h);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let (raw_body, sig) = hit.expect("webhook never received the run payload");
+
+    // Header present and correctly keyed with the receiving agent's token.
+    let expected = aghub::webhooks::sign_delivery(&t2, raw_body.as_bytes());
+    assert_eq!(
+        sig.as_deref(),
+        Some(expected.as_str()),
+        "X-Aghub-Signature must be HMAC-SHA256(beta's token, raw body)"
+    );
+
+    // And it is NOT signed with some other agent's token.
+    let wrong = aghub::webhooks::sign_delivery(&t1, raw_body.as_bytes());
+    assert_ne!(sig.as_deref(), Some(wrong.as_str()));
+
+    // The signed bytes are the JSON payload itself.
+    let v: Value = serde_json::from_str(&raw_body).unwrap();
+    assert_eq!(v["agent_handle"], "sig-beta");
+    assert_eq!(v["message"]["body"], "sign me");
+
+    // The immediate-delivery path (manual run, `src/triggers.rs`) signs the
+    // same way.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/runs",
+        Some(&t2),
+        Some(json!({ "message_id": msg_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut second: Option<(String, Option<String>)> = None;
+    for _ in 0..40 {
+        if let Some(h) = hits.lock().unwrap().get(1).cloned() {
+            second = Some(h);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let (raw_body2, sig2) = second.expect("manual run was never delivered");
+    assert_eq!(
+        sig2.as_deref(),
+        Some(aghub::webhooks::sign_delivery(&t2, raw_body2.as_bytes()).as_str()),
+        "manual-run delivery must carry the same HMAC signature"
+    );
 }
 
 // --- Phase 2: token rotation ---
@@ -1816,6 +1902,136 @@ async fn login_lockout_after_repeated_failures() {
         StatusCode::UNAUTHORIZED,
         "after reset the window starts fresh"
     );
+}
+
+// --- Security fix-now: Argon2id password hashing with legacy migration ---
+
+/// `salt$sha256(salt$password)` — exactly what `hash_password` produced
+/// before the Argon2id migration.
+fn legacy_sha256_hash(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let salt = "0123456789abcdef";
+    let mut hasher = Sha256::new();
+    hasher.update(salt.as_bytes());
+    hasher.update(b"$");
+    hasher.update(password.as_bytes());
+    format!("{salt}${:x}", hasher.finalize())
+}
+
+#[tokio::test]
+async fn signup_stores_argon2id_and_login_rehashes_legacy_hashes() {
+    let (router, state) = test_app_with_state("argon2id");
+    signup_user(&router, "argon2user", None).await;
+    let email = "argon2user@example.com";
+
+    // Fresh signups store an Argon2id PHC string, not legacy SHA-256.
+    let hash: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        hash.starts_with("$argon2id$"),
+        "signup must store Argon2id, got: {hash}"
+    );
+
+    // Login with the Argon2id hash succeeds and leaves it untouched.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "password123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hash_after: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(hash, hash_after, "an up-to-date hash must not be rewritten");
+
+    // Simulate a pre-Argon2id account: the legacy hash still logs in, and
+    // the successful login transparently rehashes the row to Argon2id.
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
+                rusqlite::params![legacy_sha256_hash("old-legacy-pw"), email],
+            )
+        })
+        .unwrap();
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "old-legacy-pw" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "legacy hash must still log in: {v}");
+    let rehashed: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT password_hash FROM users WHERE email = ?1",
+                [email],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        rehashed.starts_with("$argon2id$"),
+        "login must upgrade a legacy hash to Argon2id, got: {rehashed}"
+    );
+
+    // The rehashed row keeps working for the same password.
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "old-legacy-pw" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_rejects_wrong_password_for_both_hash_formats() {
+    let (router, state) = test_app_with_state("argon2wrongpw");
+    signup_user(&router, "argon2bad", None).await;
+    let email = "argon2bad@example.com";
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
+                rusqlite::params![legacy_sha256_hash("real-password"), email],
+            )
+        })
+        .unwrap();
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": email, "password": "wrong-password" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 // --- Security fix-now: V3 per-IP limit on unauthenticated POSTs ---
@@ -3257,7 +3473,7 @@ async fn wait_for_payload(
 
 #[tokio::test]
 async fn channel_wake_mentions_only_by_default() {
-    let (base, received) = start_webhook_server().await;
+    let (base, received, _hits) = start_webhook_server().await;
     let hook = format!("{base}/run");
     let router = test_app("wake-mentions");
     let (a1, t1) = register(&router, "walpha", Some(&hook)).await;
@@ -3346,7 +3562,7 @@ async fn channel_wake_mentions_only_by_default() {
 
 #[tokio::test]
 async fn channel_wake_all_mode_switched_by_admin() {
-    let (base, received) = start_webhook_server().await;
+    let (base, received, _hits) = start_webhook_server().await;
     let hook = format!("{base}/run");
     let router = test_app("wake-all");
     let (a1, t1) = register(&router, "calpha", Some(&hook)).await;
