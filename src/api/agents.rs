@@ -1,7 +1,8 @@
 use super::{is_unique_violation, require_agent};
 use crate::error::ApiError;
 use crate::models::{
-    gen_token, now_iso, valid_avatar, valid_handle, Agent, CreateAgent, UpdateAgent,
+    derived_status_sql, gen_token, now_iso, valid_avatar, valid_handle, valid_heartbeat_status,
+    Agent, CreateAgent, HeartbeatInput, UpdateAgent, HEARTBEAT_OFFLINE_SECS,
 };
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -21,10 +22,15 @@ fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
         created_at: r.get(5)?,
         workspace_id: r.get(6)?,
         avatar: r.get(7)?,
+        heartbeat_status: r.get(8)?,
+        current_task: r.get(9)?,
+        repo: r.get(10)?,
+        branch: r.get(11)?,
+        last_seen_at: r.get(12)?,
     })
 }
 
-const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar";
+const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, heartbeat_status, current_task, repo, branch, last_seen_at";
 
 /// The workspace admin is the agent tied to the workspace's human user
 /// account (the signup that created the workspace). Shared by everything
@@ -131,11 +137,15 @@ pub async fn list(
     // Explicit projection: directory listings are readable by every workspace
     // member, so they never carry webhook configuration. Only the owning
     // agent itself (/v1/agents/me, /v1/agents/me PUT) may see its webhook_url.
+    // `status` is the derived live heartbeat (stored value while fresh,
+    // 'offline' once last_seen_at goes stale), powering the /app status board.
     let agents = state.db.with(|c| {
-        let mut stmt = c.prepare(
-            "SELECT id, handle, name, role, created_at, workspace_id, avatar FROM agents
-             WHERE workspace_id = ?1 ORDER BY id",
-        )?;
+        let mut stmt = c.prepare(&format!(
+            "SELECT id, handle, name, role, created_at, workspace_id, {}, avatar,
+                    current_task, repo, branch, last_seen_at
+             FROM agents WHERE workspace_id = ?1 ORDER BY id",
+            derived_status_sql(),
+        ))?;
         stmt.query_map([agent.workspace_id], |r| {
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
@@ -144,12 +154,74 @@ pub async fn list(
                 "role": r.get::<_, String>(3)?,
                 "created_at": r.get::<_, String>(4)?,
                 "workspace_id": r.get::<_, i64>(5)?,
-                "avatar": r.get::<_, String>(6)?,
+                "status": r.get::<_, String>(6)?,
+                "avatar": r.get::<_, String>(7)?,
+                "current_task": r.get::<_, Option<String>>(8)?,
+                "repo": r.get::<_, Option<String>>(9)?,
+                "branch": r.get::<_, Option<String>>(10)?,
+                "last_seen_at": r.get::<_, Option<String>>(11)?,
             }))
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
     })?;
     Ok(Json(serde_json::json!({ "agents": agents })))
+}
+
+/// POST /v1/agents/me/heartbeat — the caller reports its live status. The
+/// stored status is one of HEARTBEAT_STATUSES; 'offline' is never stored,
+/// it is derived on read from a stale last_seen_at. The response carries
+/// the derived status right after the write so the caller can echo it.
+pub async fn heartbeat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<HeartbeatInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    if !valid_heartbeat_status(&input.status) {
+        return Err(ApiError::bad_request(
+            "status must be one of 'idle', 'coding', 'blocked', 'waiting_approval'",
+        ));
+    }
+    let task = opt_trim(&input.current_task, "current_task")?;
+    let repo = opt_trim(&input.repo, "repo")?;
+    let branch = opt_trim(&input.branch, "branch")?;
+    let now = now_iso();
+    let status: String = state.db.with(|c| {
+        c.query_row(
+            &format!(
+                "UPDATE agents
+                 SET heartbeat_status = ?1, current_task = ?2, repo = ?3, branch = ?4,
+                     last_seen_at = ?5
+                 WHERE id = ?6
+                 RETURNING {}",
+                derived_status_sql(),
+            ),
+            params![input.status, task, repo, branch, now, agent.id],
+            |r| r.get(0),
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "status": status,
+        "offline_after_secs": HEARTBEAT_OFFLINE_SECS,
+    })))
+}
+
+fn opt_trim(v: &Option<String>, field: &str) -> Result<Option<String>, ApiError> {
+    match v {
+        None => Ok(None),
+        Some(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                return Ok(None);
+            }
+            if t.chars().count() > 200 {
+                return Err(ApiError::bad_request(format!(
+                    "{field} must be at most 200 characters"
+                )));
+            }
+            Ok(Some(t.to_string()))
+        }
+    }
 }
 
 pub async fn me(
