@@ -51,12 +51,16 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0021_triage_watchdog.sql"),
     ),
     (
-"0022_wake_cursors",
+        "0022_wake_cursors",
         include_str!("../migrations/0022_wake_cursors.sql"),
     ),
     (
         "0024_task_briefs_traces",
         include_str!("../migrations/0024_task_briefs_traces.sql"),
+    ),
+    (
+        "0025_a2a_bridge",
+        include_str!("../migrations/0025_a2a_bridge.sql"),
     ),
     (
         "0026_trust_ledger",

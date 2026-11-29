@@ -1,3 +1,4 @@
+pub mod a2a;
 pub mod agents;
 pub mod briefs;
 pub mod channels;
@@ -36,6 +37,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(crate::api::tasks::router())
         .merge(crate::api::briefs::router())
+        .merge(crate::api::a2a::router())
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))

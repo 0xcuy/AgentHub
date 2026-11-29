@@ -202,26 +202,30 @@ fn item_by_id(c: &Connection, workspace_id: i64, id: i64) -> rusqlite::Result<Tr
     )
 }
 
+struct ItemInsert<'a> {
+    kind: &'a str,
+    risk_level: &'a str,
+    title: &'a str,
+    context: &'a str,
+    status: &'a str,
+    decision_note: Option<&'a str>,
+}
+
 fn insert_item(
     c: &Connection,
     workspace_id: i64,
     agent_id: i64,
-    kind: &str,
-    risk_level: &str,
-    title: &str,
-    context: &str,
-    status: &str,
-    decision_note: Option<&str>,
+    item: ItemInsert<'_>,
 ) -> rusqlite::Result<TriageItem> {
     let now = now_iso();
-    let decided_at = if status == "auto_approved" { Some(now.as_str()) } else { None };
+    let decided_at = if item.status == "auto_approved" { Some(now.as_str()) } else { None };
     let id = c.query_row(
         "INSERT INTO triage_items
            (workspace_id, agent_id, kind, risk_level, title, command_or_context, status,
             decision_note, created_at, decided_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          RETURNING id",
-        params![workspace_id, agent_id, kind, risk_level, title, context, status, decision_note, now, decided_at],
+        params![workspace_id, agent_id, item.kind, item.risk_level, item.title, item.context, item.status, item.decision_note, now, decided_at],
         |r| r.get(0),
     )?;
     item_by_id(c, workspace_id, id)
@@ -344,12 +348,14 @@ pub async fn check(
             c,
             agent.workspace_id,
             agent.id,
-            &input.kind,
-            &risk_level,
-            title,
-            &input.command_or_context,
-            &status,
-            note.as_deref(),
+            ItemInsert {
+                kind: &input.kind,
+                risk_level: &risk_level,
+                title,
+                context: &input.command_or_context,
+                status: &status,
+                decision_note: note.as_deref(),
+            },
         )
     })?;
     if item.status == "pending" {
@@ -571,12 +577,14 @@ fn sweep_connection(c: &mut Connection, workspace_id: Option<i64>) -> rusqlite::
             &tx,
             ws,
             agent_id,
-            "stale_agent",
-            "high",
-            &title,
-            &context,
-            "pending",
-            None,
+            ItemInsert {
+                kind: "stale_agent",
+                risk_level: "high",
+                title: &title,
+                context: &context,
+                status: "pending",
+                decision_note: None,
+            },
         )?;
         items.push(item);
     }
