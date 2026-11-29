@@ -43,6 +43,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0019_handoffs_proofs.sql"),
     ),
     (
+        "0020_usage_circuit_breaker",
+        include_str!("../migrations/0020_usage_circuit_breaker.sql"),
+    ),
+    (
         "0021_triage_watchdog",
         include_str!("../migrations/0021_triage_watchdog.sql"),
     ),

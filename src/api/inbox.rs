@@ -185,6 +185,18 @@ pub async fn stream(
                     None
                 }
             }
+            Ok(LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({
+                        "type": "system_alert",
+                        "agent_id": subject,
+                        "kind": kind,
+                        "message": message,
+                    }).to_string())
+                } else {
+                    None
+                }
+            }
             Ok(LiveEvent::Handoff { workspace_id: ws, handoff }) => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "handoff", "handoff": handoff }).to_string())

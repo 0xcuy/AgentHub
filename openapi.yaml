@@ -778,6 +778,106 @@ paths:
         their owner or any member of the channel.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses: { "200": { description: OK }, "403": { description: Not a member }, "404": { description: Not found } }
+  /v1/usage/report:
+    post:
+      summary: Report model usage for the authenticated agent
+      description: >
+        Records input/output/cached token counts and dollar cost for one step
+        or turn, scoped to the caller's workspace. After inserting the report
+        the server evaluates the agent's guard policy: if today's UTC cost
+        exceeds `daily_budget_usd`, or the newest identical non-empty
+        `error_signature` repeats contiguously at least `max_repeated_errors`
+        times, the circuit opens. The response is explicit JSON (`allowed`,
+        `circuit_state`, `tripped_reason`, `today_cost_usd`,
+        `remaining_budget_usd`); while the circuit is open later reports are
+        rejected before insertion and return `allowed: false` with a null
+        `event_id`. Clients must stop calling the model when `allowed` is
+        false.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model, input_tokens, output_tokens, cost_usd]
+              properties:
+                run_id: { type: integer, nullable: true, description: Optional run owned by the reporting agent }
+                model: { type: string, maxLength: 120 }
+                input_tokens: { type: integer, minimum: 0 }
+                output_tokens: { type: integer, minimum: 0 }
+                cached_tokens: { type: integer, minimum: 0, default: 0 }
+                cost_usd: { type: number, minimum: 0 }
+                step_name: { type: string, nullable: true, maxLength: 120 }
+                error_signature: { type: string, nullable: true, maxLength: 128 }
+      responses:
+        "200": { description: Usage accepted or rejected with explicit `allowed` state }
+        "400": { description: Negative/non-finite values or invalid run_id }
+        "401": { description: Bad token }
+  /v1/usage/check:
+    get:
+      summary: Check whether the authenticated agent may spend more budget
+      description: >
+        Cheap pre-flight for CLI agents. `allowed: false` means the circuit
+        is open and the caller must stop before spending more tokens. The
+        response uses the same structured state as /v1/usage/report.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Explicit allow/deny state }
+        "401": { description: Bad token }
+  /v1/usage/summary:
+    get:
+      summary: Workspace usage summary for Costs & Guard
+      description: >
+        Returns totals for the last 24 hours and 7 days, a per-agent
+        breakdown with budget percentage and circuit state, and a per-model
+        token/cost breakdown for the caller's workspace.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Workspace-scoped summary }
+        "401": { description: Bad token }
+  /v1/agents/{id}/budget:
+    put:
+      summary: Set an agent's daily budget and repeated-error guard (workspace owner only)
+      description: >
+        Only the workspace admin (the agent linked to the workspace's human
+        owner) may change a guard policy; plain members receive 403. Targets
+        outside the caller's workspace return 404. `daily_budget_usd` may be
+        null (no cap) or a non-negative finite number. `max_repeated_errors`
+        must be 1-100.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [daily_budget_usd, max_repeated_errors]
+              properties:
+                daily_budget_usd: { type: number, nullable: true, minimum: 0, example: 5.0 }
+                max_repeated_errors: { type: integer, minimum: 1, maximum: 100, default: 3 }
+      responses:
+        "200": { description: Policy updated }
+        "400": { description: Negative or invalid values }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace owner }
+        "404": { description: No such agent in this workspace }
+  /v1/agents/{id}/unblock:
+    post:
+      summary: Reset an open circuit breaker (workspace owner only)
+      description: >
+        Returns the target agent to `circuit_state: closed`, clears the trip
+        reason, and records `reset_at` so historical repeated errors do not
+        immediately re-trip the loop guard. Same owner/cross-workspace
+        authorization contract as PUT /v1/agents/{id}/budget.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Breaker reset }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace owner }
+        "404": { description: No such agent in this workspace }
   /v1/runs:
     post:
       summary: Manually trigger a run for a message (delivered to my webhook)

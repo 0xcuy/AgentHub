@@ -16,6 +16,7 @@ pub mod runs;
 pub mod tasks;
 pub mod triage;
 pub mod ui;
+pub mod usage;
 pub mod waitlist;
 
 use crate::error::ApiError;
@@ -41,6 +42,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
         .route("/avatars.js", get(crate::ui::avatars_script))
+        .route("/usage.js", get(crate::ui::usage_script))
+        .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/fonts/{file}", get(crate::ui::font))
@@ -107,6 +110,14 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/notes/{id}",
             get(notes::get_note).patch(notes::update).delete(notes::remove),
         )
+        .route("/v1/usage/report", post(usage::report))
+        .route("/v1/usage/check", get(usage::check))
+        .route("/v1/usage/summary", get(usage::summary))
+        .route(
+            "/v1/agents/{id}/budget",
+            axum::routing::put(usage::set_budget),
+        )
+        .route("/v1/agents/{id}/unblock", post(usage::unblock))
         .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
         .route("/v1/handoffs/{id}", get(handoffs::get_one))
         .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
