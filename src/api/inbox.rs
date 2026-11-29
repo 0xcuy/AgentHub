@@ -197,6 +197,20 @@ pub async fn stream(
                     None
                 }
             }
+            Ok(LiveEvent::Handoff { workspace_id: ws, handoff }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "handoff", "handoff": handoff }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::ProofCard { workspace_id: ws, proof }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "proof_card", "proof": proof }).to_string())
+                } else {
+                    None
+                }
+            }
             Err(_) => None, // sender lagged; the replay above covers the gap
         });
     let stream = tokio_stream::iter(replay_events)

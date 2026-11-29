@@ -23,6 +23,16 @@ pub enum LiveEvent {
         kind: String,
         message: String,
     },
+    /// Workspace-wide handoff packet create/pickup/complete notification.
+    Handoff {
+        workspace_id: i64,
+        handoff: serde_json::Value,
+    },
+    /// Workspace-wide proof card create/review notification.
+    ProofCard {
+        workspace_id: i64,
+        proof: serde_json::Value,
+    },
 }
 
 #[derive(Clone)]

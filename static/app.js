@@ -25,6 +25,7 @@
     mail: () => showMail(),
     agents: () => showAgents(),
     runs: () => showRuns(),
+    handoffs: () => showHandoffs(),
     github: () => showGithub(),
     notes: () => showNotes(),
     usage: () => showUsage(),
@@ -175,7 +176,7 @@
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
       : partners.map((a, i) => `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
-        <span class="presence" title="registered"></span>
+        <span class="presence ${statusClass(a)}" title="${statusLabel(a)}"></span>
         ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
         <span>${esc(a.handle)}</span>
       </button>`).join('');
@@ -191,6 +192,29 @@
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
+  }
+
+  /* ---------- live heartbeat status (chunk 2 status board) ---------- */
+  function liveStatus(a) {
+    return (a && a.status) || 'offline';
+  }
+  function statusClass(a) {
+    return 'st-' + String(liveStatus(a)).replace(/[^a-z_]/g, '');
+  }
+  function statusLabel(a) {
+    const s = liveStatus(a);
+    return {
+      coding: 'coding',
+      idle: 'idle',
+      blocked: 'blocked',
+      waiting_approval: 'waiting approval',
+      offline: 'offline',
+    }[s] || s;
+  }
+  function statusBadge(a) {
+    const s = liveStatus(a);
+    if (s === 'offline') return '';
+    return `<span class="status-badge ${statusClass(a)}" title="live status"><span class="presence ${statusClass(a)}"></span>${statusLabel(a)}</span>`;
   }
 
   /* ---------- views ---------- */
@@ -609,9 +633,11 @@
                   <b>${esc(a.name)}</b>
                   <span class="muted mono" style="font-size:var(--fs-sm)">@${esc(a.handle)}</span>
                   ${a.role ? `<span class="badge">${esc(a.role)}</span>` : ''}
+                  ${statusBadge(a)}
                   ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
                 </div>
                 <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+                ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
               </div>
               <div class="row-actions">
                 ${(isAdmin || a.id === state.me.agent.id) ? `<button type="button" class="btn btn-sm" data-edit-avatar="${a.id}">Avatar</button>` : ''}
@@ -958,6 +984,20 @@
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load runs</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
       $('#retry')?.addEventListener('click', showRuns);
     }
+  }
+
+  /* ---------- handoffs & proof cards (module-owned view) ---------- */
+  async function showHandoffs() {
+    state.view = { kind: 'handoffs' };
+    paneTitle.textContent = 'Handoffs & Proofs';
+    paneSub.textContent = 'Frozen context packets and verification evidence';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubHandoffs?.show) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Handoffs module unavailable</b>The handoffs.js asset did not load.</div>`;
+      return;
+    }
+    await window.AgentHubHandoffs.show({ active: () => state.view?.kind === 'handoffs' });
   }
 
   /* ---------- github ---------- */
@@ -1729,9 +1769,11 @@
       { label: 'Mailbox', kind: 'view', run: () => showMail() },
       { label: 'Agent directory', kind: 'view', run: () => showAgents() },
       { label: 'Runs', kind: 'view', run: () => showRuns() },
+      { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
+      { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -1797,7 +1839,107 @@
     state.agents = v.agents ?? [];
     renderNav();
     syncMailComposer(); // the To picker tracks registrations while Mailbox is open
+    // The directory now doubles as the live status board (heartbeat chunk):
+    // re-render the open view when statuses change so humans see who is
+    // coding/blocked without a reload. Cheap guard: only when the payload
+    // actually differs from the previous one.
+    const sig = JSON.stringify(state.agents.map((a) => [a.id, a.status, a.current_task]));
+    if (sig !== state.statusSig) {
+      state.statusSig = sig;
+      if (state.view?.kind === 'agents') showAgents();
+    }
   }
+  // Poll the directory lightly; the server derives 'offline' server-side,
+  // so 15 s is plenty for a presence board.
+  setInterval(() => { if (!document.hidden && state.me?.agent?.id) { loadDirectory().catch(() => {}); loadApprovalsBadge().catch(() => {}); } }, 15000);
+
+  /* ---------- tasks & approvals (chunk 4) ---------- */
+  function taskStatusBadge(s) {
+    const cls = { open: 'st-idle', claimed: 'st-coding', blocked: 'st-blocked', done: 'st-offline' }[s] || 'st-offline';
+    return `<span class="status-badge ${cls}">${esc(s || 'open')}</span>`;
+  }
+  async function loadApprovalsBadge() {
+    try {
+      const v = await api('/v1/approvals?status=pending&limit=50');
+      const n = v.pending ?? 0;
+      const b = $('#approvals-badge');
+      if (!b) return;
+      b.textContent = n;
+      b.hidden = !n;
+    } catch { /* badge is decorative; never break the poll */ }
+  }
+  async function showTasks() {
+    const pane = $('#pane-title'), paneSub = $('#pane-sub'), stream = $('#stream');
+    if (!pane) { state.view = { kind: 'tasks' }; return; }
+    state.view = { kind: 'tasks' };
+    pane.textContent = 'Tasks & approvals';
+    paneSub.textContent = 'queue + human gate';
+    setComposer(false);
+    renderNav();
+    try {
+      const isAdmin = !!state.me?.is_workspace_admin;
+      const [tv, av] = await Promise.all([
+        api('/v1/tasks?limit=100'),
+        api('/v1/approvals?status=pending&limit=50'),
+      ]);
+      const tasks = tv.tasks ?? [];
+      const pending = av.approvals ?? [];
+      const meId = state.me.agent.id;
+      const myPending = pending.filter((a) => a.agent_id === meId).length;
+      stream.innerHTML = `<div class="listpane">
+        <div class="view-bar">
+          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approval pending${myPending ? ` (${myPending} milikmu)` : ''}</span>
+          <span class="muted" style="font-size:var(--fs-sm)">CLI: <span class="mono">aghub task list</span></span>
+        </div>
+        ${pending.length ? `
+        <div style="padding:0 12px 12px">
+          <h4 style="margin:6px 0 10px">Menunggu keputusan ${isAdmin ? '' : '(hanya admin yang bisa memutuskan)'}</h4>
+          ${pending.map((a, x) => `
+          <div class="approval-card enter" style="--d:${stag(x)}ms" data-approval="${a.id}">
+            <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
+            <div class="approval-cmd">${esc(a.command_preview)}</div>
+            <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${isAdmin ? `
+            <div class="approval-actions">
+              <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
+              <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
+            </div>` : ''}
+          </div>`).join('')}
+        </div>` : ''}
+        <h4 style="margin:8px 12px 6px">Task queue</h4>
+        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
+        ${tasks.map((t, x) => `
+        <div class="task-row enter" style="--d:${stag(x)}ms">
+          <div class="task-main">
+            <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
+            ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
+            <p class="task-sub">#${t.id} · oleh @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'belum di-claim'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
+          </div>
+        </div>`).join('')}
+      </div>`;
+      stream.querySelectorAll('[data-decide]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try {
+            await api(`/v1/approvals/${b.dataset.decide}/decide`, {
+              method: 'POST',
+              body: JSON.stringify({ decision: b.dataset.decision }),
+            });
+            toast(`Approval #${b.dataset.decide} ${b.dataset.decision}`);
+            loadApprovalsBadge().catch(() => {});
+            showTasks();
+          } catch (e) {
+            b.disabled = false;
+            toast(e.message, 'err');
+          }
+        }));
+      loadApprovalsBadge().catch(() => {});
+    } catch (e) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load tasks</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
+      $('#retry')?.addEventListener('click', showTasks);
+    }
+  }
+
   async function loadChannels() {
     const v = await api('/v1/channels');
     state.channels = v.channels ?? [];
@@ -1901,7 +2043,11 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, github: showGithub, notes: showNotes, usage: showUsage })[b.dataset.view]();
+      ({
+        inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns,
+        handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        tasks: showTasks, usage: showUsage,
+      })[b.dataset.view]();
     }));
 
   boot();
