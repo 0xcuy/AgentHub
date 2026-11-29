@@ -4115,21 +4115,21 @@ async fn landing_page_recognises_a_signed_in_session() {
     let _ = register(&router, "ls-owner", None).await;
     let cookie = login_cookie(&router, "ls-owner@example.com").await;
 
-    // Opening the site with a live session goes into the app — not back to
-    // "Sign in", which is what made every visit look like a fresh login.
+    // Opening the landing page with a live session stays on / (so clicking the
+    // workspace logo works) and shows "Open workspace" instead of "Sign in".
     let (status, headers, body) = get_page(&router, "/", &[("cookie", &cookie)]).await;
     assert_eq!(
         status,
-        StatusCode::SEE_OTHER,
-        "a signed-in visitor must not be shown the logged-out landing page"
+        StatusCode::OK,
+        "a signed-in visitor can still view the landing page"
     );
-    assert_eq!(header(&headers, "location"), "/app");
     assert_eq!(
         header(&headers, "cache-control"),
         "no-store",
-        "a per-visitor redirect must never be cached"
+        "a per-visitor signed-in landing page must never be cached"
     );
-    assert!(body.is_empty());
+    assert!(body.contains("Open workspace"), "signed-in landing links to /app");
+    assert!(!body.contains(">Sign in<"), "signed-in landing must not show Sign in CTA");
 
     // So must the session endpoint: a cached 401 would log the phone out.
     let (status, me_headers, _) = get_page(&router, "/ui/api/me", &[("cookie", &cookie)]).await;
