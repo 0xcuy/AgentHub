@@ -34,7 +34,7 @@ pub fn enqueue_runs(
 pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
     let payload_row = db.with(|c| {
         c.query_row(
-            "SELECT r.agent_id, a.webhook_url, a.handle, r.message_id, r.trigger_type,
+            "SELECT r.agent_id, a.webhook_url, a.handle, a.token, r.message_id, r.trigger_type,
                     m.sender_id, sa.handle, m.channel_id, m.recipient_id, m.body, m.urgent
              FROM agent_runs r
              JOIN agents a ON a.id = r.agent_id
@@ -43,29 +43,32 @@ pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
              WHERE r.id = ?1",
             [run_id],
             |r| {
-                Ok(serde_json::json!({
-                    "run_id": run_id,
-                    "agent_id": r.get::<_, i64>(0)?,
-                    "webhook_url": r.get::<_, Option<String>>(1)?,
-                    "agent_handle": r.get::<_, String>(2)?,
-                    "message_id": r.get::<_, Option<i64>>(3)?,
-                    "trigger_type": r.get::<_, String>(4)?,
-                    "message": match r.get::<_, Option<i64>>(5)? {
-                        Some(sender_id) => serde_json::json!({
-                            "sender_id": sender_id,
-                            "sender_handle": r.get::<_, Option<String>>(6)?,
-                            "channel_id": r.get::<_, Option<i64>>(7)?,
-                            "recipient_id": r.get::<_, Option<i64>>(8)?,
-                            "body": r.get::<_, Option<String>>(9)?,
-                            "urgent": r.get::<_, Option<bool>>(10)?.unwrap_or(false),
-                        }),
-                        None => serde_json::Value::Null,
-                    },
-                }))
+                Ok((
+                    r.get::<_, String>(3)?,
+                    serde_json::json!({
+                        "run_id": run_id,
+                        "agent_id": r.get::<_, i64>(0)?,
+                        "webhook_url": r.get::<_, Option<String>>(1)?,
+                        "agent_handle": r.get::<_, String>(2)?,
+                        "message_id": r.get::<_, Option<i64>>(4)?,
+                        "trigger_type": r.get::<_, String>(5)?,
+                        "message": match r.get::<_, Option<i64>>(6)? {
+                            Some(sender_id) => serde_json::json!({
+                                "sender_id": sender_id,
+                                "sender_handle": r.get::<_, Option<String>>(7)?,
+                                "channel_id": r.get::<_, Option<i64>>(8)?,
+                                "recipient_id": r.get::<_, Option<i64>>(9)?,
+                                "body": r.get::<_, Option<String>>(10)?,
+                                "urgent": r.get::<_, Option<bool>>(11)?.unwrap_or(false),
+                            }),
+                            None => serde_json::Value::Null,
+                        },
+                    }),
+                ))
             },
         )
     });
-    let payload = match payload_row {
+    let (agent_token, payload) = match payload_row {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(run_id, error = %e, "failed to load run for delivery");
@@ -76,7 +79,11 @@ pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
         Some(u) => u.to_string(),
         None => return, // run enqueued without a webhook; stays queued
     };
-    let payload = &payload;
+
+    // Sign the exact bytes that go on the wire with the receiving agent's
+    // token as the per-agent HMAC secret (see src/webhooks.rs).
+    let body = serde_json::to_vec(&payload).expect("serialize webhook payload");
+    let signature = crate::webhooks::sign_delivery(&agent_token, &body);
 
     let mut last_error = String::new();
     let mut success = false;
@@ -84,7 +91,9 @@ pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
         let res = http
             .post(&url)
             .timeout(std::time::Duration::from_secs(10))
-            .json(payload)
+            .header(crate::webhooks::SIGNATURE_HEADER, signature.clone())
+            .header("Content-Type", "application/json")
+            .body(body.clone())
             .send()
             .await;
         match res {
