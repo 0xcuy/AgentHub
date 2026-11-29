@@ -239,6 +239,19 @@ async fn atomic_double_pickup_has_exactly_one_winner_and_complete_works() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["handoff"]["status"], "completed");
 
+    // Completing twice is a conflict with a stable code, matching the
+    // task_done / already_decided conventions elsewhere in the API.
+    let (status, v2) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{id}/complete"),
+        Some(winner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "double complete: {v2}");
+    assert_eq!(v2["error"]["code"], "already_completed", "{v2}");
+
     let (status, _) = call(&router, "POST", &uri, Some(&alice), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }

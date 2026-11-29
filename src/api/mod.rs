@@ -188,12 +188,35 @@ pub async fn log_requests(
 // Most pages use inline <script> and inline styles, so script-src and
 // style-src must allow 'unsafe-inline'. The public status page uses only
 // external scripts and therefore gets a stricter script policy.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; frame-ancestors 'none'";
 const STATUS_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; frame-ancestors 'none'";
+
+/// Attach the same security headers the middleware adds, for the public
+/// reference endpoints served outside this router (`/docs`, `/openapi.yaml`)
+/// — a response can only leave this process with one uniform header set.
+pub(crate) fn apply_security_headers(headers: &mut axum::http::HeaderMap) {
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+}
 
 /// Adds the security headers to every response: HSTS, CSP, X-Frame-Options,
 /// X-Content-Type-Options and Referrer-Policy. Runs as the outermost layer

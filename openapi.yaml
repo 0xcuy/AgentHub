@@ -1208,12 +1208,14 @@ paths:
       summary: Mark a picked-up handoff packet completed
       description: >
         The packet creator, its claimer, or the workspace admin (the human
-        owner's agent) may complete it. Completing an open packet returns 409;
-        repeating completion of an already-completed packet is idempotent.
+        owner's agent) may complete it. Completing an open packet, or
+        repeating completion of an already-completed packet, returns
+        409 `already_completed` — consistent with tasks and approvals.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
         "200": { description: "Completed; returns { handoff }" }
+        "409": { description: "Packet is open or already completed" }
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not creator, claimer, or workspace admin }
         "404": { description: No such handoff in the caller's workspace }

@@ -364,7 +364,14 @@ pub async fn complete(
         ));
     }
     if existing.status == "completed" {
-        return Ok(Json(json!({ "handoff": existing })));
+        // Consistent with tasks (task_done), approvals (already_decided) and
+        // triage (already decided): completing twice is a conflict, not an
+        // idempotent success.
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "already_completed",
+            "handoff is already completed",
+        ));
     }
     let handoff = state.db.try_with(|c| {
         let changed = c.execute(
