@@ -101,6 +101,23 @@ impl LedgerKey {
         }
     }
 
+    /// Key file `load` reads when `AGHUB_LEDGER_KEY` is unset.
+    pub fn key_file_path(db_path: &str) -> String {
+        std::env::var("AGHUB_LEDGER_KEY_FILE")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| format!("{db_path}.ledger.key"))
+    }
+
+    /// `aghub check-ledger-key --key-path`: where startup reads the key,
+    /// or `env` when `AGHUB_LEDGER_KEY` overrides the file.
+    pub fn key_location(db_path: &str) -> String {
+        match Self::env_key() {
+            Ok(Some(_)) => "env".into(),
+            _ => Self::key_file_path(db_path),
+        }
+    }
+
     /// Server startup: env key, else read or create the key file. When the
     /// database already holds a signed ledger (`ledger_exists`), a missing
     /// key is an error rather than a fresh key, e.g. after restoring an SQL
@@ -109,10 +126,7 @@ impl LedgerKey {
         if let Some(k) = Self::env_key()? {
             return Ok(Self::from_bytes(k, "env"));
         }
-        let path = std::env::var("AGHUB_LEDGER_KEY_FILE")
-            .ok()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| format!("{db_path}.ledger.key"));
+        let path = Self::key_file_path(db_path);
         let path = std::path::Path::new(&path);
         if path.exists() {
             #[cfg(unix)]

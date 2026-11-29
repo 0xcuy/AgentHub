@@ -25,6 +25,17 @@ async fn main() {
     let db_path = std::env::var("AGHUB_DB").unwrap_or_else(|_| "aghub.db".to_string());
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("check-ledger-key") {
+        match args.get(2).map(String::as_str) {
+            Some("--probe") => {
+                println!("check-ledger-key supported");
+                return;
+            }
+            Some("--key-path") => {
+                println!("{}", aghub::api::ledger::LedgerKey::key_location(&db_path));
+                return;
+            }
+            _ => {}
+        }
         let target = args.get(2).cloned().unwrap_or_else(|| db_path.clone());
         match aghub::api::ledger::LedgerKey::check_cli(&db_path, &target) {
             Ok(msg) => {
