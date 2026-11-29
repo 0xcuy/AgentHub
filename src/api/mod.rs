@@ -32,6 +32,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
+        .route("/avatars.js", get(crate::ui::avatars_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/ui/signup", post(ui::signup))
@@ -199,7 +200,7 @@ pub fn require_agent_stream(
 fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
     state.db.try_with(|c| {
         c.query_row(
-            "SELECT id, handle, name, webhook_url, role, created_at, workspace_id FROM agents WHERE token = ?1",
+            "SELECT id, handle, name, webhook_url, role, created_at, workspace_id, avatar FROM agents WHERE token = ?1",
             [token],
             |r| {
                 Ok(Agent {
@@ -210,6 +211,7 @@ fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
                     role: r.get(4)?,
                     created_at: r.get(5)?,
                     workspace_id: r.get(6)?,
+                    avatar: r.get(7)?,
                 })
             },
         )

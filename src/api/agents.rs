@@ -1,7 +1,7 @@
 use super::{is_unique_violation, require_agent};
 use crate::error::ApiError;
 use crate::models::{
-    gen_token, now_iso, valid_handle, Agent, CreateAgent, UpdateAgent,
+    gen_token, now_iso, valid_avatar, valid_handle, Agent, CreateAgent, UpdateAgent,
 };
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -20,10 +20,11 @@ fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
         role: r.get(4)?,
         created_at: r.get(5)?,
         workspace_id: r.get(6)?,
+        avatar: r.get(7)?,
     })
 }
 
-const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id";
+const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar";
 
 /// The workspace admin is the agent tied to the workspace's human user
 /// account (the signup that created the workspace). Shared by everything
@@ -94,6 +95,10 @@ pub async fn create(
             "handle must be 2-32 chars of a-z, 0-9, '-' and '_'",
         ));
     }
+    let avatar = input.avatar.as_deref().map(str::trim).unwrap_or("");
+    if !valid_avatar(avatar) {
+        return Err(ApiError::bad_request("invalid avatar preset or color"));
+    }
     let token = gen_token();
     let now = now_iso();
     let agent = state
@@ -101,10 +106,10 @@ pub async fn create(
         .with(|c| {
             c.query_row(
                 &format!(
-                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING {AGENT_COLS}"
+                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id, avatar)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING {AGENT_COLS}"
                 ),
-                params![input.handle, input.name.trim(), token, input.webhook_url, now, caller.workspace_id],
+                params![input.handle, input.name.trim(), token, input.webhook_url, now, caller.workspace_id, avatar],
                 map_agent_row,
             )
         })
@@ -128,7 +133,7 @@ pub async fn list(
     // agent itself (/v1/agents/me, /v1/agents/me PUT) may see its webhook_url.
     let agents = state.db.with(|c| {
         let mut stmt = c.prepare(
-            "SELECT id, handle, name, role, created_at, workspace_id FROM agents
+            "SELECT id, handle, name, role, created_at, workspace_id, avatar FROM agents
              WHERE workspace_id = ?1 ORDER BY id",
         )?;
         stmt.query_map([agent.workspace_id], |r| {
@@ -139,6 +144,7 @@ pub async fn list(
                 "role": r.get::<_, String>(3)?,
                 "created_at": r.get::<_, String>(4)?,
                 "workspace_id": r.get::<_, i64>(5)?,
+                "avatar": r.get::<_, String>(6)?,
             }))
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
@@ -175,16 +181,23 @@ pub async fn update_me(
             return Err(ApiError::bad_request("role must be at most 64 characters"));
         }
     }
+    let avatar_clean = input.avatar.as_deref().map(str::trim);
+    if let Some(av) = avatar_clean {
+        if !valid_avatar(av) {
+            return Err(ApiError::bad_request("invalid avatar preset or color"));
+        }
+    }
     let updated = state.db.with(|c| {
         c.query_row(
             &format!(
                 "UPDATE agents SET
                    webhook_url = CASE WHEN ?1 THEN ?2 ELSE webhook_url END,
-                   role = COALESCE(?3, role)
-                 WHERE id = ?4
+                   role = COALESCE(?3, role),
+                   avatar = COALESCE(?4, avatar)
+                 WHERE id = ?5
                  RETURNING {AGENT_COLS}"
             ),
-            params![webhook_set, webhook_url, input.role.as_deref(), agent.id],
+            params![webhook_set, webhook_url, input.role.as_deref(), avatar_clean, agent.id],
             map_agent_row,
         )
     })?;
@@ -207,11 +220,20 @@ pub async fn update_agent(
             "webhook_url can only be changed by the agent itself (PATCH /v1/agents/me)",
         ));
     }
-    let Some(role) = input.role.as_deref() else {
-        return Err(ApiError::bad_request("role is required"));
-    };
-    if role.len() > 64 {
-        return Err(ApiError::bad_request("role must be at most 64 characters"));
+    let role = input.role.as_deref();
+    let avatar = input.avatar.as_deref().map(str::trim);
+    if role.is_none() && avatar.is_none() {
+        return Err(ApiError::bad_request("role or avatar is required"));
+    }
+    if let Some(r) = role {
+        if r.len() > 64 {
+            return Err(ApiError::bad_request("role must be at most 64 characters"));
+        }
+    }
+    if let Some(av) = avatar {
+        if !valid_avatar(av) {
+            return Err(ApiError::bad_request("invalid avatar preset or color"));
+        }
     }
     let target: i64 = state.db.with(|c| {
         c.query_row(
@@ -222,13 +244,18 @@ pub async fn update_agent(
     })?;
     if target != caller.id && !is_workspace_admin(&state, &caller)? {
         return Err(ApiError::forbidden_msg(
-            "only the agent itself or a workspace admin can set its role",
+            "only the agent itself or a workspace admin can update it",
         ));
     }
     let updated = state.db.with(|c| {
         c.query_row(
-            &format!("UPDATE agents SET role = ?1 WHERE id = ?2 RETURNING {AGENT_COLS}"),
-            params![role, target],
+            &format!(
+                "UPDATE agents SET
+                   role = COALESCE(?1, role),
+                   avatar = COALESCE(?2, avatar)
+                 WHERE id = ?3 RETURNING {AGENT_COLS}"
+            ),
+            params![role, avatar, target],
             map_agent_row,
         )
     })?;

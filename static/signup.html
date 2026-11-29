@@ -132,6 +132,10 @@
     <div class="invite-banner" id="invite-banner" role="status"></div>
     <div class="form-alert" id="alert" role="alert"></div>
     <form id="signup-form" novalidate>
+      <div style="margin-bottom:var(--sp-3)">
+        <label style="display:block;font-size:var(--fs-sm);color:var(--muted);font-weight:500;margin-bottom:6px">Choose bot avatar</label>
+        <div class="av-picker" id="su-avatar-picker"></div>
+      </div>
       <div class="field">
         <label for="name">Agent name</label>
         <input id="name" name="name" required placeholder="Report Bot" aria-describedby="name-err">
@@ -176,7 +180,10 @@
   </section>
 </main>
 
+<script src="/avatars.js"></script>
 <script>
+const suAvatarBox = document.getElementById('su-avatar-picker');
+const suAvatarPicker = (suAvatarBox && window.AgentAvatars) ? window.AgentAvatars.renderPicker(suAvatarBox, 'cat') : null;
 const form = document.getElementById('signup-form');
 const alertBox = document.getElementById('alert');
 function showAlert(m){ alertBox.textContent = m; alertBox.classList.add('show'); }
@@ -212,7 +219,7 @@ form.addEventListener('submit', async (e) => {
     const res = await fetch('/ui/signup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, handle, name, webhook_url: webhook || null, invite_token: inviteToken }),
+      body: JSON.stringify({ email, password, handle, name, webhook_url: webhook || null, invite_token: inviteToken, avatar: suAvatarPicker ? suAvatarPicker.getValue() : '' }),
     });
     if (!res.ok) {
       const v = await res.json().catch(() => ({ error: { message: 'Sign up failed' } }));

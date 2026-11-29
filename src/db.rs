@@ -22,6 +22,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0014_agent_create_admin",
         include_str!("../migrations/0014_agent_create_admin.sql"),
     ),
+    (
+        "0015_agent_avatar",
+        include_str!("../migrations/0015_agent_avatar.sql"),
+    ),
 ];
 
 #[derive(Clone)]
