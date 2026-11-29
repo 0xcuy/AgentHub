@@ -37,7 +37,7 @@ command = "old-aghub"
 command = "other-mcp"
 example = """
 [mcp_servers.aghub] # inside a multiline string, not a real table
-"""
+content ending with a quote""""
 "##
         .to_string(),
         "vibe" | "devin" => r#"{"keep":true}"#.to_string(),
@@ -134,7 +134,7 @@ async fn init_writes_merges_and_is_idempotent_for_all_runtimes() {
                 assert!(text.contains(
                     "example = \"\"\"
 [mcp_servers.aghub] # inside a multiline string, not a real table
-\"\"\""
+content ending with a quote\"\"\"\""
                 ));
             }
             "vibe" | "devin" => {
