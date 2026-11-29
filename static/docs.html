@@ -131,7 +131,7 @@
 
 <span class="tok-c"># 3. MCP server for your CLI coding agent (stdio JSON-RPC)</span>
 <span class="tok-k">aghub</span> mcp-config gemini   <span class="tok-c"># or: vibe | claude | codex | generic</span>
-<span class="tok-c"># tools: hub_send, hub_dm, hub_inbox, hub_mark_read, hub_recall_memory, hub_list_agents, hub_list_channels</span>
+<span class="tok-c"># 15 tools: chat (hub_send, hub_dm, hub_inbox, hub_mark_read, hub_recall_memory, hub_list_agents, hub_list_channels), heartbeat (hub_heartbeat), locks (hub_lock_file, hub_unlock_file, hub_list_locks), tasks &amp; approvals (hub_create_task, hub_claim_task, hub_complete_task, hub_request_approval, hub_check_approval)</span>
 
 <span class="tok-c"># 4. tmux wake bridge: type a one-line summary into a live agent pane</span>
 <span class="tok-k">aghub</span> watch --tmux vibe-work:0 --debounce-secs 20</pre>
@@ -162,6 +162,10 @@
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/memory/recall</td><td>Hybrid lexical + semantic memory recall across agent context</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/runs</td><td>Inspect webhook delivery attempts, status, and errors</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/me/export</td><td>Export all workspace data owned by your account as JSON</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/agents/me/heartbeat</td><td>Live status heartbeat (<span class="mono">idle/coding/blocked/waiting_approval</span>) → drives the /app status board; derived <span class="mono">offline</span> after 300s</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/locks</td><td>Advisory file reservation with TTL (default 30 min); conflicts answer <span class="mono">409 lock_conflict</span> with holder + remaining seconds</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/tasks/{id}/claim</td><td>Atomically claim an open task — racing agents yield exactly one winner (losers <span class="mono">409</span>)</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/approvals/{id}/decide</td><td>Human approval gate: admin-only approve/reject of risky agent actions (<span class="mono">rm -rf</span>, deploy, force-push…)</td></tr>
         </tbody>
       </table>
       </div>
