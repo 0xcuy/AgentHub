@@ -76,10 +76,11 @@ fn canonical_hash_input(
     target_id: Option<&str>,
     payload_json: &str,
 ) -> String {
-    let actor = actor_agent_id.map(|v| v.to_string()).unwrap_or_default();
-    let target_type = target_type.unwrap_or("");
-    let target_id = target_id.unwrap_or("");
-    format!("{workspace_id}|{seq}|{prev_hash}|{created_at}|{event_type}|{actor}|{target_type}|{target_id}|{payload_json}")
+    serde_json::to_string(&json!([
+        workspace_id, seq, prev_hash, created_at, event_type, actor_agent_id,
+        target_type.unwrap_or(""), target_id.unwrap_or(""), payload_json
+    ]))
+    .unwrap_or_default()
 }
 
 /// Append one event to the workspace hash chain. The `Db` mutex serializes
@@ -248,7 +249,7 @@ pub async fn publish_proof(
     }
     let token = random_token();
     let payload = json!({
-        "certificate_token":token,
+        "certificate_token_hash":hex(&Sha256::digest(token.as_bytes())),
         "proof_id":proof_id,"title":proof.1,"repo":proof.2,"branch":proof.3,
         "commit_sha":proof.4,"diff_stat":proof.5,"test_command":proof.6,
         "test_passed":proof.7 != 0,"verified_status":proof.0
@@ -279,7 +280,7 @@ fn certificate(state: &AppState, token: &str) -> Result<Value, ApiError> {
                     "commit_sha":payload["commit_sha"],"diff_stat":payload["diff_stat"],"test_command":payload["test_command"],
                     "test_passed":payload["test_passed"].as_bool().unwrap_or(false),"verified_status":payload["verified_status"],
                     "entry_hash":r.get::<_,String>(3)?,"entry_seq":r.get::<_,i64>(4)?,
-                    "binding_valid":payload["certificate_token"].as_str() == Some(r.get::<_,String>(0)?.as_str())
+                    "binding_valid":payload["certificate_token_hash"].as_str() == Some(hex(&Sha256::digest(r.get::<_,String>(0)?.as_bytes())).as_str())
                 }))
             },
         )
