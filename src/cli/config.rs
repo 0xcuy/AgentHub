@@ -92,16 +92,41 @@ impl Config {
 
     /// Write the config file with restrictive permissions (dir 700, file 600).
     pub fn save(path: &Path, cfg: &Config) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         if let Some(dir) = path.parent() {
+            let existed = dir.exists();
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            let dedicated_config_dir = dir.file_name().is_some_and(|n| n == "aghub")
+                && dir
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| n == ".config");
+            if !existed || dedicated_config_dir {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-        std::fs::write(path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("cannot chmod {} before writing: {e}", path.display()))?;
+        file.set_len(0)
+            .map_err(|e| format!("cannot truncate {}: {e}", path.display()))?;
+        file.write_all(body.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(())
     }
 }

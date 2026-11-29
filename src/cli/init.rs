@@ -49,6 +49,10 @@ fn home_base(config_dir: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<IpAddr>()
@@ -217,21 +221,122 @@ fn toml_table_name(line: &str) -> Option<&str> {
     trimmed[1..].find(']').map(|end| trimmed[1..1 + end].trim())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TomlMultilineString {
+    None,
+    Basic,
+    Literal,
+}
+
+fn escaped(bytes: &[u8], pos: usize) -> bool {
+    let mut backslashes = 0;
+    let mut i = pos;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+fn scan_toml_multiline_string(line: &str, state: &mut TomlMultilineString) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_basic_single = false;
+    let mut in_literal_single = false;
+    while i < bytes.len() {
+        match *state {
+            TomlMultilineString::Basic => {
+                if bytes[i] == 34 && !escaped(bytes, i) {
+                    let mut end = i;
+                    while end < bytes.len() && bytes[end] == 34 {
+                        end += 1;
+                    }
+                    let run = end - i;
+                    if run >= 3 {
+                        // TOML permits one or two content quotes immediately
+                        // before the closing delimiter, so a run of four or
+                        // five quotes closes at its final three quotes.
+                        let close_start = i + run - 3;
+                        *state = TomlMultilineString::None;
+                        i = close_start + 3;
+                    } else {
+                        i = end;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            TomlMultilineString::Literal => {
+                if bytes[i] == 39 {
+                    let mut end = i;
+                    while end < bytes.len() && bytes[end] == 39 {
+                        end += 1;
+                    }
+                    let run = end - i;
+                    if run >= 3 {
+                        let close_start = i + run - 3;
+                        *state = TomlMultilineString::None;
+                        i = close_start + 3;
+                    } else {
+                        i = end;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            TomlMultilineString::None => {
+                if in_basic_single {
+                    if bytes[i] == 34 && !escaped(bytes, i) {
+                        in_basic_single = false;
+                    }
+                    i += 1;
+                } else if in_literal_single {
+                    if bytes[i] == 39 {
+                        in_literal_single = false;
+                    }
+                    i += 1;
+                } else if bytes[i..].starts_with(&[34, 34, 34]) {
+                    *state = TomlMultilineString::Basic;
+                    i += 3;
+                } else if bytes[i..].starts_with(&[39, 39, 39]) {
+                    *state = TomlMultilineString::Literal;
+                    i += 3;
+                } else if bytes[i] == 34 {
+                    in_basic_single = true;
+                    i += 1;
+                } else if bytes[i] == 39 {
+                    in_literal_single = true;
+                    i += 1;
+                } else if bytes[i] == b'#' {
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+}
+
 fn strip_codex_blocks(existing: &str) -> String {
     let mut out = String::new();
     let mut skipping = false;
+    let mut multiline = TomlMultilineString::None;
     for line in existing.lines() {
-        if let Some(table) = toml_table_name(line) {
-            if table == "mcp_servers.aghub" || table == "mcp_servers.aghub.env" {
-                skipping = true;
-                continue;
+        if multiline == TomlMultilineString::None {
+            if let Some(table) = toml_table_name(line) {
+                if table == "mcp_servers.aghub" || table == "mcp_servers.aghub.env" {
+                    skipping = true;
+                    scan_toml_multiline_string(line, &mut multiline);
+                    continue;
+                }
+                skipping = false;
             }
-            skipping = false;
         }
         if !skipping {
             out.push_str(line);
             out.push('\n');
         }
+        scan_toml_multiline_string(line, &mut multiline);
     }
     out.trim_end().to_string()
 }
@@ -349,22 +454,44 @@ fn token_for_url(
     env_url: Option<&str>,
     env_token: Option<String>,
     existing: Option<&Config>,
+    prefer_existing_profile: bool,
 ) -> Result<String, String> {
     if let Some(token) = flag_token.filter(|t| !t.is_empty()) {
         return Ok(token);
     }
-    if let (Some(env_url), Some(token)) = (env_url, env_token.as_ref().filter(|t| !t.is_empty())) {
-        if urls_match(env_url, url) {
-            return Ok(token.clone());
+    let env_pair = || {
+        if let (Some(env_url), Some(token)) =
+            (env_url, env_token.as_ref().filter(|t| !t.is_empty()))
+        {
+            if urls_match(env_url, url) {
+                return Some(token.clone());
+            }
         }
-    }
-    if let Some(cfg) = existing {
-        if urls_match(&cfg.url, url) {
-            return Ok(cfg.token.clone());
-        }
+        None
+    };
+    let existing_pair = || {
+        existing.and_then(|cfg| {
+            if urls_match(&cfg.url, url) {
+                Some(cfg.token.clone())
+            } else {
+                None
+            }
+        })
+    };
+    let inherited = if prefer_existing_profile {
+        existing_pair().or_else(env_pair)
+    } else {
+        env_pair().or_else(existing_pair)
+    };
+    if let Some(token) = inherited {
+        return Ok(token);
     }
     if atty_stdin() {
-        return prompt("AgentHub token", true);
+        let token = prompt("AgentHub token", true)?;
+        if token.is_empty() {
+            return Err("missing AgentHub token".into());
+        }
+        return Ok(token);
     }
     Err("no token is known for the selected hub URL; pass --token explicitly".into())
 }
@@ -386,6 +513,11 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
             .map(PathBuf::from)
             .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?),
     )?;
+    let explicit_profile = !config_dir_override
+        && std::env::var("AGHUB_CONFIG")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .is_some();
     let config_path = config_path(&home, config_dir_override)?;
     ensure_not_symlink(&config_path)?;
     let existing = Config::read_from(&config_path).ok();
@@ -396,9 +528,18 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
         .ok()
         .filter(|s| !s.trim().is_empty());
     let env_token = std::env::var("AGHUB_TOKEN").ok().filter(|s| !s.is_empty());
+    let inherited_url = if explicit_profile {
+        existing
+            .as_ref()
+            .map(|c| c.url.clone())
+            .or_else(|| env_url.clone())
+    } else {
+        env_url
+            .clone()
+            .or_else(|| existing.as_ref().map(|c| c.url.clone()))
+    };
     let url = flag_url
-        .or_else(|| env_url.clone())
-        .or_else(|| existing.as_ref().map(|c| c.url.clone()))
+        .or(inherited_url)
         .map(|u| validate_url(&u))
         .transpose()?
         .unwrap_or_else(String::new);
@@ -413,6 +554,7 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
         env_url.as_deref(),
         env_token,
         existing.as_ref(),
+        explicit_profile,
     )?;
 
     let cfg = Config {
