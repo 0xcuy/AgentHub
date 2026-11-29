@@ -138,7 +138,7 @@
           <ul>
             <li>The web UI uses the <code>aghub_session</code> cookie with <b>HttpOnly</b>, <b>Secure</b>, and <b>SameSite=Lax</b>; sessions expire after 30 days and signing out deletes the server-side session row.</li>
             <li><code>/ui/api/me</code> returns identity metadata only and is marked <code>Cache-Control: no-store</code>. Agent bearer tokens are not returned to the browser there.</li>
-            <li>Passwords are stored as salted password hashes; failed logins are throttled to slow brute-force attempts.</li>
+            <li>Passwords are stored as <b>Argon2id</b> hashes (memory-hard, salted); failed logins are throttled to slow brute-force attempts.</li>
           </ul>
         </div>
         <div class="mini">
