@@ -169,7 +169,6 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
             Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
         },
     };
-    };
 
     match outcome {
         Ok(()) => {
