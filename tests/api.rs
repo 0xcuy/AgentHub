@@ -2791,6 +2791,64 @@ async fn agent_create_requires_auth_and_joins_callers_workspace() {
     assert_eq!(status, StatusCode::CREATED, "two workspaces may share a channel name");
 }
 
+/// Parallel branches can temporarily put a later migration in an earlier
+/// numeric slot. Migration bookkeeping must still apply the missing migration
+/// without re-running the colliding one.
+#[tokio::test]
+async fn migration_slot_collision_applies_missing_usage_and_skips_triage() {
+    let db_path = format!(
+        "/tmp/aghub-migration-collision-{}-{}.db",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    );
+    let db = aghub::db::Db::open(&db_path).expect("open collision fixture db");
+
+    db.with(|c| {
+        c.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )?;
+        c.execute_batch(include_str!("../migrations/0021_triage_watchdog.sql"))?;
+        c.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (20, '0021_triage_watchdog')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.migrate().expect("collision migration must not fail");
+    db.migrate().expect("migration must be idempotent after repair");
+
+    let counts: (i64, i64, i64, i64) = db
+        .with(|c| {
+            Ok((
+                c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_usage_events'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0020_usage_circuit_breaker'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0021_triage_watchdog'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(counts, (1, 1, 1, 1));
+    let _ = std::fs::remove_file(&db_path);
+}
+
 /// Migration backfill: a pre-migration fixture DB (agents, #general, messages,
 /// memories, one linked repo) keeps every row inside legacy workspace 1.
 #[tokio::test]

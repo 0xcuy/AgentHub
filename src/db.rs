@@ -70,19 +70,31 @@ impl Db {
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
                 name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS schema_migration_names (
+                name TEXT PRIMARY KEY
             );",
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migration_names (name)
+             SELECT name FROM schema_migrations",
+            [],
         )?;
         for (i, (name, sql)) in MIGRATIONS.iter().enumerate() {
             let version = (i + 1) as i64;
             let applied: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
-                [version],
+                "SELECT COUNT(*) FROM schema_migration_names WHERE name = ?1",
+                [name],
                 |r| r.get(0),
             )?;
             if applied == 0 {
                 conn.execute_batch(sql)?;
                 conn.execute(
-                    "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                    "INSERT INTO schema_migration_names (name) VALUES (?1)",
+                    [name],
+                )?;
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?1, ?2)",
                     rusqlite::params![version, name],
                 )?;
             }
