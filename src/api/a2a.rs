@@ -1015,13 +1015,27 @@ async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::U
     .await
 }
 
-fn record_push_delivery(state: &AppState, task_id: &str, outcome: &str, error: Option<&str>) {
+fn record_push_delivery(
+    state: &AppState,
+    task_id: &str,
+    outcome: &str,
+    error: Option<&str>,
+    expected_url: &str,
+    expected_token: Option<&str>,
+) {
     let error = error.map(|e| e.chars().take(500).collect::<String>());
     let _ = state.db.with(|c| {
         c.execute(
             "UPDATE a2a_tasks SET push_last_error = ?1, push_last_attempt_at = ?2, push_last_outcome = ?3
-             WHERE id = ?4",
-            params![error, now_unix(), outcome, task_id],
+             WHERE id = ?4 AND push_webhook_url = ?5 AND push_auth_token IS ?6",
+            params![
+                error,
+                now_unix(),
+                outcome,
+                task_id,
+                expected_url,
+                expected_token
+            ],
         )
     });
 }
@@ -1046,6 +1060,8 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         if url.trim().is_empty() {
             return;
         }
+        let configured_url = url.clone();
+        let configured_token = token.clone();
         let (client, url) = match pinned_webhook_client(&url).await {
             Ok(v) => v,
             Err(e) => {
@@ -1054,6 +1070,8 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
                     &task_id,
                     "validation-error",
                     Some("webhook destination failed validation"),
+                    &configured_url,
+                    configured_token.as_deref(),
                 );
                 tracing::warn!(error = %e, "A2A push notification URL rejected");
                 return;
@@ -1065,16 +1083,37 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         }
         match req.send().await {
             Ok(res) if res.status().is_success() => {
-                record_push_delivery(&state, &task_id, "success", None);
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    "success",
+                    None,
+                    &configured_url,
+                    configured_token.as_deref(),
+                );
             }
             Ok(res) => {
                 let error = format!("webhook returned HTTP {}", res.status());
-                record_push_delivery(&state, &task_id, "http-error", Some(&error));
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    "http-error",
+                    Some(&error),
+                    &configured_url,
+                    configured_token.as_deref(),
+                );
                 tracing::warn!(status = %res.status(), "A2A push notification failed");
             }
             Err(e) => {
                 let error = crate::webhook_security::sanitized_transport_error(&e);
-                record_push_delivery(&state, &task_id, "transport-error", Some(&error));
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    "transport-error",
+                    Some(&error),
+                    &configured_url,
+                    configured_token.as_deref(),
+                );
                 tracing::warn!(
                     error = %error,
                     "A2A push notification failed"
