@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 
 const TOS: &str = include_str!("../static/tos.html");
 const PRIVACY: &str = include_str!("../static/privacy.html");
+const SECURITY: &str = include_str!("../static/security.html");
 const ABOUT: &str = include_str!("../static/about.html");
 
 #[tokio::main]
@@ -71,6 +72,7 @@ fn build_app(state: aghub::state::AppState) -> Router {
     let pages = Router::new()
         .route("/tos.html", get(tos_page))
         .route("/privacy.html", get(privacy_page))
+        .route("/security", get(security_page))
         .route("/about", get(about_page))
         .route("/docs", get(aghub::ui::docs_page))
         .route("/changelog", get(aghub::ui::changelog_page))
@@ -148,6 +150,17 @@ async fn privacy_page() -> Response {
     static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let body = HTML.get_or_init(|| {
         PRIVACY.replace(
+            "/app.css\"",
+            &format!("/app.css?v={}\"", aghub::ui::css_version()),
+        )
+    });
+    trust_page(body)
+}
+
+async fn security_page() -> Response {
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let body = HTML.get_or_init(|| {
+        SECURITY.replace(
             "/app.css\"",
             &format!("/app.css?v={}\"", aghub::ui::css_version()),
         )
