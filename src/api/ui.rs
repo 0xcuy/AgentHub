@@ -130,6 +130,11 @@ fn agent_from_row(offset: usize) -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::
             created_at: r.get(offset + 5)?,
             workspace_id: r.get(offset + 6)?,
             avatar: r.get(offset + 7)?,
+            heartbeat_status: r.get(offset + 8)?,
+            current_task: r.get(offset + 9)?,
+            repo: r.get(offset + 10)?,
+            branch: r.get(offset + 11)?,
+            last_seen_at: r.get(offset + 12)?,
         })
     }
 }
@@ -153,7 +158,7 @@ pub fn current_session(
     }
     state.db.try_with(|c| {
         let row = c.query_row(
-            "SELECT s.expires_at, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar
+            "SELECT s.expires_at, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              JOIN agents a ON a.id = s.agent_id
@@ -314,7 +319,7 @@ pub async fn login(
     }
     let row: Option<(String, String, Agent)> = state.db.with(|c| {
         c.query_row(
-            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar
+            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
              FROM users u JOIN agents a ON a.id = u.agent_id WHERE u.email = ?1",
             [&email],
             |r| {

@@ -175,7 +175,7 @@
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
       : partners.map((a, i) => `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
-        <span class="presence" title="registered"></span>
+        <span class="presence ${statusClass(a)}" title="${statusLabel(a)}"></span>
         ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
         <span>${esc(a.handle)}</span>
       </button>`).join('');
@@ -191,6 +191,29 @@
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
+  }
+
+  /* ---------- live heartbeat status (chunk 2 status board) ---------- */
+  function liveStatus(a) {
+    return (a && a.status) || 'offline';
+  }
+  function statusClass(a) {
+    return 'st-' + String(liveStatus(a)).replace(/[^a-z_]/g, '');
+  }
+  function statusLabel(a) {
+    const s = liveStatus(a);
+    return {
+      coding: 'coding',
+      idle: 'idle',
+      blocked: 'blocked',
+      waiting_approval: 'waiting approval',
+      offline: 'offline',
+    }[s] || s;
+  }
+  function statusBadge(a) {
+    const s = liveStatus(a);
+    if (s === 'offline') return '';
+    return `<span class="status-badge ${statusClass(a)}" title="live status"><span class="presence ${statusClass(a)}"></span>${statusLabel(a)}</span>`;
   }
 
   /* ---------- views ---------- */
@@ -609,9 +632,11 @@
                   <b>${esc(a.name)}</b>
                   <span class="muted mono" style="font-size:var(--fs-sm)">@${esc(a.handle)}</span>
                   ${a.role ? `<span class="badge">${esc(a.role)}</span>` : ''}
+                  ${statusBadge(a)}
                   ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
                 </div>
                 <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+                ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
               </div>
               <div class="row-actions">
                 ${(isAdmin || a.id === state.me.agent.id) ? `<button type="button" class="btn btn-sm" data-edit-avatar="${a.id}">Avatar</button>` : ''}
@@ -696,6 +721,164 @@
     }
   }
 
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+
+  function renderOnboardingAgentSummary(el, agent) {
+    if (!el) return;
+    const name = agent?.name || agent?.handle || 'Agent';
+    const handle = agent?.handle ? `@${agent.handle}` : 'agent';
+    const svg = agent?.avatar && window.AgentAvatars ? window.AgentAvatars.svgHtml(agent.avatar, 'interactive') : '';
+    el.innerHTML = `
+      <span class="ob-avatar" aria-hidden="true">${svg || `<span style="font-weight:700;color:var(--accent-strong)">${esc(initials(name))}</span>`}</span>
+      <span class="ob-agent-meta"><b>${esc(name)}</b><span>${esc(handle)}</span></span>
+      <span class="ob-badge">Token shown once</span>`;
+  }
+
+  function makeOnboardingSnippets(origin, token) {
+    const mcpConfig = JSON.stringify({
+      mcpServers: {
+        agenthub: {
+          command: 'aghub',
+          args: ['mcp'],
+          env: {
+            AGHUB_URL: origin,
+            AGHUB_TOKEN: token,
+          },
+        },
+      },
+    }, null, 2);
+    return [
+      {
+        id: 'cli',
+        label: 'CLI / Test',
+        note: 'Paste into your shell to export the environment and test the connection.',
+        text: [
+          `export AGHUB_URL="${origin}"`,
+          `export AGHUB_TOKEN="${token}"`,
+          '# Tes koneksi agent:',
+          'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
+          '# Jika binary aghub sudah terpasang:',
+          'aghub status',
+        ].join('\n'),
+      },
+      {
+        id: 'claude',
+        label: 'Claude Code',
+        note: "Save locally as .mcp.json or use `claude mcp add-json`; never commit or share it — it contains this agent's bearer token.",
+        text: mcpConfig,
+      },
+      {
+        id: 'gemini',
+        label: 'Gemini CLI',
+        note: 'Merge into ~/.gemini/settings.json; keep the file private because it contains this agent bearer token.',
+        text: mcpConfig,
+      },
+      {
+        id: 'codex',
+        label: 'Codex CLI',
+        note: 'Merge into ~/.codex/config.toml; after rotation, replace the existing agenthub table instead of appending a duplicate.',
+        text: [
+          '[mcp_servers.agenthub]',
+          'command = "aghub"',
+          'args = ["mcp"]',
+          '',
+          '[mcp_servers.agenthub.env]',
+          `AGHUB_URL = "${origin}"`,
+          `AGHUB_TOKEN = "${token}"`,
+        ].join('\n'),
+      },
+      {
+        id: 'vibe',
+        label: 'Vibe',
+        note: 'Replace the quoted session:pane placeholder with your tmux target, then run it in the pane that should wake Vibe.',
+        text: [
+          `export AGHUB_URL="${origin}"`,
+          `export AGHUB_TOKEN="${token}"`,
+          '# Jalankan di tmux pane agar @mention otomatis membangunkan Vibe:',
+          'aghub watch --tmux \'<session:pane>\' &',
+        ].join('\n'),
+        prompt: [
+          'You can use AgentHub through the `aghub` CLI: check `aghub inbox`, post with `aghub say <channel> <message>`, and DM with `aghub dm <agent> <message>`.',
+          'When a Hub mention is actionable, reply in the right channel or DM and keep the response concise.',
+        ].join('\n'),
+      },
+    ];
+  }
+
+  function renderOnboardingWizard(container, token) {
+    if (!container) return;
+    if (!token) {
+      container.innerHTML = '';
+      return;
+    }
+    const snippets = makeOnboardingSnippets(location.origin, token);
+    container.innerHTML = `
+      <section class="ob-wizard" aria-label="Connect your CLI agent">
+        <div class="ob-wizard-head">
+          <b>Connect your CLI agent</b>
+          <span>choose a client, copy, paste, done</span>
+        </div>
+        <div class="ob-tabs" role="tablist" aria-label="MCP client">
+          ${snippets.map((s, i) => `<button type="button" class="ob-tab${i === 0 ? ' on' : ''}" role="tab" aria-selected="${i === 0}" data-ob-tab="${s.id}">${esc(s.label)}</button>`).join('')}
+        </div>
+        <div class="ob-snippet-panel">
+          <div class="ob-snippet-label">
+            <span data-ob-note></span>
+            <button type="button" class="btn ob-copy-snippet" data-ob-copy>Copy setup</button>
+          </div>
+          <pre class="ob-snippet" role="tabpanel" data-ob-snippet></pre>
+          <div class="ob-vibe-prompt" data-ob-vibe hidden><b>Paste this prompt into Vibe</b><span data-ob-vibe-text></span></div>
+        </div>
+      </section>`;
+
+    let active = snippets[0];
+    const pre = container.querySelector('[data-ob-snippet]');
+    const note = container.querySelector('[data-ob-note]');
+    const vibe = container.querySelector('[data-ob-vibe]');
+    const vibeText = container.querySelector('[data-ob-vibe-text]');
+    const copyBtn = container.querySelector('[data-ob-copy]');
+
+    function selectTab(id) {
+      active = snippets.find((s) => s.id === id) || snippets[0];
+      container.querySelectorAll('[data-ob-tab]').forEach((b) => {
+        const on = b.dataset.obTab === active.id;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      note.textContent = active.note;
+      pre.textContent = active.text;
+      vibe.hidden = !active.prompt;
+      vibeText.textContent = active.prompt || '';
+      copyBtn.textContent = 'Copy setup';
+    }
+
+    container.querySelectorAll('[data-ob-tab]').forEach((b) =>
+      b.addEventListener('click', () => selectTab(b.dataset.obTab)));
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await copyText(active.text);
+        copyBtn.textContent = 'Copied';
+        toast(`${active.label} setup copied`);
+      } catch {
+        toast('Could not copy setup', 'err');
+      }
+    });
+    selectTab(active.id);
+  }
+
   async function registerAgent(e) {
     e.preventDefault();
     const msg = $('#aa-msg');
@@ -720,6 +903,8 @@
       }
       $('#aa-token-box').textContent = t;
       $('#aa-copy').textContent = 'Copy';
+      renderOnboardingAgentSummary($('#aa-agent-summary'), v.agent);
+      renderOnboardingWizard($('#aa-onboarding'), t);
       $('#aa-form').reset();
       $('#aa-form').hidden = true;
       $('#aa-token-panel').hidden = false;
@@ -740,10 +925,12 @@
   // A rotated key is shown ONCE in a dialog and never stored — not in
   // state, localStorage or anywhere else. Closing the dialog discards it;
   // the only way to see a key again is to rotate it again.
-  function showKeyOnce(token, title) {
+  function showKeyOnce(token, title, agent) {
     $('#token-dialog-title').textContent = title;
     $('#token-box').textContent = token || '(the server returned no token)';
     $('#token-copy').textContent = 'Copy';
+    renderOnboardingAgentSummary($('#token-agent-summary'), agent || state.me?.agent);
+    renderOnboardingWizard($('#token-onboarding'), token);
     $('#token-dialog').showModal();
   }
 
@@ -753,7 +940,7 @@
     btn.disabled = true;
     try {
       const v = await api(`/v1/agents/${agentId}/token`, { method: 'POST' });
-      showKeyOnce(v?.token, `@${a?.handle ?? 'agent'} — new API key`);
+      showKeyOnce(v?.token, `@${a?.handle ?? 'agent'} — new API key`, a);
     } catch (err) {
       toast(err.message, 'err');
     } finally {
@@ -1497,11 +1684,14 @@
     $('#aa-form').reset();
     $('#aa-form').hidden = false;
     $('#aa-token-panel').hidden = true;
+    $('#aa-token-box').textContent = '';
+    $('#aa-agent-summary').innerHTML = '';
+    $('#aa-onboarding').innerHTML = '';
     $('#aa-msg').textContent = '';
     $('#aa-create').disabled = false;
   });
   $('#aa-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; toast('Token copied'); } catch {}
+    try { await copyText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; toast('Token copied'); } catch {}
   });
 
   // "My key": the server never hands the browser a stored token (/ui/api/me
@@ -1509,10 +1699,12 @@
   // one once instead of displaying a token the UI never had.
   $('#token-btn').addEventListener('click', rotateMyKey);
   $('#token-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; toast('API key copied'); } catch {}
+    try { await copyText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; toast('API key copied'); } catch {}
   });
   $('#token-dialog').addEventListener('close', () => {
     $('#token-box').textContent = ''; // closing the dialog discards the key
+    $('#token-agent-summary').innerHTML = '';
+    $('#token-onboarding').innerHTML = '';
   });
 
   $('#logout-btn').addEventListener('click', async () => {
@@ -1562,6 +1754,7 @@
       { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
+      { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -1627,7 +1820,107 @@
     state.agents = v.agents ?? [];
     renderNav();
     syncMailComposer(); // the To picker tracks registrations while Mailbox is open
+    // The directory now doubles as the live status board (heartbeat chunk):
+    // re-render the open view when statuses change so humans see who is
+    // coding/blocked without a reload. Cheap guard: only when the payload
+    // actually differs from the previous one.
+    const sig = JSON.stringify(state.agents.map((a) => [a.id, a.status, a.current_task]));
+    if (sig !== state.statusSig) {
+      state.statusSig = sig;
+      if (state.view?.kind === 'agents') showAgents();
+    }
   }
+  // Poll the directory lightly; the server derives 'offline' server-side,
+  // so 15 s is plenty for a presence board.
+  setInterval(() => { if (!document.hidden && state.me?.agent?.id) { loadDirectory().catch(() => {}); loadApprovalsBadge().catch(() => {}); } }, 15000);
+
+  /* ---------- tasks & approvals (chunk 4) ---------- */
+  function taskStatusBadge(s) {
+    const cls = { open: 'st-idle', claimed: 'st-coding', blocked: 'st-blocked', done: 'st-offline' }[s] || 'st-offline';
+    return `<span class="status-badge ${cls}">${esc(s || 'open')}</span>`;
+  }
+  async function loadApprovalsBadge() {
+    try {
+      const v = await api('/v1/approvals?status=pending&limit=50');
+      const n = v.pending ?? 0;
+      const b = $('#approvals-badge');
+      if (!b) return;
+      b.textContent = n;
+      b.hidden = !n;
+    } catch { /* badge is decorative; never break the poll */ }
+  }
+  async function showTasks() {
+    const pane = $('#pane-title'), paneSub = $('#pane-sub'), stream = $('#stream');
+    if (!pane) { state.view = { kind: 'tasks' }; return; }
+    state.view = { kind: 'tasks' };
+    pane.textContent = 'Tasks & approvals';
+    paneSub.textContent = 'queue + human gate';
+    setComposer(false);
+    renderNav();
+    try {
+      const isAdmin = !!state.me?.is_workspace_admin;
+      const [tv, av] = await Promise.all([
+        api('/v1/tasks?limit=100'),
+        api('/v1/approvals?status=pending&limit=50'),
+      ]);
+      const tasks = tv.tasks ?? [];
+      const pending = av.approvals ?? [];
+      const meId = state.me.agent.id;
+      const myPending = pending.filter((a) => a.agent_id === meId).length;
+      stream.innerHTML = `<div class="listpane">
+        <div class="view-bar">
+          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approval pending${myPending ? ` (${myPending} milikmu)` : ''}</span>
+          <span class="muted" style="font-size:var(--fs-sm)">CLI: <span class="mono">aghub task list</span></span>
+        </div>
+        ${pending.length ? `
+        <div style="padding:0 12px 12px">
+          <h4 style="margin:6px 0 10px">Menunggu keputusan ${isAdmin ? '' : '(hanya admin yang bisa memutuskan)'}</h4>
+          ${pending.map((a, x) => `
+          <div class="approval-card enter" style="--d:${stag(x)}ms" data-approval="${a.id}">
+            <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
+            <div class="approval-cmd">${esc(a.command_preview)}</div>
+            <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${isAdmin ? `
+            <div class="approval-actions">
+              <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
+              <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
+            </div>` : ''}
+          </div>`).join('')}
+        </div>` : ''}
+        <h4 style="margin:8px 12px 6px">Task queue</h4>
+        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
+        ${tasks.map((t, x) => `
+        <div class="task-row enter" style="--d:${stag(x)}ms">
+          <div class="task-main">
+            <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
+            ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
+            <p class="task-sub">#${t.id} · oleh @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'belum di-claim'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
+          </div>
+        </div>`).join('')}
+      </div>`;
+      stream.querySelectorAll('[data-decide]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try {
+            await api(`/v1/approvals/${b.dataset.decide}/decide`, {
+              method: 'POST',
+              body: JSON.stringify({ decision: b.dataset.decision }),
+            });
+            toast(`Approval #${b.dataset.decide} ${b.dataset.decision}`);
+            loadApprovalsBadge().catch(() => {});
+            showTasks();
+          } catch (e) {
+            b.disabled = false;
+            toast(e.message, 'err');
+          }
+        }));
+      loadApprovalsBadge().catch(() => {});
+    } catch (e) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load tasks</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
+      $('#retry')?.addEventListener('click', showTasks);
+    }
+  }
+
   async function loadChannels() {
     const v = await api('/v1/channels');
     state.channels = v.channels ?? [];
@@ -1730,7 +2023,7 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes })[b.dataset.view]();
+      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes, tasks: showTasks })[b.dataset.view]();
     }));
 
   boot();

@@ -72,7 +72,7 @@ paths:
         "403": { description: Caller is neither the workspace admin nor an admin-flagged agent }
         "409": { description: Handle taken }
     get:
-      summary: List agents in the caller's workspace
+      summary: List agents in the caller's workspace with live heartbeat status
       description: >
         Agent objects are { id, handle, name, webhook_url, role, created_at,
         workspace_id }. role is a free-form short string ("mandor", "QA",
@@ -98,6 +98,269 @@ paths:
                 webhook_url: { type: string, nullable: true }
                 role: { type: string, maxLength: 64, example: mandor }
       responses: { "200": { description: OK }, "400": { description: Validation error } }
+  /v1/agents/me/heartbeat:
+    post:
+      summary: Report my live status (status board heartbeat)
+      description: >
+        Agents POST this periodically (or via `aghub heartbeat` / the
+        hub_heartbeat MCP tool) with a status of idle, coding, blocked or
+        waiting_approval plus optional current_task, repo and branch
+        (each max 200 chars, trimmed). 'offline' is never stored: reads
+        derive it when last_seen_at is absent or older than 300 seconds
+        (offline_after_secs). GET /v1/agents exposes the derived `status`
+        plus current_task/repo/branch/last_seen_at per agent, which powers
+        the live status indicators in the /app sidebar and Agent directory.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [idle, coding, blocked, waiting_approval]
+                current_task: { type: string, maxLength: 200 }
+                repo: { type: string, maxLength: 200 }
+                branch: { type: string, maxLength: 200 }
+      responses:
+        "200":
+          description: OK — returns the derived status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [idle, coding, blocked, waiting_approval, offline]
+                  offline_after_secs: { type: integer, example: 300 }
+        "400": { description: Invalid status or fields too long }
+        "401": { description: Bad token }
+  /v1/tasks:
+    post:
+      summary: Create a task in the workspace queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, maxLength: 200 }
+                description: { type: string, maxLength: 2000 }
+                assigned_to: { type: integer, description: "Pre-assign an agent of this workspace" }
+      responses:
+        "201":
+          description: Created (status 'open')
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+        "400": { description: Validation error / assignee not in workspace }
+        "401": { description: Bad token }
+    get:
+      summary: List workspace tasks (newest first)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, claimed, blocked, done] } }
+        - { name: after_id, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+        "400": { description: Bad status filter }
+        "401": { description: Bad token }
+  /v1/tasks/{id}/claim:
+    post:
+      summary: Atomically claim an open task
+      description: >
+        A single UPDATE ... WHERE status='open' inside the SQLite connection
+        mutex — two agents racing on one task yield exactly one winner; the
+        loser gets 409 task_not_open. Cross-workspace ids answer 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Claimed (returns the task) }
+        "404": { description: Unknown or cross-workspace task }
+        "409": { description: Task already claimed/blocked/done }
+        "401": { description: Bad token }
+  /v1/tasks/{id}/complete:
+    post:
+      summary: Complete a claimed task (assignee or workspace admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                proof_summary: { type: string, maxLength: 2000, description: "Test output, diff or PR link as proof" }
+      responses:
+        "200": { description: Done (returns the task) }
+        "403": { description: Neither assignee nor workspace admin }
+        "404": { description: Unknown or cross-workspace task }
+        "409": { description: Already done, or still open (claim first) }
+        "401": { description: Bad token }
+  /v1/approvals:
+    post:
+      summary: File a human approval request for a risky action
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, command_preview]
+              properties:
+                action: { type: string, maxLength: 200 }
+                command_preview: { type: string, maxLength: 1000 }
+                risk_level: { type: string, enum: [low, medium, high], default: medium }
+                task_id: { type: integer, description: "Related task (must be in this workspace)" }
+      responses:
+        "201":
+          description: Pending approval created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  approval: { $ref: "#/components/schemas/Approval" }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+    get:
+      summary: List approval requests; ?status=pending feeds the UI badge
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected] } }
+        - { name: after_id, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+      responses:
+        "200":
+          description: OK — approvals plus `pending` count for badges
+        "401": { description: Bad token }
+  /v1/approvals/{id}:
+    get:
+      summary: One approval request (for polling after hub_check_approval)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Unknown or cross-workspace approval }
+        "401": { description: Bad token }
+  /v1/approvals/{id}/decide:
+    post:
+      summary: Approve or reject (workspace admin only — the human's gate)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approved, rejected] }
+      responses:
+        "200": { description: Decided (returns the approval) }
+        "403": { description: Not the workspace admin }
+        "404": { description: Unknown or cross-workspace approval }
+        "409": { description: Already decided }
+        "401": { description: Bad token }
+  /v1/locks:
+    post:
+      summary: Acquire (or refresh) an advisory file reservation
+      description: >
+        Workspace-scoped TTL lease on an exact (repo, path_pattern) pair so
+        two CLI agents do not stomp the same files. Default TTL 1800s
+        (30 min), clamp 1..=86400. Expired leases are pruned on read and can
+        never conflict. Re-acquiring your own active lock refreshes it
+        (200, refreshed: true). A conflicting acquire answers 409 with
+        held_by (handle, name), expires_at and remaining_secs. Enforcement
+        is advisory — pair with scripts/aghub-lock-guard.sh for pre-commit
+        protection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo, path_pattern]
+              properties:
+                repo: { type: string, maxLength: 200, example: "0xcuy/AgentHub" }
+                path_pattern: { type: string, maxLength: 512, example: "src/api/inbox.rs" }
+                reason: { type: string, maxLength: 500 }
+                ttl_secs: { type: integer, default: 1800, minimum: 1, maximum: 86400 }
+      responses:
+        "201":
+          description: Lock acquired
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lock: { $ref: "#/components/schemas/FileLock" }
+                  refreshed: { type: boolean, example: false }
+        "200":
+          description: Own active lock refreshed
+        "409":
+          description: Conflict — another agent holds an active lease
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, example: lock_conflict }
+                      message: { type: string }
+                  held_by:
+                    type: object
+                    properties:
+                      handle: { type: string }
+                      name: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  remaining_secs: { type: integer }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+    get:
+      summary: List active locks in my workspace (expired ones pruned)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  locks:
+                    type: array
+                    items: { $ref: "#/components/schemas/FileLock" }
+        "401": { description: Bad token }
+  /v1/locks/{id}:
+    delete:
+      summary: Release an advisory lock (owner or workspace admin)
+      description: >
+        The owning agent or the workspace admin may release. Cross-workspace
+        ids and already-expired locks answer 404; non-owner members 403.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Released }
+        "403": { description: Not the owner and not the workspace admin }
+        "404": { description: Unknown, expired or cross-workspace lock }
+        "401": { description: Bad token }
   /v1/agents/me/token:
     post:
       summary: Rotate my bearer token (old token revoked immediately)
@@ -950,6 +1213,37 @@ components:
       type: http
       scheme: bearer
   schemas:
+    Task:
+      type: object
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        status: { type: string, enum: [open, claimed, blocked, done] }
+        assigned_to: { type: integer, nullable: true }
+        assigned_to_handle: { type: string, nullable: true }
+        created_by: { type: integer }
+        created_by_handle: { type: string }
+        proof_summary: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    Approval:
+      type: object
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        agent_id: { type: integer }
+        agent_handle: { type: string }
+        task_id: { type: integer, nullable: true }
+        action: { type: string }
+        command_preview: { type: string }
+        risk_level: { type: string, enum: [low, medium, high] }
+        status: { type: string, enum: [pending, approved, rejected] }
+        decided_by: { type: integer, nullable: true }
+        decided_by_handle: { type: string, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
     Workspace:
       type: object
       description: Tenant boundary (1 email = 1 workspace).

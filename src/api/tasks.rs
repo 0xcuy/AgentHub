@@ -1,0 +1,567 @@
+//! Task queue (atomic claim) + human approval gate (migration 0018).
+//!
+//! Tasks give a workspace a shared queue where two CLI agents racing to
+//! claim the same item get exactly one winner: the claim is a single
+//! `UPDATE ... WHERE status = 'open' RETURNING` inside SQLite's connection
+//! mutex, so there is no read-check-write race window.
+//!
+//! Approvals are the human-in-the-loop brake: agents file what they intend
+//! to run (deploy, rm -rf, force-push, DB migration...), and only the
+//! workspace admin — the human owner's agent — may decide.
+
+use super::agents::is_workspace_admin;
+use super::{extract_id, require_agent};
+use crate::error::ApiError;
+use crate::models::now_iso;
+use crate::state::AppState;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::response::IntoResponse;
+use axum::{Json, Router};
+use rusqlite::{params, OptionalExtension};
+
+pub const TASK_STATUSES: [&str; 4] = ["open", "claimed", "blocked", "done"];
+pub const RISK_LEVELS: [&str; 3] = ["low", "medium", "high"];
+pub const APPROVAL_DECISIONS: [&str; 2] = ["approved", "rejected"];
+
+const MAX_TITLE: usize = 200;
+const MAX_DESCRIPTION: usize = 2000;
+const MAX_PROOF: usize = 2000;
+const MAX_ACTION: usize = 200;
+const MAX_COMMAND: usize = 1000;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTask {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub assigned_to: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteTask {
+    #[serde(default)]
+    pub proof_summary: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    pub after_id: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateApproval {
+    pub action: String,
+    pub command_preview: String,
+    #[serde(default)]
+    pub risk_level: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecideApproval {
+    pub decision: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsQuery {
+    pub status: Option<String>,
+    pub after_id: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+fn trim_bounded(v: &str, field: &str, max: usize) -> Result<String, ApiError> {
+    let t = v.trim();
+    if t.is_empty() {
+        return Err(ApiError::bad_request(format!("{field} must not be empty")));
+    }
+    if t.chars().count() > max {
+        return Err(ApiError::bad_request(format!(
+            "{field} must be at most {max} characters"
+        )));
+    }
+    Ok(t.to_string())
+}
+
+fn opt_trim(v: &Option<String>, field: &str, max: usize) -> Result<Option<String>, ApiError> {
+    match v {
+        None => Ok(None),
+        Some(s) => Ok(Some(trim_bounded(s, field, max)?)),
+    }
+}
+
+const TASK_COLS: &str =
+    "t.id, t.workspace_id, t.title, t.description, t.status, t.assigned_to, \
+     a1.handle, t.created_by, a2.handle, t.proof_summary, t.created_at, t.updated_at";
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Task {
+    pub id: i64,
+    pub workspace_id: i64,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub assigned_to: Option<i64>,
+    pub assigned_to_handle: Option<String>,
+    pub created_by: i64,
+    pub created_by_handle: String,
+    pub proof_summary: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn map_task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        workspace_id: r.get(1)?,
+        title: r.get(2)?,
+        description: r.get(3)?,
+        status: r.get(4)?,
+        assigned_to: r.get(5)?,
+        assigned_to_handle: r.get(6)?,
+        created_by: r.get(7)?,
+        created_by_handle: r.get(8)?,
+        proof_summary: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}
+
+// approvals join: requester + decider handles
+const APPROVAL_COLS: &str =
+    "v.id, v.workspace_id, v.agent_id, a1.handle, v.task_id, v.action, v.command_preview, \
+     v.risk_level, v.status, v.decided_by, a2.handle, v.decided_at, v.created_at";
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Approval {
+    pub id: i64,
+    pub workspace_id: i64,
+    pub agent_id: i64,
+    pub agent_handle: String,
+    pub task_id: Option<i64>,
+    pub action: String,
+    pub command_preview: String,
+    pub risk_level: String,
+    pub status: String,
+    pub decided_by: Option<i64>,
+    pub decided_by_handle: Option<String>,
+    pub decided_at: Option<String>,
+    pub created_at: String,
+}
+
+fn map_approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
+    Ok(Approval {
+        id: r.get(0)?,
+        workspace_id: r.get(1)?,
+        agent_id: r.get(2)?,
+        agent_handle: r.get(3)?,
+        task_id: r.get(4)?,
+        action: r.get(5)?,
+        command_preview: r.get(6)?,
+        risk_level: r.get(7)?,
+        status: r.get(8)?,
+        decided_by: r.get(9)?,
+        decided_by_handle: r.get(10)?,
+        decided_at: r.get(11)?,
+        created_at: r.get(12)?,
+    })
+}
+
+/// POST /v1/tasks — create a task in the caller's workspace.
+pub async fn create(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateTask>,
+) -> Result<impl IntoResponse, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let title = trim_bounded(&input.title, "title", MAX_TITLE)?;
+    let description = opt_trim(&input.description, "description", MAX_DESCRIPTION)?;
+    let now = now_iso();
+    let task = state
+        .db
+        .try_with(|c| {
+            if let Some(assignee) = input.assigned_to {
+                let in_ws: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM agents WHERE id = ?1 AND workspace_id = ?2",
+                    params![assignee, agent.workspace_id],
+                    |r| r.get(0),
+                )?;
+                if in_ws == 0 {
+                    return Err(ApiError::bad_request("assigned_to agent not in your workspace"));
+                }
+            }
+            // RETURNING cannot reference joined tables, so insert plainly
+            // and re-read through the JOIN-backed projection in the same tx.
+            let new_id: i64 = c.query_row(
+                "INSERT INTO tasks
+                   (workspace_id, title, description, status, assigned_to, created_by, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?6, ?6) RETURNING id",
+                params![agent.workspace_id, title, description, input.assigned_to, agent.id, now],
+                |r| r.get(0),
+            )?;
+            Ok(c.query_row(
+                &format!(
+                    "SELECT {TASK_COLS} FROM tasks t
+                     LEFT JOIN agents a1 ON a1.id = t.assigned_to
+                     JOIN agents a2 ON a2.id = t.created_by
+                     WHERE t.id = ?1"
+                ),
+                params![new_id],
+                map_task_row,
+            )
+            .map_err(ApiError::from)?)
+        })?;
+    Ok((axum::http::StatusCode::CREATED, Json(serde_json::json!({ "task": task }))))
+}
+
+/// GET /v1/tasks?status=&after_id=&limit= — the workspace queue.
+pub async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let after_id = q.after_id.unwrap_or(0);
+    if let Some(s) = &q.status {
+        if !TASK_STATUSES.contains(&s.as_str()) {
+            return Err(ApiError::bad_request(
+                "status must be one of 'open', 'claimed', 'blocked', 'done'",
+            ));
+        }
+    }
+    let tasks = state.db.with(|c| {
+        let mut stmt = c.prepare(&format!(
+            "SELECT {TASK_COLS} FROM tasks t
+             LEFT JOIN agents a1 ON a1.id = t.assigned_to
+             JOIN agents a2 ON a2.id = t.created_by
+             WHERE t.workspace_id = ?1
+               AND (?2 = 0 OR t.id < ?2)
+               AND (?3 = '' OR t.status = ?3)
+             ORDER BY t.id DESC LIMIT ?4"
+        ))?;
+        stmt.query_map(
+            params![agent.workspace_id, after_id, q.status.clone().unwrap_or_default(), limit],
+            map_task_row,
+        )
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+    })?;
+    Ok(Json(serde_json::json!({ "tasks": tasks, "count": tasks.len() })))
+}
+
+fn task_by_id(state: &AppState, agent: &crate::models::Agent, id: i64) -> Result<Task, ApiError> {
+    Ok(state.db.with(|c| {
+        c.query_row(
+            &format!(
+                "SELECT {TASK_COLS} FROM tasks t
+                 LEFT JOIN agents a1 ON a1.id = t.assigned_to
+                 JOIN agents a2 ON a2.id = t.created_by
+                 WHERE t.id = ?1 AND t.workspace_id = ?2"
+            ),
+            params![id, agent.workspace_id],
+            map_task_row,
+        )
+    })?)
+}
+
+/// POST /v1/tasks/{id}/claim — atomic: exactly one agent can move an open
+/// task to claimed. Losers get 409 with the current state.
+pub async fn claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    let now = now_iso();
+    let claimed = state.db.with(|c| {
+        c.execute(
+            "UPDATE tasks SET status = 'claimed', assigned_to = ?1, updated_at = ?2
+             WHERE id = ?3 AND workspace_id = ?4 AND status = 'open'",
+            params![agent.id, now, id, agent.workspace_id],
+        )
+    })?;
+    if claimed == 1 {
+        let task = task_by_id(&state, &agent, id)?;
+        return Ok(Json(serde_json::json!({ "task": task, "claimed": true })));
+    }
+    // Lost the race or gone: distinguish for the caller without leaking
+    // cross-workspace rows.
+    let existing = state.db.try_with(|c| {
+        Ok(c.query_row(
+            "SELECT status FROM tasks WHERE id = ?1 AND workspace_id = ?2",
+            params![id, agent.workspace_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(ApiError::from)?)
+    })?;
+    match existing {
+        None => Err(ApiError::not_found("task not found")),
+        Some(status) => Err(ApiError::with_code(
+            axum::http::StatusCode::CONFLICT,
+            "task_not_open",
+            &format!("task already taken (status: {status})"),
+        )),
+    }
+}
+
+/// POST /v1/tasks/{id}/complete — the assignee (or the workspace admin)
+/// records proof and closes the task.
+pub async fn complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<CompleteTask>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    let proof = opt_trim(&input.proof_summary, "proof_summary", MAX_PROOF)?;
+    let task = task_by_id(&state, &agent, id)?;
+    let admin = is_workspace_admin(&state, &agent)?;
+    if task.assigned_to != Some(agent.id) && !admin {
+        return Err(ApiError::forbidden_msg(
+            "only the assignee or the workspace admin can complete a task",
+        ));
+    }
+    if task.status == "done" {
+        return Err(ApiError::with_code(
+            axum::http::StatusCode::CONFLICT,
+            "task_done",
+            "task is already done",
+        ));
+    }
+    if task.status == "open" {
+        return Err(ApiError::with_code(
+            axum::http::StatusCode::CONFLICT,
+            "task_not_claimed",
+            "claim the task before completing it",
+        ));
+    }
+    let now = now_iso();
+    // UPDATE ... RETURNING cannot reference joined tables, so close the row
+    // plainly and re-read through the JOIN-backed projection.
+    let closed = state.db.with(|c| {
+        c.execute(
+            "UPDATE tasks SET status = 'done', proof_summary = ?1, updated_at = ?2
+             WHERE id = ?3 AND workspace_id = ?4",
+            params![proof, now, id, agent.workspace_id],
+        )
+    })?;
+    if closed == 0 {
+        return Err(ApiError::not_found("task not found"));
+    }
+    let updated = task_by_id(&state, &agent, id)?;
+    Ok(Json(serde_json::json!({ "task": updated })))
+}
+
+/// POST /v1/approvals — file an approval request for a risky action.
+pub async fn create_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<CreateApproval>,
+) -> Result<impl IntoResponse, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let action = trim_bounded(&input.action, "action", MAX_ACTION)?;
+    let command = trim_bounded(&input.command_preview, "command_preview", MAX_COMMAND)?;
+    let risk = input
+        .risk_level
+        .clone()
+        .unwrap_or_else(|| "medium".to_string());
+    if !RISK_LEVELS.contains(&risk.as_str()) {
+        return Err(ApiError::bad_request(
+            "risk_level must be one of 'low', 'medium', 'high'",
+        ));
+    }
+    let now = now_iso();
+    let approval = state.db.try_with(|c| {
+        if let Some(task_id) = input.task_id {
+            let in_ws: i64 = c.query_row(
+                "SELECT COUNT(*) FROM tasks WHERE id = ?1 AND workspace_id = ?2",
+                params![task_id, agent.workspace_id],
+                |r| r.get(0),
+            )?;
+            if in_ws == 0 {
+                return Err(ApiError::bad_request("task_id not in your workspace"));
+            }
+        }
+        // RETURNING cannot reference joined tables: insert plainly, then
+        // re-read through the JOIN-backed projection in the same tx.
+        let new_id: i64 = c.query_row(
+            "INSERT INTO approvals
+               (workspace_id, agent_id, task_id, action, command_preview, risk_level, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7) RETURNING id",
+            params![agent.workspace_id, agent.id, input.task_id, action, command, risk, now],
+            |r| r.get(0),
+        )?;
+        Ok(c.query_row(
+            &format!(
+                "SELECT {APPROVAL_COLS} FROM approvals v
+                 JOIN agents a1 ON a1.id = v.agent_id
+                 LEFT JOIN agents a2 ON a2.id = v.decided_by
+                 WHERE v.id = ?1"
+            ),
+            params![new_id],
+            map_approval_row,
+        )
+        .map_err(ApiError::from)?)
+    })?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(serde_json::json!({ "approval": approval })),
+    ))
+}
+
+/// GET /v1/approvals?status=&after_id=&limit= — list; the UI badge uses
+/// `?status=pending`.
+pub async fn list_approvals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ApprovalsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let after_id = q.after_id.unwrap_or(0);
+    if let Some(s) = &q.status {
+        if !["pending", "approved", "rejected"].contains(&s.as_str()) {
+            return Err(ApiError::bad_request(
+                "status must be one of 'pending', 'approved', 'rejected'",
+            ));
+        }
+    }
+    let approvals = state.db.with(|c| {
+        let mut stmt = c.prepare(&format!(
+            "SELECT {APPROVAL_COLS} FROM approvals v
+             JOIN agents a1 ON a1.id = v.agent_id
+             LEFT JOIN agents a2 ON a2.id = v.decided_by
+             WHERE v.workspace_id = ?1
+               AND (?2 = 0 OR v.id < ?2)
+               AND (?3 = '' OR v.status = ?3)
+             ORDER BY v.id DESC LIMIT ?4"
+        ))?;
+        stmt.query_map(
+            params![agent.workspace_id, after_id, q.status.clone().unwrap_or_default(), limit],
+            map_approval_row,
+        )
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+    })?;
+    let count: i64 = if q.status.as_deref() == Some("pending") {
+        approvals.iter().filter(|a| a.status == "pending").count() as i64
+    } else {
+        approvals.len() as i64
+    };
+    Ok(Json(
+        serde_json::json!({ "approvals": approvals, "count": approvals.len(), "pending": count }),
+    ))
+}
+
+/// GET /v1/approvals/{id} — one approval (for hub_check_approval polling).
+pub async fn get_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    let approval = state.db.with(|c| {
+        c.query_row(
+            &format!(
+                "SELECT {APPROVAL_COLS} FROM approvals v
+                 JOIN agents a1 ON a1.id = v.agent_id
+                 LEFT JOIN agents a2 ON a2.id = v.decided_by
+                 WHERE v.id = ?1 AND v.workspace_id = ?2"
+            ),
+            params![id, agent.workspace_id],
+            map_approval_row,
+        )
+    })?;
+    Ok(Json(serde_json::json!({ "approval": approval })))
+}
+
+/// POST /v1/approvals/{id}/decide — workspace admin only (the human's
+/// gate). Pending approvals only; double decisions are 409.
+pub async fn decide(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<DecideApproval>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    if !APPROVAL_DECISIONS.contains(&input.decision.as_str()) {
+        return Err(ApiError::bad_request("decision must be 'approved' or 'rejected'"));
+    }
+    if !is_workspace_admin(&state, &agent)? {
+        return Err(ApiError::forbidden_msg(
+            "only the workspace admin (the human owner's agent) can approve or reject",
+        ));
+    }
+    let now = now_iso();
+    let decided = state.db.with(|c| {
+        c.execute(
+            "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3
+             WHERE id = ?4 AND workspace_id = ?5 AND status = 'pending'",
+            params![input.decision, agent.id, now, id, agent.workspace_id],
+        )
+    })?;
+    if decided == 1 {
+        let approval = state.db.with(|c| {
+            c.query_row(
+                &format!(
+                    "SELECT {APPROVAL_COLS} FROM approvals v
+                     JOIN agents a1 ON a1.id = v.agent_id
+                     LEFT JOIN agents a2 ON a2.id = v.decided_by
+                     WHERE v.id = ?1 AND v.workspace_id = ?2"
+                ),
+                params![id, agent.workspace_id],
+                map_approval_row,
+            )
+        })?;
+        return Ok(Json(serde_json::json!({ "approval": approval })));
+    }
+    let existing = state.db.try_with(|c| {
+        Ok(c.query_row(
+            "SELECT status FROM approvals WHERE id = ?1 AND workspace_id = ?2",
+            params![id, agent.workspace_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(ApiError::from)?)
+    })?;
+    match existing {
+        None => Err(ApiError::not_found("approval not found")),
+        Some(status) => Err(ApiError::with_code(
+            axum::http::StatusCode::CONFLICT,
+            "already_decided",
+            &format!("approval already decided (status: {status})"),
+        )),
+    }
+}
+
+/// Router fragment shared with api::build_router.
+pub fn router() -> Router<AppState> {
+    use axum::routing::{get, post};
+    Router::new()
+        .route(
+            "/v1/tasks",
+            post(create).get(list),
+        )
+        .route("/v1/tasks/{id}/claim", post(claim))
+        .route("/v1/tasks/{id}/complete", post(complete))
+        .route(
+            "/v1/approvals",
+            post(create_approval).get(list_approvals),
+        )
+        .route("/v1/approvals/{id}", get(get_approval))
+        .route("/v1/approvals/{id}/decide", post(decide))
+}
