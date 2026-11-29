@@ -64,6 +64,7 @@ fn map_policy_row(r: &rusqlite::Row) -> rusqlite::Result<GuardPolicy> {
 }
 
 const MAX_REPORT_TOKENS: i64 = 100_000_000;
+const BUDGET_EPSILON: f64 = 1e-9;
 
 const POLICY_COLS: &str =
     "daily_budget_usd, max_repeated_errors, circuit_state, tripped_reason, tripped_at, reset_at";
@@ -145,6 +146,10 @@ fn consecutive_error_count(
         .iter()
         .take_while(|sig| sig.as_deref() == Some(first))
         .count() as i64)
+}
+
+fn budget_exceeded(cost: f64, budget: f64) -> bool {
+    cost > budget + BUDGET_EPSILON
 }
 
 fn usage_status_json(
@@ -307,7 +312,9 @@ pub async fn report(
             policy.reset_at.as_deref(),
             policy.max_repeated_errors,
         )?;
-        let tripped_reason = if policy.daily_budget_usd.is_some_and(|budget| cost > budget) {
+        let tripped_reason = if policy
+            .daily_budget_usd
+            .is_some_and(|budget| budget_exceeded(cost, budget)) {
             Some("budget_exceeded")
         } else if repeated >= policy.max_repeated_errors {
             Some("repeated_error_loop")
