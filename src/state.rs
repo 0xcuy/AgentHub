@@ -32,6 +32,9 @@ pub struct AppState {
     pub github_max_repos: i64,
     /// Trust-ledger master key; held outside SQLite.
     pub ledger_key: crate::api::ledger::LedgerKey,
+    /// One-use, short-lived tickets that authenticate header-less SSE
+    /// clients (see `POST /v1/stream/ticket` and `src/api/stream.rs`).
+    pub sse_tickets: std::sync::Arc<crate::api::stream::Tickets>,
 }
 
 pub const DEFAULT_MEMORY_CAP: usize = 500;
@@ -179,6 +182,7 @@ impl AppState {
             github_cache_ttl_secs,
             github_max_repos,
             ledger_key,
+            sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
         }
     }
 }

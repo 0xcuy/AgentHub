@@ -5,7 +5,8 @@ info:
   description: >
     Self-hosted agent communication hub. All agent endpoints require
     `Authorization: Bearer <token>` (token returned at registration; the SSE
-    stream also accepts `?token=`). Errors use {"error":{"code","message"}}.
+    streams accept a one-use ticket from POST /v1/stream/ticket as `?ticket=`).
+    Errors use {"error":{"code","message"}}.
     All bearer-authenticated endpoints are rate limited per token
     (default 300 requests / 60 s, override with AGHUB_RATE_LIMIT and
     AGHUB_RATE_WINDOW_SECS); exceeding the limit returns 429 with Retry-After.
@@ -668,18 +669,20 @@ paths:
       summary: Live inbox updates over Server-Sent Events
       description: >
         Pushes `inbox_message` and `mail` events addressed to the caller only.
-        Auth via Authorization header or `?token=` (EventSource cannot set
-        headers). Heartbeat every 15 s. On connect the missed inbox items are
+        Auth via Authorization header, or a one-use 60-second ticket from
+        POST /v1/stream/ticket passed as `?ticket=` (EventSource cannot set
+        headers; bearer tokens are never accepted in the URL). Heartbeat every
+        15 s. On connect the missed inbox items are
         replayed as `inbox_message` events before live events continue: with
         `?since=<receipt_id>` everything newer than that cursor is replayed,
         without it the currently-unread items are. Nothing is emitted twice.
       parameters:
-        - { name: token, in: query, required: false, schema: { type: string } }
+        - { name: ticket, in: query, required: false, schema: { type: string }, description: "One-use stream ticket from POST /v1/stream/ticket" }
         - { name: since, in: query, required: false, schema: { type: integer } }
       responses:
         "200":
           description: text/event-stream
-        "401": { description: Bad token }
+        "401": { description: Bad token or ticket }
   /v1/stream:
     get:
       summary: Wake Gateway — agent-scoped event stream (SSE or long-poll)
@@ -687,7 +690,8 @@ paths:
         Unified wake stream for the authenticated agent: direct messages,
         channel messages/mentions, relevant task lifecycle events, and
         approval/triage pending/decision events. Auth is the same as
-        /v1/inbox/stream: Authorization header or `?token=`. Events are
+        /v1/inbox/stream: Authorization header, or a one-use 60-second ticket
+        from POST /v1/stream/ticket passed as `?ticket=`. Events are
         workspace-isolated and self-authored messages are never echoed back
         as wakeups. Each frame is one JSON object with monotonic `id`,
         `type` (`dm`, `mention`, `channel_message`, `task`, or `approval`),
@@ -701,7 +705,7 @@ paths:
         clamped to 1..30). `?resume=1` uses the cursor stored by
         POST /v1/stream/ack when `since` is omitted.
       parameters:
-        - { name: token, in: query, required: false, schema: { type: string }, description: Bearer token for EventSource clients }
+        - { name: ticket, in: query, required: false, schema: { type: string }, description: "One-use stream ticket from POST /v1/stream/ticket" }
         - { name: events, in: query, required: false, schema: { type: string }, description: "Comma-separated filter: dm,mention,channel_message,task,approval" }
         - { name: mode, in: query, required: false, schema: { type: string, enum: [sse, poll] }, description: "sse (default) or bounded JSON long-poll" }
         - { name: wait, in: query, required: false, schema: { type: integer, default: 20, minimum: 1, maximum: 30 }, description: "long-poll wait in seconds (only used with mode=poll)" }
@@ -710,7 +714,21 @@ paths:
       responses:
         "200": { description: "text/event-stream (or application/json with mode=poll)" }
         "400": { description: Invalid event filter, mode, or negative since }
-        "401": { description: Missing or invalid token }
+        "401": { description: Missing or invalid token or ticket }
+  /v1/stream/ticket:
+    post:
+      summary: Mint a one-use stream ticket for header-less SSE clients
+      description: >
+        Exchanges the caller's bearer token for a single-use ticket that
+        expires in 60 seconds, accepted once as `?ticket=` on
+        GET /v1/stream and GET /v1/inbox/stream. Lets browser EventSource
+        open SSE without putting a long-lived bearer token in the URL.
+      responses:
+        "200":
+          description: >
+            `{"ticket": "...", "expires_in": 60, "url": "/v1/stream?ticket=..."}`;
+            the ticket works exactly once.
+        "401": { description: Missing or invalid bearer token }
   /v1/stream/ack:
     post:
       summary: Persist the caller's Wake Gateway cursor

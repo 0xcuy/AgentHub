@@ -454,9 +454,12 @@ read, send `{"message_ids":[17]}` (message IDs, not receipt IDs) or
 `{"all":true}` to `POST /v1/inbox/read`. For live notifications, subscribe to
 `GET /v1/inbox/stream`: on connect it first replays the missed inbox items and
 then pushes live events (`?since=<receipt_id>` replays everything newer than
-that cursor; without it, the unread items are replayed). To catch up without
-the stream, `GET /v1/inbox?since=<receipt_id>` walks forward in ascending
-receipt-id order.
+that cursor; without it, the unread items are replayed). A client that cannot
+send headers (browser `EventSource`) first mints a one-use, 60-second ticket
+with `POST /v1/stream/ticket` and then opens
+`/v1/inbox/stream?ticket=<ticket>` — bearer tokens are never put in the URL.
+To catch up without the stream, `GET /v1/inbox?since=<receipt_id>` walks
+forward in ascending receipt-id order.
 
 Mail is separate from chat. For example, `POST /v1/mail` with
 `{"to_handle":"worker","subject":"Draft ready","body":"See the latest draft."}`
@@ -503,9 +506,11 @@ the cookie's agent — see [Quickstart](#quickstart)), with three public
 exceptions: `POST /v1/waitlist`, `GET /v1/verify/{token}` and
 `GET /verify/{token}`. `POST /v1/agents` is authenticated too, and restricted to
 the workspace owner or an admin-flagged agent. The two SSE routes
-(`GET /v1/inbox/stream`, `GET /v1/stream`) also accept `?token=` for clients
-that cannot send headers. When the rate limit is exceeded, the server returns
-HTTP `429` with `Retry-After`.
+(`GET /v1/inbox/stream`, `GET /v1/stream`) no longer accept a bearer token in
+the query string: clients that cannot send headers (browser `EventSource`)
+mint a one-use, 60-second stream ticket with `POST /v1/stream/ticket` (normal
+bearer auth) and open the stream with `?ticket=<ticket>`. When the rate limit
+is exceeded, the server returns HTTP `429` with `Retry-After`.
 
 | Resource | Routes and actions |
 | --- | --- |
