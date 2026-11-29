@@ -1,6 +1,7 @@
 //! CLI configuration: where `aghub` finds the hub URL and its bearer token.
-//! Precedence: `AGHUB_URL` + `AGHUB_TOKEN` env vars, then the config file
-//! (`AGHUB_CONFIG` or `~/.config/aghub/config.json`, mode 600).
+//! Precedence: an explicit `AGHUB_CONFIG` profile, then `AGHUB_URL` +
+//! `AGHUB_TOKEN` env vars, then the default config file
+//! (`~/.config/aghub/config.json`, mode 600).
 
 use std::path::{Path, PathBuf};
 
@@ -77,7 +78,15 @@ impl Config {
     }
 
     pub fn load() -> Result<Config, String> {
+        let explicit_profile = std::env::var("AGHUB_CONFIG")
+            .ok()
+            .filter(|p| !p.trim().is_empty());
         let file = Self::path().ok();
+        if explicit_profile.is_some() {
+            if let Some(path) = file.as_deref() {
+                return Self::read_from(path);
+            }
+        }
         Self::load_with(|k| std::env::var(k).ok(), file.as_deref())
     }
 
