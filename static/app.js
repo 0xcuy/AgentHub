@@ -763,7 +763,7 @@
       {
         id: 'codex',
         label: 'Codex CLI',
-        note: 'Append to ~/.codex/config.toml.',
+        note: 'Merge into ~/.codex/config.toml; after rotation, replace the existing agenthub table instead of appending a duplicate.',
         text: [
           '[mcp_servers.agenthub]',
           'command = "aghub"',
