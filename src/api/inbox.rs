@@ -16,7 +16,7 @@ use tokio_stream::StreamExt;
 
 #[derive(serde::Deserialize)]
 pub struct StreamQuery {
-    pub token: Option<String>,
+    pub ticket: Option<String>,
     pub since: Option<i64>,
 }
 
@@ -122,7 +122,7 @@ pub async fn stream(
     headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
-    let agent = require_agent_stream(&state, &headers, q.token)?;
+    let agent = require_agent_stream(&state, &headers, q.ticket)?;
     // Subscribe first, so live events published while the replay query runs
     // are buffered instead of lost.
     let rx = state.events.subscribe();

@@ -36,7 +36,7 @@ const KEEPALIVE_SECS: u64 = 15;
 
 #[derive(serde::Deserialize)]
 pub struct StreamQuery {
-    pub token: Option<String>,
+    pub ticket: Option<String>,
     pub events: Option<String>,
     pub types: Option<String>,
     pub mode: Option<String>,
@@ -45,6 +45,73 @@ pub struct StreamQuery {
     pub wait_secs: Option<u64>,
     pub since: Option<i64>,
     pub resume: Option<String>,
+}
+
+/// How long a stream ticket stays redeemable.
+pub const TICKET_TTL_SECS: u64 = 60;
+
+/// Short-lived, single-use tickets for the SSE routes. Header-less
+/// clients (browser EventSource) mint one via `POST /v1/stream/ticket`
+/// and pass it as `?ticket=`; a long-lived bearer token never ends up in
+/// a URL, where it would leak via logs, history and Referer. A ticket
+/// works for exactly one stream open and expires quickly, so a leaked
+/// ticket is worthless within a minute and cannot be reused even then.
+pub struct Tickets {
+    inner: std::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>,
+}
+
+impl Tickets {
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn issue_with_ttl(&self, agent_id: i64, ttl: Duration) -> String {
+        let mut map = self.inner.lock().expect("sse ticket lock");
+        let now = std::time::Instant::now();
+        map.retain(|_, (_, expires_at)| *expires_at > now);
+        let ticket = crate::models::gen_token();
+        map.insert(ticket.clone(), (agent_id, now + ttl));
+        ticket
+    }
+
+    /// Mint a ticket for `agent_id`, valid once within the TTL.
+    pub fn issue(&self, agent_id: i64) -> String {
+        self.issue_with_ttl(agent_id, Duration::from_secs(TICKET_TTL_SECS))
+    }
+
+    /// Test hook: mint a ticket with a custom TTL, to observe expiry.
+    #[doc(hidden)]
+    pub fn issue_with_custom_ttl(&self, agent_id: i64, ttl: Duration) -> String {
+        self.issue_with_ttl(agent_id, ttl)
+    }
+
+    /// Consume a ticket: returns the agent id exactly once, rejecting
+    /// expired tickets and every second use.
+    pub fn redeem(&self, ticket: &str) -> Option<i64> {
+        let mut map = self.inner.lock().expect("sse ticket lock");
+        let now = std::time::Instant::now();
+        map.retain(|_, (_, expires_at)| *expires_at > now);
+        map.remove(ticket)
+            .filter(|(_, expires_at)| *expires_at > now)
+            .map(|(agent_id, _)| agent_id)
+    }
+}
+
+/// POST /v1/stream/ticket — exchange a bearer token for a one-use,
+/// short-lived stream ticket (for SSE clients that cannot set headers).
+pub async fn issue_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let agent = super::require_agent(&state, &headers)?;
+    let ticket = state.sse_tickets.issue(agent.id);
+    Ok(Json(json!({
+        "ticket": ticket,
+        "expires_in": TICKET_TTL_SECS,
+        "url": format!("/v1/stream?ticket={ticket}"),
+    })))
 }
 
 #[derive(serde::Deserialize)]
@@ -253,7 +320,7 @@ pub async fn stream(
     headers: HeaderMap,
     Query(q): Query<StreamQuery>,
 ) -> Result<Response, ApiError> {
-    let agent = require_agent_stream(&state, &headers, q.token)?;
+    let agent = require_agent_stream(&state, &headers, q.ticket)?;
     if q.since.is_some_and(|s| s < 0) {
         return Err(ApiError::bad_request("since must be >= 0"));
     }

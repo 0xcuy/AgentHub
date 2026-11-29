@@ -14,6 +14,11 @@ type RouterT = axum::Router;
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 fn test_app(name: &str) -> RouterT {
+    test_app_with_state(name).0
+}
+
+/// Router plus its AppState, for tests that need the SSE ticket store.
+fn test_app_with_state(name: &str) -> (RouterT, aghub::state::AppState) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let db = aghub::db::Db::open(&format!(
         "/tmp/aghub-stream-{}-{}-{}.db",
@@ -24,7 +29,7 @@ fn test_app(name: &str) -> RouterT {
     .expect("open test db");
     db.migrate().expect("migrate");
     let state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
-    aghub::api::build_router(state)
+    (aghub::api::build_router(state.clone()), state)
 }
 
 async fn call(
@@ -130,6 +135,114 @@ async fn stream_requires_auth() {
         let (status, _) = call(app.clone(), "GET", uri, None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} must require a token");
     }
+}
+
+/// A bearer token in the query string is no longer accepted on the SSE
+/// routes: long-lived credentials must not sit in URLs (logs, history,
+/// Referer). Header-less clients use the short-lived ticket instead.
+#[tokio::test]
+async fn stream_rejects_bearer_token_in_query_string() {
+    let app = test_app("noQueryToken");
+    let (_, token) = signup(&app, "st-noq").await;
+    for uri in [
+        format!("/v1/stream?mode=poll&wait=1&token={token}"),
+        format!("/v1/inbox/stream?token={token}"),
+    ] {
+        let (status, v) = call(app.clone(), "GET", &uri, None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "?token= must be rejected on {uri}: {v}"
+        );
+    }
+}
+
+/// POST /v1/stream/ticket exchanges a bearer token for a one-use,
+/// short-lived ticket that opens the SSE stream; the ticket dies on
+/// first use, on garbage, and after its TTL.
+#[tokio::test]
+async fn sse_ticket_mints_redeems_and_expires() {
+    let (app, state) = test_app_with_state("sseTicket");
+    let (_, token) = signup(&app, "st-ticket").await;
+
+    // Minting requires the bearer token.
+    let (status, _) = call(app.clone(), "POST", "/v1/stream/ticket", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Mint and open the poll stream with ?ticket=.
+    let (status, v) = call(app.clone(), "POST", "/v1/stream/ticket", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let ticket = v["ticket"].as_str().expect("ticket in response").to_string();
+    assert_eq!(v["expires_in"].as_u64(), Some(60));
+    let (status, v) = call(
+        app.clone(),
+        "GET",
+        &format!("/v1/stream?mode=poll&wait=1&ticket={ticket}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ticket must open the stream: {v}");
+
+    // Single use: the same ticket never works twice.
+    let (status, _) = call(
+        app.clone(),
+        "GET",
+        &format!("/v1/stream?mode=poll&wait=1&ticket={ticket}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "ticket must be one-use");
+
+    // Garbage tickets are rejected.
+    let (status, _) = call(
+        app.clone(),
+        "GET",
+        "/v1/stream?mode=poll&wait=1&ticket=deadbeef",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A ticket past its TTL is rejected even if never used.
+    let short = state
+        .sse_tickets
+        .issue_with_custom_ttl(1, std::time::Duration::from_millis(50));
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let (status, _) = call(
+        app.clone(),
+        "GET",
+        &format!("/v1/stream?mode=poll&wait=1&ticket={short}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "expired ticket must fail");
+}
+
+/// The inbox SSE route accepts the same ticket flow. Only the handshake
+/// is asserted — the SSE body is an unbounded stream and must not be
+/// collected to completion.
+#[tokio::test]
+async fn inbox_stream_accepts_ticket() {
+    let app = test_app("sseInboxTicket");
+    let (_, token) = signup(&app, "st-iticket").await;
+    let (status, v) = call(app.clone(), "POST", "/v1/stream/ticket", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ticket = v["ticket"].as_str().unwrap();
+    let req = Request::builder()
+        .uri(format!("/v1/inbox/stream?ticket={ticket}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = Oneshot::new(app, req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "ticket must open the inbox stream");
+    assert_eq!(
+        res.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
+    drop(res); // closes the stream
 }
 
 #[tokio::test]
