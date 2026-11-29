@@ -210,11 +210,14 @@ fn docs_html() -> &'static str {
 }
 
 pub async fn docs_page(headers: HeaderMap) -> Response {
-    page(docs_html(), &headers)
+    let mut res = page(docs_html(), &headers);
+    crate::api::apply_security_headers(res.headers_mut());
+    res
 }
 
 pub async fn openapi_spec() -> Response {
     let mut headers = HeaderMap::new();
+    crate::api::apply_security_headers(&mut headers);
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/yaml; charset=utf-8"),

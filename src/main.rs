@@ -257,6 +257,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reference_pages_carry_security_headers() {
+        let app = test_app("docsHeaders");
+        for path in ["/docs", "/openapi.yaml"] {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            let res = Oneshot::new(app.clone(), req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path} must be served");
+            for h in [
+                header::CONTENT_SECURITY_POLICY,
+                header::STRICT_TRANSPORT_SECURITY,
+                header::X_FRAME_OPTIONS,
+                header::X_CONTENT_TYPE_OPTIONS,
+                header::REFERRER_POLICY,
+            ] {
+                assert!(
+                    res.headers().contains_key(&h),
+                    "{path} must carry {h:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn trust_pages_are_served_with_security_headers() {
         let app = test_app("trustPages");
         for (path, needle) in [
