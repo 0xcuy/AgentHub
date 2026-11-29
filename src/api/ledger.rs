@@ -159,6 +159,50 @@ impl LedgerKey {
             .unwrap_or(false)
     }
 
+    /// `(matching, total)` workspace checkpoints whose signature this key
+    /// reproduces. A wrong key (e.g. another installation's) matches none.
+    pub fn checkpoint_matches(&self, c: &Connection) -> rusqlite::Result<(usize, usize)> {
+        let mut stmt = c.prepare("SELECT workspace_id, head_seq, head_hash, head_sig FROM ledger_heads")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?;
+        let (mut ok, mut total) = (0, 0);
+        for row in rows {
+            let (ws, seq, hash, sig) = row?;
+            total += 1;
+            if head_signature(&self.workspace_key(ws), ws, seq, &hash) == sig {
+                ok += 1;
+            }
+        }
+        Ok((ok, total))
+    }
+
+    /// `aghub check-ledger-key <db>`: confirms the configured key (resolved
+    /// from `AGHUB_LEDGER_KEY` / `AGHUB_LEDGER_KEY_FILE` / `<live_db>.ledger.key`)
+    /// signs every checkpoint in `db`. Opens `db` read-only; never creates a key.
+    pub fn check_cli(live_db: &str, db: &str) -> Result<String, String> {
+        let c = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("open {db}: {e}"))?;
+        let has_heads: bool = c
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_heads')", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let total: i64 = if has_heads {
+            c.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0)).map_err(|e| e.to_string())?
+        } else {
+            0
+        };
+        if total == 0 {
+            return Ok(format!("{db} has no signed ledger; any key works"));
+        }
+        let key = Self::load(live_db, true)?;
+        let (ok, total) = key.checkpoint_matches(&c).map_err(|e| e.to_string())?;
+        if ok == total {
+            Ok(format!("ledger key matches all {total} workspace checkpoints in {db}"))
+        } else {
+            Err(format!("ledger key matches {ok} of {total} workspace checkpoints in {db}; it is not this ledger's key"))
+        }
+    }
+
     /// Per-workspace signing key: HMAC(master, label). Not stored anywhere.
     fn workspace_key(&self, workspace_id: i64) -> Vec<u8> {
         hmac_raw(&self.master, format!("aghub-ledger-v2|workspace|{workspace_id}").as_bytes())

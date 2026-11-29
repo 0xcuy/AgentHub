@@ -16,7 +16,13 @@ echo "backup written to $out"
 # ledger cannot be verified, so save it beside the dump (owner-only).
 key_out="$out.ledger.key"
 if docker compose exec -T aghub test -f /data/aghub.db.ledger.key; then
-    (umask 077 && docker compose exec -T aghub cat /data/aghub.db.ledger.key > "$key_out")
+    # Write to a fresh 0600 temp file and rename it, so an existing sidecar's
+    # looser permissions are never reused.
+    tmp="$(mktemp "$key_out.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    docker compose exec -T aghub cat /data/aghub.db.ledger.key > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$key_out"
     echo "ledger key written to $key_out (keep it secret and store it separately from the dump)"
 else
     echo "no ledger key file in the volume (AGHUB_LEDGER_KEY set?); back up that key yourself" >&2

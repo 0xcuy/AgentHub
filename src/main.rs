@@ -23,10 +23,33 @@ async fn main() {
         .init();
 
     let db_path = std::env::var("AGHUB_DB").unwrap_or_else(|_| "aghub.db".to_string());
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("check-ledger-key") {
+        let target = args.get(2).cloned().unwrap_or_else(|| db_path.clone());
+        match aghub::api::ledger::LedgerKey::check_cli(&db_path, &target) {
+            Ok(msg) => {
+                println!("{msg}");
+                return;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let db = db::Db::open(&db_path).expect("open sqlite database");
     db.migrate().expect("run migrations");
 
     let ledger_key = aghub::api::ledger::LedgerKey::load(&db_path, aghub::api::ledger::LedgerKey::ledger_exists(&db)).expect("load ledger signing key");
+    // A key that signs none of the existing checkpoints belongs to another
+    // installation (e.g. a stale key left on the volume after a restore).
+    let (matching, total) = db
+        .with(|c| ledger_key.checkpoint_matches(c))
+        .expect("read ledger checkpoints");
+    assert!(
+        total == 0 || matching > 0,
+        "ledger signing key matches none of the {total} workspace checkpoints; restore this database's original key file"
+    );
     let state = aghub::state::AppState::with_ledger_key(
         db,
         reqwest::Client::builder()

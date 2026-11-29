@@ -194,3 +194,11 @@ fn missing_key_file_with_existing_ledger_refuses_to_start(){
  let err=aghub::api::ledger::LedgerKey::load(&db,true).err().expect("must refuse");assert!(err.contains("restore the original key"),"{err}");
  assert!(!std::path::Path::new(&format!("{db}.ledger.key")).exists());
 }
+#[tokio::test]
+async fn foreign_key_matches_no_checkpoints(){
+ let (st,app)=app("foreign");let _=signup(&app,"ownerfk").await;
+ let (ok,total)=st.db.with(|c|st.ledger_key.checkpoint_matches(c)).unwrap();assert!(total>=1);assert_eq!(ok,total);
+ let db=format!("/tmp/aghub-foreign-{}.db",std::process::id());let _=std::fs::remove_file(format!("{db}.ledger.key"));
+ let other=aghub::api::ledger::LedgerKey::load(&db,false).unwrap();let _=std::fs::remove_file(format!("{db}.ledger.key"));
+ let (ok,_)=st.db.with(|c|other.checkpoint_matches(c)).unwrap();assert_eq!(ok,0);
+}
