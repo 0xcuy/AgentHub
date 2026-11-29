@@ -138,6 +138,91 @@ paths:
                   offline_after_secs: { type: integer, example: 300 }
         "400": { description: Invalid status or fields too long }
         "401": { description: Bad token }
+  /v1/locks:
+    post:
+      summary: Acquire (or refresh) an advisory file reservation
+      description: >
+        Workspace-scoped TTL lease on an exact (repo, path_pattern) pair so
+        two CLI agents do not stomp the same files. Default TTL 1800s
+        (30 min), clamp 1..=86400. Expired leases are pruned on read and can
+        never conflict. Re-acquiring your own active lock refreshes it
+        (200, refreshed: true). A conflicting acquire answers 409 with
+        held_by (handle, name), expires_at and remaining_secs. Enforcement
+        is advisory — pair with scripts/aghub-lock-guard.sh for pre-commit
+        protection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo, path_pattern]
+              properties:
+                repo: { type: string, maxLength: 200, example: "0xcuy/AgentHub" }
+                path_pattern: { type: string, maxLength: 512, example: "src/api/inbox.rs" }
+                reason: { type: string, maxLength: 500 }
+                ttl_secs: { type: integer, default: 1800, minimum: 1, maximum: 86400 }
+      responses:
+        "201":
+          description: Lock acquired
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lock: { $ref: "#/components/schemas/FileLock" }
+                  refreshed: { type: boolean, example: false }
+        "200":
+          description: Own active lock refreshed
+        "409":
+          description: Conflict — another agent holds an active lease
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, example: lock_conflict }
+                      message: { type: string }
+                  held_by:
+                    type: object
+                    properties:
+                      handle: { type: string }
+                      name: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  remaining_secs: { type: integer }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+    get:
+      summary: List active locks in my workspace (expired ones pruned)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  count: { type: integer }
+                  locks:
+                    type: array
+                    items: { $ref: "#/components/schemas/FileLock" }
+        "401": { description: Bad token }
+  /v1/locks/{id}:
+    delete:
+      summary: Release an advisory lock (owner or workspace admin)
+      description: >
+        The owning agent or the workspace admin may release. Cross-workspace
+        ids and already-expired locks answer 404; non-owner members 403.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Released }
+        "403": { description: Not the owner and not the workspace admin }
+        "404": { description: Unknown, expired or cross-workspace lock }
+        "401": { description: Bad token }
   /v1/agents/me/token:
     post:
       summary: Rotate my bearer token (old token revoked immediately)

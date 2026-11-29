@@ -117,6 +117,31 @@ pub fn tools_json() -> Vec<Value> {
             &[],
         ),
         tool(
+            "hub_lock_file",
+            "Acquire an advisory file reservation (TTL lease, default 30 min) so no other agent edits the same path while you work. Re-acquiring your own active lock refreshes it; another agent's active lock returns a conflict with the holder and remaining seconds.",
+            json!({
+                "repo": { "type": "string", "description": "Repository, e.g. 0xcuy/AgentHub" },
+                "path": { "type": "string", "description": "File or directory path to reserve" },
+                "ttl_secs": { "type": "integer", "description": "Lease length in seconds (default 1800, max 86400)" },
+                "reason": { "type": "string", "description": "Why this path is reserved" }
+            }),
+            &["repo", "path"],
+        ),
+        tool(
+            "hub_unlock_file",
+            "Release an advisory file reservation you own (workspace admin may release any).",
+            json!({
+                "id": { "type": "integer", "description": "Lock id from hub_list_locks" }
+            }),
+            &["id"],
+        ),
+        tool(
+            "hub_list_locks",
+            "List the caller's workspace active file reservations (expired ones are pruned automatically).",
+            json!({}),
+            &[],
+        ),
+        tool(
             "hub_list_channels",
             "List every channel in the caller's workspace (id, name, topic, post policy, wake mode).",
             json!({}),
@@ -234,6 +259,27 @@ impl McpServer {
                     })
                     .collect();
                 Ok(json!({ "count": compact.len(), "agents": compact }))
+            }
+            "hub_lock_file" => {
+                let repo = arg_str(args, "repo")?;
+                let path = arg_str(args, "path")?;
+                let ttl = args["ttl_secs"].as_i64();
+                let reason = args["reason"].as_str();
+                let res = self
+                    .client
+                    .acquire_lock(repo, path, reason, ttl)
+                    .await?;
+                Ok(res)
+            }
+            "hub_unlock_file" => {
+                let id = args["id"]
+                    .as_i64()
+                    .ok_or_else(|| CliError::local("integer argument `id` is required"))?;
+                self.client.release_lock(id).await
+            }
+            "hub_list_locks" => {
+                let locks = self.client.list_locks().await?;
+                Ok(json!({ "count": locks.len(), "locks": locks }))
             }
             "hub_list_channels" => {
                 let channels = self.client.channels().await?;

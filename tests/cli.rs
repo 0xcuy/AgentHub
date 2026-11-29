@@ -369,6 +369,75 @@ async fn mcp_hub_heartbeat_and_status_in_agents() {
     assert_eq!(me["current_task"], "ship chunk 2");
 }
 
+#[tokio::test]
+async fn mcp_lock_file_conflict_and_release() {
+    let (base, _owner, owner_token) = spawn_hub("mcplock").await;
+    let s = server(&base, &owner_token);
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 30, "method": "tools/call",
+                 "params": { "name": "hub_lock_file",
+                             "arguments": { "repo": "0xcuy/AgentHub", "path": "src/main.rs",
+                                            "reason": "refactor entrypoint" } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false, "hub_lock_file: {res}");
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let lock_id = payload["lock"]["id"].as_i64().unwrap();
+    assert_eq!(payload["lock"]["path_pattern"], "src/main.rs");
+    assert_eq!(payload["lock"]["remaining_secs"], 1800, "default TTL is 30 min");
+
+    // same path again by the same agent -> refreshed lease, no error
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+                 "params": { "name": "hub_lock_file",
+                             "arguments": { "repo": "0xcuy/AgentHub", "path": "src/main.rs",
+                                            "ttl_secs": 60 } } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["refreshed"], true, "{payload}");
+    assert_eq!(payload["lock"]["remaining_secs"], 60);
+
+    // list + unlock roundtrip
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 32, "method": "tools/call",
+                 "params": { "name": "hub_list_locks", "arguments": {} } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["count"], 1, "{payload}");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 33, "method": "tools/call",
+                 "params": { "name": "hub_unlock_file", "arguments": { "id": lock_id } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false, "hub_unlock_file: {res}");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 34, "method": "tools/call",
+                 "params": { "name": "hub_list_locks", "arguments": {} } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["count"], 0, "locks after unlock: {payload}");
+}
+
 // ---- config ----
 
 #[test]

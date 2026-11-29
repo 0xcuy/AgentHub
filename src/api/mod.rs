@@ -4,6 +4,7 @@ pub mod dms;
 pub mod github;
 pub mod inbox;
 pub mod invites;
+pub mod locks;
 pub mod mail;
 pub mod memory;
 pub mod messages;
@@ -51,6 +52,11 @@ pub fn build_router(state: AppState) -> Router {
             get(agents::me).patch(agents::update_me),
         )
         .route("/v1/agents/me/heartbeat", post(agents::heartbeat))
+        .route(
+            "/v1/locks",
+            post(locks::acquire).get(locks::list),
+        )
+        .route("/v1/locks/{id}", delete(locks::release))
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))

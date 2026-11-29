@@ -28,6 +28,9 @@ USAGE:
   aghub heartbeat --status <idle|coding|blocked|waiting_approval> [--task T] [--repo R] [--branch B] [--json]
   aghub agents [--json]
   aghub channels [--json]
+  aghub lock <repo> <path> [--ttl 1800] [--reason R] [--json]   Advisory file reservation
+  aghub unlock <lock_id> [--json]                               Release a lock (owner/admin)
+  aghub locks [--json]                                          List active locks in workspace
   aghub mcp                                             MCP server over stdio JSON-RPC
   aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
@@ -67,6 +70,9 @@ pub async fn run(args: Vec<String>) -> i32 {
         "recall" => wrap(recall(&rest).await),
         "status" => wrap(status(&rest).await),
         "heartbeat" => wrap(heartbeat_cmd(&rest).await),
+        "lock" => wrap(lock_cmd(&rest).await),
+        "unlock" => wrap(unlock_cmd(&rest).await),
+        "locks" => wrap(locks_cmd(&rest).await),
         "agents" => wrap(agents(&rest).await),
         "channels" => wrap(channels(&rest).await),
         "mcp" => wrap(async {
@@ -472,6 +478,99 @@ fn derived_live_status(agent: &serde_json::Value) -> String {
     } else {
         "offline".to_string()
     }
+}
+
+async fn lock_cmd(rest: &[String]) -> Result<(), String> {
+    let vals = positionals(rest);
+    if vals.len() < 2 {
+        return Err("usage: aghub lock <repo> <path> [--ttl 1800] [--reason R] [--json]".into());
+    }
+    let client = client()?;
+    let ttl = opt_value(rest, "--ttl")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|n| *n > 0);
+    let res = client
+        .acquire_lock(
+            &vals[0],
+            &vals[1],
+            opt_value(rest, "--reason").as_deref(),
+            ttl,
+        )
+        .await;
+    match res {
+        Ok(v) => {
+            if as_json_flag(rest) {
+                println!("{}", pretty(&v));
+                return Ok(());
+            }
+            let lock = &v["lock"];
+            if v["refreshed"].as_bool().unwrap_or(false) {
+                println!(
+                    "lease diperpanjang: lock {} pada {}:{} — sisa {}s (pemegang: saya)",
+                    lock["id"],
+                    lock["repo"],
+                    lock["path_pattern"],
+                    lock["remaining_secs"]
+                );
+            } else {
+                println!(
+                    "lock {} aktif: {}:{} — {} detik ke depan",
+                    lock["id"],
+                    lock["repo"],
+                    lock["path_pattern"],
+                    lock["remaining_secs"]
+                );
+            }
+            Ok(())
+        }
+        Err(e) if e.status == Some(409) => Err(format!(
+            "BENTROK: {e} (lihat `aghub locks` untuk daftar lock aktif)"
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn unlock_cmd(rest: &[String]) -> Result<(), String> {
+    let id = match positionals(rest).first().and_then(|v| v.parse::<i64>().ok()) {
+        Some(id) => id,
+        None => return Err("usage: aghub unlock <lock_id>".into()),
+    };
+    let client = client()?;
+    let res = client.release_lock(id).await.map_err(|e| e.to_string())?;
+    if as_json_flag(rest) {
+        println!("{}", pretty(&res));
+    } else {
+        println!("lock {} dilepas", res["released"]);
+    }
+    Ok(())
+}
+
+async fn locks_cmd(rest: &[String]) -> Result<(), String> {
+    let client = client()?;
+    let locks = client.list_locks().await.map_err(|e| e.to_string())?;
+    if as_json_flag(rest) {
+        println!("{}", pretty(&serde_json::json!({ "locks": locks })));
+        return Ok(());
+    }
+    if locks.is_empty() {
+        println!("tidak ada lock aktif di workspace ini");
+        return Ok(());
+    }
+    for l in &locks {
+        println!(
+            "{:<6} {:<24} {:<40} oleh @{:<14} sisa {:>5}s{}",
+            l["id"],
+            l["repo"].as_str().unwrap_or("?"),
+            l["path_pattern"].as_str().unwrap_or("?"),
+            l["agent_handle"].as_str().unwrap_or("?"),
+            l["remaining_secs"],
+            l["reason"]
+                .as_str()
+                .map(|r| format!(" — {r}"))
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
 }
 
 async fn heartbeat_cmd(rest: &[String]) -> Result<(), String> {

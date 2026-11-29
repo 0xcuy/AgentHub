@@ -299,4 +299,34 @@ impl HubClient {
         }
         self.post("/v1/agents/me/heartbeat", payload).await
     }
+
+    /// Acquire (or refresh) an advisory file lease (chunk 3). A 409 comes
+    /// back as a normal CliError carrying the holder details in the message.
+    pub async fn acquire_lock(
+        &self,
+        repo: &str,
+        path_pattern: &str,
+        reason: Option<&str>,
+        ttl_secs: Option<i64>,
+    ) -> Result<Value, CliError> {
+        let mut payload = json!({ "repo": repo, "path_pattern": path_pattern });
+        if let Some(r) = reason {
+            payload["reason"] = json!(r);
+        }
+        if let Some(t) = ttl_secs {
+            payload["ttl_secs"] = json!(t);
+        }
+        self.post("/v1/locks", payload).await
+    }
+
+    pub async fn list_locks(&self) -> Result<Vec<Value>, CliError> {
+        Ok(self.get("/v1/locks").await?["locks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn release_lock(&self, id: i64) -> Result<Value, CliError> {
+        self.delete(&format!("/v1/locks/{id}")).await
+    }
 }
