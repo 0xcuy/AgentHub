@@ -74,6 +74,22 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0028_event_bus_seq",
         include_str!("../migrations/0028_event_bus_seq.sql"),
     ),
+    (
+        "0029_a2a_push_delivery",
+        include_str!("../migrations/0029_a2a_push_delivery.sql"),
+    ),
+    (
+        "0030_a2a_push_outcome",
+        include_str!("../migrations/0030_a2a_push_outcome.sql"),
+    ),
+    (
+        "0031_a2a_push_outcome_backfill",
+        include_str!("../migrations/0031_a2a_push_outcome_backfill.sql"),
+    ),
+    (
+        "0032_a2a_push_config_version",
+        include_str!("../migrations/0032_a2a_push_config_version.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];

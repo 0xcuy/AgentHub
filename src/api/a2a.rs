@@ -16,7 +16,6 @@ use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::net::IpAddr;
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -33,7 +32,6 @@ const MAX_A2A_TEXT_CHARS: usize = 8_000;
 const MAX_DESCRIPTION_CHARS: usize = 1_000;
 const MAX_SKILLS: usize = 20;
 const MAX_SKILLS_JSON_CHARS: usize = 8_000;
-const MAX_PUSH_URL_CHARS: usize = 2_048;
 const MAX_PUSH_TOKEN_CHARS: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -64,6 +62,9 @@ struct A2aTaskRow {
     triage_item_id: Option<i64>,
     push_webhook_url: Option<String>,
     push_auth_token: Option<String>,
+    push_last_error: Option<String>,
+    push_last_attempt_at: Option<i64>,
+    push_last_outcome: Option<String>,
     artifacts_json: String,
     request_text: String,
     created_at: i64,
@@ -522,7 +523,8 @@ fn extract_task_id(params: &Value) -> Option<String> {
 
 const A2A_COLS: &str = "id, workspace_id, target_agent_id, caller_agent_id, hub_task_id, \
     dm_message_id, context_id, state, triage_item_id, push_webhook_url, push_auth_token, \
-    artifacts_json, request_text, created_at, updated_at";
+    artifacts_json, request_text, created_at, updated_at, push_last_error, push_last_attempt_at, \
+    push_last_outcome";
 
 fn map_a2a_row(r: &rusqlite::Row) -> rusqlite::Result<A2aTaskRow> {
     Ok(A2aTaskRow {
@@ -541,6 +543,9 @@ fn map_a2a_row(r: &rusqlite::Row) -> rusqlite::Result<A2aTaskRow> {
         request_text: r.get(12)?,
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
+        push_last_error: r.get(15)?,
+        push_last_attempt_at: r.get(16)?,
+        push_last_outcome: r.get(17)?,
     })
 }
 
@@ -655,105 +660,8 @@ fn policy_circuit(
     .optional()
 }
 
-/// Same bounded glob semantics as the Needs-You rule engine. Keeping the
-/// matcher local avoids exposing A2A callers to user-controlled regexes.
 fn pattern_matches(pattern: &str, text: &str) -> bool {
-    let pat = pattern.to_lowercase();
-    let hay = text.to_lowercase();
-    if !pat.contains('*') && !pat.contains('?') {
-        return hay.contains(&pat);
-    }
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = hay.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut star_text = 0usize;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            pi += 1;
-            star_text = ti;
-        } else if let Some(sp) = star {
-            pi = sp + 1;
-            star_text += 1;
-            ti = star_text;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-/// Collapse whitespace runs (spaces, tabs, newlines) into single spaces and
-/// lowercase, so "rm  -rf" or "rm\t-rf" still match the "rm -rf" rule.
-fn normalize_ws(s: &str) -> String {
-    s.to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Match a built-in rule as whole words on the whitespace-normalized text:
-/// the pattern must start at a word start and end at a word end, so
-/// "myrm -rfx" never matches "rm -rf".
-fn builtin_rule_matches(pattern: &str, text: &str) -> bool {
-    let pat = normalize_ws(pattern);
-    if pat.is_empty() {
-        return false;
-    }
-    let hay = normalize_ws(text);
-    let mut from = 0usize;
-    while let Some(pos) = hay[from..].find(&pat) {
-        let abs = from + pos;
-        let end = abs + pat.len();
-        let before_ok = hay[..abs]
-            .chars()
-            .next_back()
-            .map_or(true, |c| !is_word_char(c));
-        let after_ok = hay[end..]
-            .chars()
-            .next()
-            .map_or(true, |c| !is_word_char(c));
-        if before_ok && after_ok {
-            return true;
-        }
-        from = end;
-    }
-    false
-}
-
-/// `systemctl` on its own gates any sentence that merely mentions the tool,
-/// including clearly benign discussion. A real invocation always carries a
-/// subcommand, so gate on "systemctl <subcommand>" instead.
-const SYSTEMCTL_SUBCOMMANDS: [&str; 12] = [
-    "start",
-    "stop",
-    "restart",
-    "reload",
-    "enable",
-    "disable",
-    "mask",
-    "unmask",
-    "kill",
-    "status",
-    "is-active",
-    "daemon-reload",
-];
-
-fn systemctl_gate(text: &str) -> bool {
-    SYSTEMCTL_SUBCOMMANDS
-        .iter()
-        .any(|sub| builtin_rule_matches(&format!("systemctl {sub}"), text))
+    crate::command_safety::pattern_matches(pattern, text)
 }
 
 fn require_human_match(
@@ -775,18 +683,8 @@ fn require_human_match(
             return Ok(Some((pattern, risk)));
         }
     }
-    for (pattern, risk) in [
-        ("rm -rf", "high"),
-        ("git push --force", "high"),
-        ("git push -f", "high"),
-        ("drop table", "high"),
-    ] {
-        if builtin_rule_matches(pattern, text) {
-            return Ok(Some((pattern.to_string(), risk.to_string())));
-        }
-    }
-    if systemctl_gate(text) {
-        return Ok(Some(("systemctl".to_string(), "high".to_string())));
+    if let Some((pattern, risk)) = crate::command_safety::builtin_require_human_match(text) {
+        return Ok(Some((pattern.to_string(), risk.to_string())));
     }
     Ok(None)
 }
@@ -976,7 +874,12 @@ fn sync_task_row(
                 let circuit_open = circuit_open_in_tx(tx, row.workspace_id, row.caller_agent_id)?
                     || circuit_open_in_tx(tx, row.workspace_id, row.target_agent_id)?;
                 let dm_allowed = row.hub_task_id.is_some()
-                    || super::ledger::dm_allowed_conn(tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)?;
+                    || super::ledger::dm_allowed_conn(
+                        tx,
+                        row.workspace_id,
+                        row.caller_agent_id,
+                        row.target_agent_id,
+                    )?;
                 if circuit_open {
                     // Approval does not override a budget/loop circuit. Keep the
                     // task gated; a later poll can dispatch after the circuit closes.
@@ -1104,58 +1007,51 @@ pub fn sync_after_hub_task_change(state: &AppState, workspace_id: i64, hub_task_
 }
 
 async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::Url), String> {
-    let validated = validate_push_url(raw).await?;
-    let url =
-        reqwest::Url::parse(&validated).map_err(|_| "push webhook url is invalid".to_string())?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| "push webhook url must include a host".to_string())?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "push webhook url has no valid port".to_string())?;
-    let allow_private = std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS")
-        .ok()
-        .as_deref()
-        == Some("1");
-    let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-        vec![std::net::SocketAddr::new(ip, port)]
-    } else {
-        tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| "push webhook host could not be resolved".to_string())?
-            .filter(|addr| allow_private || !ip_is_disallowed(addr.ip()))
-            .collect()
-    };
-    if addrs.is_empty() {
-        return Err("push webhook host has no allowed address".to_string());
-    }
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(host.as_str(), &addrs);
-    }
-    let client = builder
-        .build()
-        .map_err(|_| "push webhook client could not be built".to_string())?;
-    Ok((client, url))
+    crate::webhook_security::pinned_webhook_client_within(
+        raw,
+        crate::webhook_security::allow_private_webhooks_from_env(),
+        std::time::Duration::from_secs(8),
+    )
+    .await
 }
 
-fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
+fn record_push_delivery(
+    state: &AppState,
+    task_id: &str,
+    outcome: &str,
+    error: Option<&str>,
+    expected_config_version: i64,
+) {
+    let error = error.map(|e| e.chars().take(500).collect::<String>());
+    let _ = state.db.with(|c| {
+        c.execute(
+            "UPDATE a2a_tasks SET push_last_error = ?1, push_last_attempt_at = ?2, push_last_outcome = ?3
+             WHERE id = ?4 AND push_config_version = ?5",
+            params![error, now_unix(), outcome, task_id, expected_config_version],
+        )
+    });
+}
+
+fn spawn_push_notification(
+    state: AppState,
+    task_id: String,
+    task: Value,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let cfg = state.db.with(|c| {
             c.query_row(
-                "SELECT push_webhook_url, push_auth_token FROM a2a_tasks WHERE id = ?1",
-                [task_id],
+                "SELECT push_webhook_url, push_auth_token, push_config_version FROM a2a_tasks WHERE id = ?1",
+                [task_id.clone()],
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
                         r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
                     ))
                 },
             )
         });
-        let Ok((Some(url), token)) = cfg else {
+        let Ok((Some(url), token, config_version)) = cfg else {
             return;
         };
         if url.trim().is_empty() {
@@ -1164,23 +1060,46 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         let (client, url) = match pinned_webhook_client(&url).await {
             Ok(v) => v,
             Err(e) => {
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    "validation-error",
+                    Some("webhook destination failed validation"),
+                    config_version,
+                );
                 tracing::warn!(error = %e, "A2A push notification URL rejected");
                 return;
             }
         };
-        let mut req = client
-            .post(url)
-            .timeout(std::time::Duration::from_secs(8))
-            .json(&task);
+        let mut req = client.post(url).json(&task);
         if let Some(token) = token.filter(|t| !t.trim().is_empty()) {
             req = req.bearer_auth(token);
         }
         match req.send().await {
-            Ok(res) if res.status().is_success() => {}
-            Ok(res) => tracing::warn!(status = %res.status(), "A2A push notification failed"),
-            Err(e) => tracing::warn!(error = %e, "A2A push notification failed"),
+            Ok(res) if res.status().is_success() => {
+                record_push_delivery(&state, &task_id, "success", None, config_version);
+            }
+            Ok(res) => {
+                let error = format!("webhook returned HTTP {}", res.status());
+                record_push_delivery(&state, &task_id, "http-error", Some(&error), config_version);
+                tracing::warn!(status = %res.status(), "A2A push notification failed");
+            }
+            Err(e) => {
+                let error = crate::webhook_security::sanitized_transport_error(&e);
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    "transport-error",
+                    Some(&error),
+                    config_version,
+                );
+                tracing::warn!(
+                    error = %error,
+                    "A2A push notification failed"
+                );
+            }
         }
-    });
+    })
 }
 
 fn extract_message(params: &Value) -> Result<(String, String, Value), String> {
@@ -1360,6 +1279,9 @@ fn message_send_inner(
         triage_item_id: None,
         push_webhook_url: None,
         push_auth_token: None,
+        push_last_error: None,
+        push_last_attempt_at: None,
+        push_last_outcome: None,
         artifacts_json: "[]".to_string(),
         request_text: text.clone(),
         created_at: now,
@@ -1419,7 +1341,12 @@ fn message_send_inner(
         let tx = c.transaction()?;
         // Re-check inside the dispatch transaction: the policy may have been
         // tightened since the pre-check above.
-        if !super::ledger::dm_allowed_conn(&tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)? {
+        if !super::ledger::dm_allowed_conn(
+            &tx,
+            row.workspace_id,
+            row.caller_agent_id,
+            row.target_agent_id,
+        )? {
             return Err(super::ledger::dm_policy_blocked());
         }
         let (dm_id, receipt_id, hub_id, run_ids, message) =
@@ -1657,96 +1584,15 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
     rpc_result(id, task)
 }
 
-fn ip_is_disallowed(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 2)
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
-                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
-                || o[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return ip_is_disallowed(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-        }
-    }
-}
-
 async fn validate_push_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_PUSH_URL_CHARS {
-        return Err("push webhook url must be 1-2048 characters".to_string());
-    }
-    let url =
-        reqwest::Url::parse(trimmed).map_err(|_| "push webhook url is invalid".to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("push webhook url must use http or https".to_string());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("push webhook url must not contain credentials".to_string());
-    }
-    if std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
-        return Ok(trimmed.to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "push webhook url must include a host".to_string())?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") {
-        return Err("push webhook url must not target localhost".to_string());
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if ip_is_disallowed(ip) {
-            return Err(
-                "push webhook url must not target a private, loopback, link-local or metadata IP"
-                    .to_string(),
-            );
-        }
-        return Ok(trimmed.to_string());
-    }
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "push webhook url has no valid port".to_string())?;
-    let resolved = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|_| "push webhook host could not be resolved".to_string())?;
-    let mut any = false;
-    for addr in resolved {
-        any = true;
-        if ip_is_disallowed(addr.ip()) {
-            return Err(
-                "push webhook host resolves to a private, loopback, link-local or metadata IP"
-                    .to_string(),
-            );
-        }
-    }
-    if !any {
-        return Err("push webhook host could not be resolved".to_string());
-    }
-    Ok(trimmed.to_string())
+    // Store-time validation is literal-only, matching agent webhooks: DNS is
+    // validated and pinned again at delivery. Requiring a resolvable receiver
+    // here would make notification setup ordering-dependent when the receiver
+    // starts after the task.
+    crate::webhook_security::validate_webhook_url_literal(
+        raw,
+        crate::webhook_security::allow_private_webhooks_from_env(),
+    )
 }
 
 fn extract_push_config(params: &Value) -> Result<(String, String, Option<String>), String> {
@@ -1799,7 +1645,9 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
     };
     let updated = state.db.with(|c| {
         c.execute(
-            "UPDATE a2a_tasks SET push_webhook_url = ?1, push_auth_token = ?2, updated_at = ?3
+            "UPDATE a2a_tasks SET push_webhook_url = ?1, push_auth_token = ?2, updated_at = ?3,
+                push_last_error = NULL, push_last_attempt_at = NULL, push_last_outcome = NULL,
+                push_config_version = push_config_version + 1
              WHERE id = ?4 AND workspace_id = ?5",
             params![url, token, now_unix(), row.id, caller.workspace_id],
         )
@@ -1812,6 +1660,7 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
                 "pushNotificationConfig": {
                     "url": url,
                     "hasToken": token.is_some(),
+                    "reachability": "unverified-at-setup",
                 }
             }),
         ),
@@ -1828,6 +1677,16 @@ async fn push_set_inner(state: &AppState, caller: &Agent, params: &Value, id: &V
     }
 }
 
+fn push_reachability(outcome: Option<&str>) -> &'static str {
+    match outcome {
+        None => "unverified-at-setup",
+        // Any HTTP response, including a 401/403 rejection, proves that the
+        // receiver was reachable even when it refused the notification.
+        Some("success" | "http-error") => "reachable-last-delivery",
+        Some(_) => "unreachable-last-delivery",
+    }
+}
+
 fn push_get_inner(state: &AppState, caller: &Agent, params: &Value, id: &Value) -> Value {
     let Some(task_id) = extract_task_id(params) else {
         return rpc_error(
@@ -1840,6 +1699,7 @@ fn push_get_inner(state: &AppState, caller: &Agent, params: &Value, id: &Value) 
         Ok(row) => row,
         Err(response) => return response,
     };
+    let reachability = push_reachability(row.push_last_outcome.as_deref());
     rpc_result(
         id,
         json!({
@@ -1848,6 +1708,10 @@ fn push_get_inner(state: &AppState, caller: &Agent, params: &Value, id: &Value) 
                 "url": url,
                 "hasToken": row.push_auth_token.as_ref().is_some_and(|t| !t.is_empty()),
                 "tokenMasked": row.push_auth_token.as_ref().is_some_and(|t| !t.is_empty()),
+                "reachability": reachability,
+                "lastDeliveryError": row.push_last_error,
+                "lastDeliveryAt": row.push_last_attempt_at.map(iso_from_unix),
+                "lastDeliveryOutcome": row.push_last_outcome,
             })),
         }),
     )
@@ -1949,4 +1813,301 @@ pub fn router() -> axum::Router<AppState> {
         .route("/v1/a2a/agents/{id}/card", put(update_agent_card))
         .route("/v1/a2a/agents/{handle}", post(rpc_agent))
         .route("/v1/a2a/rpc", post(rpc_gateway))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{push_reachability, push_set_inner, spawn_push_notification};
+    use rusqlite::params;
+
+    fn push_test_state(test_name: &str, webhook_url: &str) -> crate::state::AppState {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = format!(
+            "/tmp/aghub-a2a-push-{}-{}-{}.db",
+            test_name,
+            std::process::id(),
+            unique
+        );
+        let db = crate::db::Db::open(&path).expect("open test db");
+        db.migrate().expect("migrate");
+        let state = crate::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+        state
+            .db
+            .with(|c| {
+                for (id, handle) in [(1, "caller"), (2, "target")] {
+                    c.execute(
+                        "INSERT INTO agents (id, handle, name, token, created_at, workspace_id)
+                         VALUES (?1, ?2, ?2, ?2, 'now', 1)",
+                        params![id, handle],
+                    )?;
+                }
+                c.execute(
+                    "INSERT INTO a2a_tasks
+                        (id, workspace_id, target_agent_id, caller_agent_id, context_id, state,
+                         push_webhook_url, created_at, updated_at)
+                     VALUES
+                        ('task-push-test', 1, 2, 1, 'ctx', 'completed', ?1, 0, 0)",
+                    params![webhook_url],
+                )
+            })
+            .expect("insert task");
+        state
+    }
+
+    struct EnvRestore {
+        key: &'static str,
+        old: Option<String>,
+    }
+
+    impl EnvRestore {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = std::env::var(key).ok();
+            std::env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn caller_agent() -> crate::models::Agent {
+        crate::models::Agent {
+            id: 1,
+            handle: "caller".to_string(),
+            name: "caller".to_string(),
+            webhook_url: None,
+            role: String::new(),
+            created_at: "now".to_string(),
+            workspace_id: 1,
+            avatar: String::new(),
+            heartbeat_status: None,
+            current_task: None,
+            repo: None,
+            branch: None,
+            last_seen_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_delivery_records_generic_validation_outcome() {
+        let state = push_test_state("validation", "https://receiver-not-started.invalid/hook");
+
+        spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+
+        // Delivery allows DNS plus transport up to eight seconds; the test must
+        // outwait that deadline instead of racing a slow resolver.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let row = state
+                .db
+                .with(|c| {
+                    c.query_row(
+                        "SELECT push_last_error, push_last_attempt_at, push_last_outcome
+                         FROM a2a_tasks WHERE id = 'task-push-test'",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, Option<String>>(0)?,
+                                r.get::<_, Option<i64>>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                })
+                .expect("load delivery outcome");
+            if row.1.is_some() {
+                assert_eq!(row.2.as_deref(), Some("validation-error"));
+                assert_eq!(
+                    row.0.as_deref(),
+                    Some("webhook destination failed validation")
+                );
+                assert!(!row.0.as_deref().unwrap().contains("could not be resolved"));
+                assert!(!row.0.as_deref().unwrap().contains("private"));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "push delivery outcome was not recorded"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn hanging_server() -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let url = format!(
+            "http://{}/hook",
+            listener.local_addr().expect("listener addr")
+        );
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Ok((socket, _)) = listener.accept().await {
+                let _ = accepted_tx.send(());
+                let _ = release_rx.await;
+                drop(socket);
+            }
+        });
+        (url, accepted_rx, release_tx)
+    }
+
+    #[tokio::test]
+    async fn same_settings_reset_invalidates_inflight_delivery() {
+        let _restore = EnvRestore::set("AGHUB_ALLOW_PRIVATE_WEBHOOKS", "1");
+        let (url, accepted_rx, release_tx) = hanging_server().await;
+        let state = push_test_state("same-reset", &url);
+
+        let delivery = spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), accepted_rx)
+            .await
+            .expect("webhook connection timed out")
+            .expect("webhook connection observed");
+
+        let response = push_set_inner(
+            &state,
+            &caller_agent(),
+            &serde_json::json!({
+                "id": "task-push-test",
+                "pushNotificationConfig": { "url": url }
+            }),
+            &serde_json::json!("reset"),
+        )
+        .await;
+        assert!(response.get("error").is_none(), "reset failed: {response}");
+        let _ = release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(2), delivery)
+            .await
+            .expect("in-flight delivery did not finish")
+            .expect("in-flight delivery task panicked");
+
+        let row = state
+            .db
+            .with(|c| {
+                c.query_row(
+                    "SELECT push_config_version, push_last_error, push_last_attempt_at, push_last_outcome
+                     FROM a2a_tasks WHERE id = 'task-push-test'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+            })
+            .expect("load reset outcome");
+        assert_eq!(row.0, 1);
+        assert_eq!(row.1, None, "stale in-flight error survived reset");
+        assert_eq!(row.2, None, "stale in-flight timestamp survived reset");
+        assert_eq!(row.3, None, "stale in-flight outcome survived reset");
+
+        // Positive control: the same kind of transport failure must still be
+        // recorded when no reset happens while that delivery is in flight.
+        let (control_url, control_accepted_rx, control_release_tx) = hanging_server().await;
+        let response = push_set_inner(
+            &state,
+            &caller_agent(),
+            &serde_json::json!({
+                "id": "task-push-test",
+                "pushNotificationConfig": { "url": control_url }
+            }),
+            &serde_json::json!("control-reset"),
+        )
+        .await;
+        assert!(
+            response.get("error").is_none(),
+            "control config failed: {response}"
+        );
+        let control_delivery = spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), control_accepted_rx)
+            .await
+            .expect("control webhook connection timed out")
+            .expect("control webhook connection observed");
+        let _ = control_release_tx.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(2), control_delivery)
+            .await
+            .expect("control delivery did not finish")
+            .expect("control delivery task panicked");
+
+        let row = state
+            .db
+            .with(|c| {
+                c.query_row(
+                    "SELECT push_config_version, push_last_error, push_last_attempt_at, push_last_outcome
+                     FROM a2a_tasks WHERE id = 'task-push-test'",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+            })
+            .expect("load control outcome");
+        assert_eq!(row.0, 2);
+        assert_eq!(row.3.as_deref(), Some("transport-error"));
+        assert!(
+            row.1
+                .as_deref()
+                .is_some_and(|e| e.starts_with("webhook request failed:")),
+            "control transport error was not recorded: {row:?}"
+        );
+        assert!(
+            row.2.is_some(),
+            "control delivery timestamp was not recorded"
+        );
+    }
+
+    #[test]
+    fn http_rejections_are_reachable_delivery_outcomes() {
+        assert_eq!(push_reachability(None), "unverified-at-setup");
+        assert_eq!(
+            push_reachability(Some("success")),
+            "reachable-last-delivery"
+        );
+        assert_eq!(
+            push_reachability(Some("http-error")),
+            "reachable-last-delivery"
+        );
+        assert_eq!(
+            push_reachability(Some("transport-error")),
+            "unreachable-last-delivery"
+        );
+        assert_eq!(
+            push_reachability(Some("validation-error")),
+            "unreachable-last-delivery"
+        );
+    }
 }

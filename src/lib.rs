@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cli;
+pub mod command_safety;
 pub mod db;
 pub mod embeddings;
 pub mod error;
@@ -11,3 +12,4 @@ pub mod ratelimit;
 pub mod state;
 pub mod triggers;
 pub mod ui;
+pub mod webhook_security;

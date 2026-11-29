@@ -12,7 +12,7 @@
 //! `NoopGitHub` and GitHub endpoints answer `503 github_unavailable`.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -37,6 +37,76 @@ impl std::fmt::Display for GitHubApiError {
             Some(status) => write!(f, "github api error ({status}): {}", self.message),
             None => write!(f, "github request failed: {}", self.message),
         }
+    }
+}
+
+/// Operator-controlled repository entitlements, keyed by workspace slug.
+///
+/// A server-wide GitHub token cannot establish which customer workspace owns
+/// which upstream repository. The hub therefore refuses repository access
+/// unless the operator explicitly grants `owner/repo` (or `owner/*`) to the
+/// workspace in `AGHUB_GITHUB_REPO_GRANTS`.
+#[derive(Clone, Debug, Default)]
+pub struct GitHubRepoGrants {
+    by_workspace: HashMap<String, HashSet<(String, String)>>,
+}
+
+impl GitHubRepoGrants {
+    pub fn allow(&mut self, workspace_slug: &str, owner: &str, name: &str) {
+        self.by_workspace
+            .entry(workspace_slug.trim().to_ascii_lowercase())
+            .or_default()
+            .insert((owner.to_ascii_lowercase(), name.to_ascii_lowercase()));
+    }
+
+    pub fn is_allowed(&self, workspace_slug: &str, owner: &str, name: &str) -> bool {
+        let Some(entries) = self.by_workspace.get(&workspace_slug.to_ascii_lowercase()) else {
+            return false;
+        };
+        let owner = owner.to_ascii_lowercase();
+        let name = name.to_ascii_lowercase();
+        entries.contains(&(owner.clone(), name)) || entries.contains(&(owner, "*".to_string()))
+    }
+
+    /// Parse `AGHUB_GITHUB_REPO_GRANTS` as a JSON object:
+    /// `{"workspace-slug": ["owner/repo", "owner/*"]}`. Invalid input is an
+    /// error so startup configuration can fail closed rather than open.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let mut grants = Self::default();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(grants);
+        }
+        let value: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("AGHUB_GITHUB_REPO_GRANTS must be a JSON object: {e}"))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| "AGHUB_GITHUB_REPO_GRANTS must be a JSON object".to_string())?;
+        for (workspace, entries) in object {
+            if workspace.trim().is_empty() || workspace.chars().any(char::is_control) {
+                return Err("AGHUB_GITHUB_REPO_GRANTS has an invalid workspace slug".into());
+            }
+            let entries = entries
+                .as_array()
+                .ok_or_else(|| format!("grants for {workspace:?} must be an array"))?;
+            for entry in entries {
+                let entry = entry
+                    .as_str()
+                    .ok_or_else(|| format!("grants for {workspace:?} must be strings"))?;
+                let (owner, name) = entry
+                    .split_once('/')
+                    .ok_or_else(|| format!("grant {entry:?} must be owner/repo or owner/*"))?;
+                if owner.trim().is_empty()
+                    || owner == "*"
+                    || name.trim().is_empty()
+                    || (name != "*" && name.chars().any(char::is_control))
+                {
+                    return Err(format!("grant {entry:?} is invalid"));
+                }
+                grants.allow(workspace, owner.trim(), name.trim());
+            }
+        }
+        Ok(grants)
     }
 }
 
@@ -87,19 +157,25 @@ impl GitHubTransport for GitHubClient {
                 .timeout(Duration::from_secs(10))
                 .send()
                 .await
-                .map_err(|e| GitHubApiError { status: None, message: e.to_string() })?;
+                .map_err(|e| GitHubApiError {
+                    status: None,
+                    message: e.to_string(),
+                })?;
             let status = resp.status().as_u16();
-            let body: Value = resp
-                .json()
-                .await
-                .map_err(|e| GitHubApiError { status: Some(status), message: e.to_string() })?;
+            let body: Value = resp.json().await.map_err(|e| GitHubApiError {
+                status: Some(status),
+                message: e.to_string(),
+            })?;
             if !(200..300).contains(&status) {
                 let message = body
                     .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or("request failed")
                     .to_string();
-                return Err(GitHubApiError { status: Some(status), message });
+                return Err(GitHubApiError {
+                    status: Some(status),
+                    message,
+                });
             }
             Ok(body)
         })
@@ -120,12 +196,15 @@ impl GitHubTransport for GitHubClient {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| GitHubApiError { status: None, message: e.to_string() })?;
+                .map_err(|e| GitHubApiError {
+                    status: None,
+                    message: e.to_string(),
+                })?;
             let status = resp.status().as_u16();
-            let body: Value = resp
-                .json()
-                .await
-                .map_err(|e| GitHubApiError { status: Some(status), message: e.to_string() })?;
+            let body: Value = resp.json().await.map_err(|e| GitHubApiError {
+                status: Some(status),
+                message: e.to_string(),
+            })?;
             if !(200..300).contains(&status) {
                 let message = body
                     .get("message")
@@ -212,7 +291,9 @@ struct MockState {
 
 impl MockGitHub {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(MockState::default())) }
+        Self {
+            inner: Arc::new(Mutex::new(MockState::default())),
+        }
     }
 
     /// Register repository metadata the mock will serve.
@@ -235,7 +316,11 @@ impl MockGitHub {
 
     /// Register the pull-request list the mock will serve (a JSON array).
     pub fn set_pulls(&self, owner: &str, name: &str, pulls: Value) {
-        self.inner.lock().unwrap().pulls.insert(mock_key(owner, name), pulls);
+        self.inner
+            .lock()
+            .unwrap()
+            .pulls
+            .insert(mock_key(owner, name), pulls);
     }
 
     /// Paths requested so far (with query strings), in call order.
@@ -247,7 +332,11 @@ impl MockGitHub {
     /// Multiple queued responses are served in order.
     pub fn push_post_response(&self, path: &str, result: GitHubResult) {
         let mut state = self.inner.lock().unwrap();
-        state.posts.entry(path.to_lowercase()).or_default().push(result);
+        state
+            .posts
+            .entry(path.to_lowercase())
+            .or_default()
+            .push(result);
     }
 }
 
@@ -269,17 +358,35 @@ fn mock_handle(inner: &mut MockState, path: &str) -> GitHubResult {
     let (owner, name) = match (parts.next(), parts.next()) {
         (Some(o), Some(n)) if !o.is_empty() && !n.is_empty() => (o, n),
         _ => {
-            return Err(GitHubApiError { status: Some(404), message: "Not Found".into() });
+            return Err(GitHubApiError {
+                status: Some(404),
+                message: "Not Found".into(),
+            });
         }
     };
     let key = mock_key(owner, name);
     let tail = parts.next().is_some();
     if tail {
         if !rest.ends_with("/pulls") {
-            return Err(GitHubApiError { status: Some(404), message: "Not Found".into() });
+            return Err(GitHubApiError {
+                status: Some(404),
+                message: "Not Found".into(),
+            });
         }
-        if !inner.repos.contains_key(&key) {
-            return Err(GitHubApiError { status: Some(404), message: "Not Found".into() });
+        match inner.repos.get(&key) {
+            None => {
+                return Err(GitHubApiError {
+                    status: Some(404),
+                    message: "Not Found".into(),
+                });
+            }
+            Some(Err((status, message))) => {
+                return Err(GitHubApiError {
+                    status: Some(*status),
+                    message: message.clone(),
+                });
+            }
+            Some(Ok(_)) => {}
         }
         return Ok(inner
             .pulls
@@ -289,10 +396,14 @@ fn mock_handle(inner: &mut MockState, path: &str) -> GitHubResult {
     }
     match inner.repos.get(&key) {
         Some(Ok(repo)) => Ok(repo.clone()),
-        Some(Err((status, message))) => {
-            Err(GitHubApiError { status: Some(*status), message: message.clone() })
-        }
-        None => Err(GitHubApiError { status: Some(404), message: "Not Found".into() }),
+        Some(Err((status, message))) => Err(GitHubApiError {
+            status: Some(*status),
+            message: message.clone(),
+        }),
+        None => Err(GitHubApiError {
+            status: Some(404),
+            message: "Not Found".into(),
+        }),
     }
 }
 
@@ -311,9 +422,11 @@ impl GitHubTransport for MockGitHub {
         let query = query.to_string();
         Box::pin(async move {
             let mut state = inner.lock().unwrap();
-            state
-                .calls
-                .push(if query.is_empty() { path.clone() } else { format!("{path}?{query}") });
+            state.calls.push(if query.is_empty() {
+                path.clone()
+            } else {
+                format!("{path}?{query}")
+            });
             mock_handle(&mut state, &path)
         })
     }
@@ -346,7 +459,18 @@ pub fn from_env(http: reqwest::Client) -> std::sync::Arc<dyn GitHubTransport> {
                 .map(|b| b.trim().trim_end_matches('/').to_string())
                 .filter(|b| !b.is_empty())
                 .unwrap_or_else(|| "https://api.github.com".into());
-            std::sync::Arc::new(GitHubClient { http, token, base_url })
+            // GitHub redirects moved repositories to their new names. The
+            // integration authorizes the exact requested owner/name, so it
+            // must not silently follow that redirect into an ungranted repo.
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or(http);
+            std::sync::Arc::new(GitHubClient {
+                http,
+                token,
+                base_url,
+            })
         }
         None => std::sync::Arc::new(NoopGitHub),
     }
@@ -360,7 +484,11 @@ mod tests {
     #[tokio::test]
     async fn mock_serves_repo_metadata_and_pulls() {
         let mock = MockGitHub::new();
-        mock.set_repo("octocat", "Hello-World", json!({"full_name": "octocat/Hello-World"}));
+        mock.set_repo(
+            "octocat",
+            "Hello-World",
+            json!({"full_name": "octocat/Hello-World"}),
+        );
         mock.set_pulls(
             "octocat",
             "Hello-World",
@@ -370,7 +498,10 @@ mod tests {
         let repo = mock.get("/repos/octocat/Hello-World", "").await.unwrap();
         assert_eq!(repo["full_name"], "octocat/Hello-World");
 
-        let pulls = mock.get("/repos/octocat/Hello-World/pulls", "state=all").await.unwrap();
+        let pulls = mock
+            .get("/repos/octocat/Hello-World/pulls", "state=all")
+            .await
+            .unwrap();
         assert_eq!(pulls[0]["number"], 2);
 
         // Slug lookups are case-insensitive, like the real API.
@@ -393,7 +524,10 @@ mod tests {
         let err = mock.get("/repos/nobody/nothing", "").await.unwrap_err();
         assert_eq!(err.status, Some(404));
         // A registered repo without pulls answers an empty list.
-        let pulls = mock.get("/repos/octocat/Hello-World/pulls", "").await.unwrap();
+        let pulls = mock
+            .get("/repos/octocat/Hello-World/pulls", "")
+            .await
+            .unwrap();
         assert!(pulls.as_array().unwrap().is_empty());
         // Paths that are not repos or pull lists are not understood.
         assert_eq!(mock.get("/other", "").await.unwrap_err().status, Some(404));
@@ -403,8 +537,30 @@ mod tests {
     async fn mock_can_inject_upstream_errors() {
         let mock = MockGitHub::new();
         mock.set_repo_error("octocat", "Hello-World", 403, "rate limit");
-        let err = mock.get("/repos/octocat/Hello-World", "").await.unwrap_err();
+        let err = mock
+            .get("/repos/octocat/Hello-World", "")
+            .await
+            .unwrap_err();
         assert_eq!(err.status, Some(403));
         assert_eq!(err.message, "rate limit");
+    }
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::GitHubRepoGrants;
+
+    #[test]
+    fn repo_grants_are_workspace_scoped_and_fail_closed() {
+        let grants = GitHubRepoGrants::parse(
+            r#"{"alpha-workspace":["acme/api","org/*"],"other-workspace":["other/repo"]}"#,
+        )
+        .unwrap();
+        assert!(grants.is_allowed("alpha-workspace", "ACME", "api"));
+        assert!(grants.is_allowed("alpha-workspace", "org", "anything"));
+        assert!(!grants.is_allowed("other-workspace", "acme", "api"));
+        assert!(!grants.is_allowed("missing-workspace", "acme", "api"));
+        assert!(GitHubRepoGrants::parse("[]").is_err());
+        assert!(GitHubRepoGrants::parse("{\"x\":[\"*/repo\"]}").is_err());
     }
 }

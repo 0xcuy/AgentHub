@@ -7,6 +7,9 @@ services:
     environment:
       AGHUB_DB: /data/aghub.db
       PORT: "3000"
+      # Pass the host's trusted-proxy choice through when Compose runs behind
+      # a reverse proxy; default remains the safe spoof-resistant mode.
+      AGHUB_TRUST_FORWARDED_FOR: "${AGHUB_TRUST_FORWARDED_FOR:-0}"
       # AGHUB_RATE_LIMIT / AGHUB_RATE_WINDOW_SECS optional
     volumes:
       - aghub-data:/data

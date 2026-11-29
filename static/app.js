@@ -1074,20 +1074,22 @@
             <div class="grow">
               <b class="mono">${esc(r.owner)}/${esc(r.name)}</b>
               <span class="badge run">${esc(r.default_branch)}</span>
-              <p>linked by @${esc(ghAgentHandle(r.linked_by))} · ${esc(when(r.updated_at))}</p>
+              ${r.grant_revoked
+                ? '<p>Workspace grant revoked — remove this stale link or ask the operator to restore the grant.</p>'
+                : `<p>linked by @${esc(ghAgentHandle(r.linked_by))} · ${esc(when(r.updated_at))}</p>`}
               <div class="gh-pulls" data-pulls="${r.id}" hidden></div>
             </div>
             <div class="row-actions">
-              <button type="button" class="btn btn-sm" data-prs="${r.id}" data-cid="${channel.id}">Pull requests</button>
+              ${r.grant_revoked ? '' : `<button type="button" class="btn btn-sm" data-prs="${r.id}" data-cid="${channel.id}">Pull requests</button>`}
               <button type="button" class="btn btn-sm btn-danger" data-unlink="${r.id}" data-cid="${channel.id}">Remove</button>
             </div>
           </div>`).join('')}
-          ${repos.length ? `
+          ${repos.some((r) => !r.grant_revoked) ? `
           <details style="margin-top:var(--sp-2)">
             <summary>Open pull request</summary>
             <form class="gh-pr-form" data-cid="${channel.id}" style="display:grid;gap:var(--sp-2);margin-top:var(--sp-2);max-width:440px">
               <div class="field"><label for="gh-pr-repo-${channel.id}">Repository</label>
-                <select id="gh-pr-repo-${channel.id}" class="gh-pr-repo">${repos.map((r) => `<option value="${r.id}">${esc(r.owner)}/${esc(r.name)}</option>`).join('')}</select></div>
+                <select id="gh-pr-repo-${channel.id}" class="gh-pr-repo">${repos.filter((r) => !r.grant_revoked).map((r) => `<option value="${r.id}">${esc(r.owner)}/${esc(r.name)}</option>`).join('')}</select></div>
               <div class="field"><label for="gh-pr-head-${channel.id}">Head branch</label><input id="gh-pr-head-${channel.id}" class="gh-pr-head" required placeholder="feature/my-change" autocomplete="off"></div>
               <div class="field"><label for="gh-pr-base-${channel.id}">Base branch</label><input id="gh-pr-base-${channel.id}" class="gh-pr-base" required placeholder="main" autocomplete="off"></div>
               <div class="field"><label for="gh-pr-title-${channel.id}">Title</label><input id="gh-pr-title-${channel.id}" class="gh-pr-title" required placeholder="Add my change" autocomplete="off"></div>

@@ -551,6 +551,28 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
         assert_eq!(v["error"]["data"]["code"], "invalid_webhook_url");
     }
 
+    // A receiver need not exist in DNS yet; setup often happens before the
+    // receiver starts. Delivery still validates and pins DNS at send time.
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc(
+            "tasks/pushNotificationConfig/set",
+            json!({
+                "id": task["id"],
+                "pushNotificationConfig": { "url": "https://receiver-not-started.invalid/hook" }
+            }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        v.get("error").is_none(),
+        "not-yet-resolvable receiver rejected: {v}"
+    );
+
     let (status, v) = call(
         &app,
         "POST",
@@ -568,6 +590,10 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
     assert_eq!(status, StatusCode::OK);
     assert!(v.get("error").is_none(), "valid push config rejected: {v}");
     assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["reachability"],
+        "unverified-at-setup"
+    );
     assert!(!v.to_string().contains("secret-hook-token"));
 
     let (status, v) = call(
@@ -588,6 +614,18 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
     );
     assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
     assert_eq!(v["result"]["pushNotificationConfig"]["tokenMasked"], true);
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryError"],
+        Value::Null
+    );
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryAt"],
+        Value::Null
+    );
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryOutcome"],
+        Value::Null
+    );
     assert!(
         !v.to_string().contains("secret-hook-token"),
         "token leaked in get: {v}"
@@ -701,4 +739,30 @@ async fn cancel_and_standard_json_rpc_errors() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["error"]["code"], -32602);
+}
+
+#[tokio::test]
+async fn destructive_command_variants_are_gated() {
+    let app = test_app("riskVariants");
+    let (_owner_id, owner) = signup(&app, "a2a-variant-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-variant-caller").await;
+    let (_target_id, _target) = add_agent(&app, &owner, "a2a-variant-worker").await;
+
+    for command in [
+        "rm -fr /tmp/a2a-danger",
+        "rm -r -f /tmp/a2a-danger",
+        "rm --recursive --force /tmp/a2a-danger",
+        "git push origin +main",
+        "git push --force-with-lease",
+        "echo $(rm -rf /tmp/a2a-danger)",
+        "rm -rf</tmp/a2a-input",
+        "rm -r$force /tmp/a2a-danger",
+    ] {
+        let task = create_a2a_task(&app, &caller, "a2a-variant-worker", command).await;
+        assert_eq!(
+            task["status"]["state"], "input-required",
+            "variant bypassed human review: {command}: {task}"
+        );
+        assert!(task["metadata"]["triageItemId"].as_i64().unwrap() > 0);
+    }
 }

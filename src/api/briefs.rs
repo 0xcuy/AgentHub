@@ -429,6 +429,7 @@ fn query_recent_thread(
             "SELECT m.id, m.channel_id, ch.name, m.sender_id, a.handle, m.body, m.created_at
              FROM messages m
              JOIN channels ch ON ch.id = m.channel_id
+             JOIN channel_members cm ON cm.channel_id = ch.id AND cm.agent_id = ?2
              JOIN agents a ON a.id = m.sender_id
              WHERE ch.workspace_id = ?1 AND m.sender_id IN (?2, ?3)
              ORDER BY m.id DESC LIMIT 10"
@@ -440,6 +441,7 @@ fn query_recent_thread(
             "SELECT m.id, m.channel_id, ch.name, m.sender_id, a.handle, m.body, m.created_at
              FROM messages m
              JOIN channels ch ON ch.id = m.channel_id
+             JOIN channel_members cm ON cm.channel_id = ch.id AND cm.agent_id = ?2
              JOIN agents a ON a.id = m.sender_id
              WHERE ch.workspace_id = ?1
                AND (m.sender_id IN (?2, ?3) OR lower(m.body) LIKE ?4)
@@ -704,11 +706,7 @@ fn query_proofs(
     rows.collect()
 }
 
-async fn search_memories(
-    state: &AppState,
-    headers: &HeaderMap,
-    query: String,
-) -> Vec<Value> {
+async fn search_memories(state: &AppState, headers: &HeaderMap, query: String) -> Vec<Value> {
     let q = MemoryQuery {
         query: Some(query),
         kind: None,
