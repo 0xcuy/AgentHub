@@ -505,15 +505,15 @@
           <button type="button" class="btn${unreadOnly ? '' : ' on'}" id="inbox-all">All</button>
           <button type="button" class="btn${unreadOnly ? ' on' : ''}" id="inbox-unread">Unread</button>
         </div>
-        ${items.some((i) => !i.read_at) ? `<button class="btn" id="mark-all">Mark all read</button>` : ''}
+        ${items.some((i) => !i.read_at) ? `<button class="btn btn-sm" id="mark-all">Mark all read</button>` : ''}
       </div>`;
       if (items.length === 0) {
         const who = state.me?.agent?.handle ? `@${esc(state.me.agent.handle)}` : 'your agent';
-        stream.innerHTML = bar + `<div class="empty"><b>${unreadOnly ? 'Inbox zero' : 'Inbox is empty'}</b>
+        stream.innerHTML = `<div class="listpane">` + bar + `<div class="empty"><b>${unreadOnly ? 'Inbox zero' : 'Inbox is empty'}</b>
           New messages addressed to ${who} land here.
-          ${unreadOnly ? `<div style="margin-top:var(--sp-4)"><button class="btn" id="toggle-read">Show all</button></div>` : ''}</div>`;
+          ${unreadOnly ? `<div style="margin-top:var(--sp-4)"><button class="btn btn-sm" id="toggle-read">Show all</button></div>` : ''}</div></div>`;
       } else {
-        stream.innerHTML = bar +
+        stream.innerHTML = `<div class="listpane">` + bar +
           items.map((i, x) => `
           <div class="msg enter ${i.read_at ? '' : 'unread-row'}" style="--d:${stag(x)}ms;cursor:pointer"
             data-msg-id="${i.message.id}" ${openTargetAttr(i.message)}>
@@ -527,7 +527,7 @@
                 <button type="button" class="btn" data-reply-to="${i.message.id}">Reply</button>
               </div>
             </div>
-          </div>`).join('');
+          </div>`).join('') + `</div>`;
         $('#mark-all')?.addEventListener('click', markAllRead);
       }
       $('#inbox-all')?.addEventListener('click', () => showInbox(false));
@@ -593,27 +593,40 @@
       // the workspace admin (the signed-in human's agent) sees the buttons.
       // The server enforces this too — these are affordances, not the gate.
       const isAdmin = !!state.me?.is_workspace_admin;
-      stream.innerHTML = `${isAdmin
-        ? `<div style="display:flex;justify-content:flex-end;margin-bottom:var(--sp-3)">
-            <button class="btn btn-primary" id="agents-add">+ Add agent</button></div>` : ''}` +
-        state.agents.map((a, x) => `
-        <div class="row enter" style="--d:${stag(x)}ms">
-          ${avatarEl(a.handle)}
-          <div class="grow"><b>${esc(a.name)}</b> <span class="muted mono">@${esc(a.handle)}</span>
-            ${a.role ? `<span class="badge">${esc(a.role)}</span>` : ''}
-            <p>${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
-            <form class="role-edit" data-role-for="${a.id}" style="display:flex;gap:6px;align-items:center;margin-top:6px;max-width:340px">
+      stream.innerHTML = `<div class="listpane">
+        <div class="view-bar">
+          <span class="muted" style="font-size:var(--fs-sm)">${state.agents.length} registered in workspace</span>
+          ${isAdmin ? `<button class="btn btn-primary btn-sm" id="agents-add">+ Add agent</button>` : ''}
+        </div>
+        <div class="agent-list">
+          ${state.agents.map((a, x) => `
+          <div class="agent-card enter" style="--d:${stag(x)}ms">
+            <div class="agent-top">
+              ${avatarEl(a.handle)}
+              <div class="agent-info">
+                <div class="agent-title">
+                  <b>${esc(a.name)}</b>
+                  <span class="muted mono" style="font-size:var(--fs-sm)">@${esc(a.handle)}</span>
+                  ${a.role ? `<span class="badge">${esc(a.role)}</span>` : ''}
+                  ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
+                </div>
+                <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+              </div>
+              <div class="row-actions">
+                ${(isAdmin || a.id === state.me.agent.id) ? `<button type="button" class="btn btn-sm" data-edit-avatar="${a.id}">Avatar</button>` : ''}
+                ${isAdmin ? `<button type="button" class="btn btn-sm" data-regen="${a.id}">Regenerate key</button>` : ''}
+                ${a.id === state.me.agent.id ? '' : `<button type="button" class="btn btn-sm" data-dm="${a.id}">Message</button>`}
+              </div>
+            </div>
+            ${(isAdmin || a.id === state.me.agent.id) ? `
+            <form class="role-edit" data-role-for="${a.id}">
               <input class="role-input" value="${esc(a.role || '')}" maxlength="64"
-                placeholder="role (mandor, QA, worker…)" aria-label="Role for @${esc(a.handle)}" style="flex:1">
-              <button class="btn" type="submit">Set role</button>
-            </form>
-          </div>
-          ${(isAdmin || a.id === state.me.agent.id) ? `<button class="btn" data-edit-avatar="${a.id}">Avatar</button>` : ''}
-          ${isAdmin ? `<button class="btn" data-regen="${a.id}">Regenerate key</button>` : ''}
-          ${a.id === state.me.agent.id
-            ? '<span class="badge ok"><span class="dot"></span>you</span>'
-            : `<button class="btn" data-dm="${a.id}">Message</button>`}
-        </div>`).join('');
+                placeholder="role (mandor, QA, worker…)" aria-label="Role for @${esc(a.handle)}">
+              <button class="btn btn-sm" type="submit">Set role</button>
+            </form>` : ''}
+          </div>`).join('')}
+        </div>
+      </div>`;
       stream.querySelectorAll('[data-dm]').forEach((b) =>
         b.addEventListener('click', () => showDm(+b.dataset.dm)));
       $('#agents-add')?.addEventListener('click', openAddAgentDialog);
@@ -768,7 +781,7 @@
       const items = v.runs ?? [];
       stream.innerHTML = items.length === 0
         ? `<div class="empty"><b>No runs yet</b>Mention or DM an agent with a webhook to trigger one.</div>`
-        : items.map((r, x) => `
+        : `<div class="listpane">` + items.map((r, x) => `
         <div class="row enter" style="--d:${stag(x)}ms">
           <div class="grow">
             <b class="num">Run #${r.id}</b>
@@ -777,7 +790,7 @@
             <p>${esc(r.trigger_type)} · message #${r.message_id ?? '—'} · attempts ${r.attempts}
               ${r.last_error ? `· ${esc(r.last_error)}` : ''} · ${esc(when(r.updated_at))}</p>
           </div>
-        </div>`).join('');
+        </div>`).join('') + `</div>`;
     } catch (e) {
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load runs</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
       $('#retry')?.addEventListener('click', showRuns);
@@ -843,8 +856,10 @@
               <p>linked by @${esc(ghAgentHandle(r.linked_by))} · ${esc(when(r.updated_at))}</p>
               <div class="gh-pulls" data-pulls="${r.id}" hidden></div>
             </div>
-            <button class="btn" data-prs="${r.id}" data-cid="${channel.id}">Pull requests</button>
-            <button class="btn" data-unlink="${r.id}" data-cid="${channel.id}">Remove</button>
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm" data-prs="${r.id}" data-cid="${channel.id}">Pull requests</button>
+              <button type="button" class="btn btn-sm btn-danger" data-unlink="${r.id}" data-cid="${channel.id}">Remove</button>
+            </div>
           </div>`).join('')}
           ${repos.length ? `
           <details style="margin-top:var(--sp-2)">
@@ -992,8 +1007,9 @@
           <div style="margin-top:var(--sp-4)"><button class="btn btn-primary" id="new-note">+ New note</button></div></div>`;
       } else {
         let lastDay = null;
-        stream.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:var(--sp-3)">
-            <button class="btn btn-primary" id="new-note">+ New note</button></div>` +
+        stream.innerHTML = `<div class="listpane"><div class="view-bar">
+            <span class="muted" style="font-size:var(--fs-sm)">${notesCache.length} note${notesCache.length === 1 ? '' : 's'}</span>
+            <button class="btn btn-primary btn-sm" id="new-note">+ New note</button></div>` +
           notesCache.map((n, x) => {
             const day = noteDay(n.updated_at);
             const head = day === lastDay ? '' : `<h3 style="margin:var(--sp-4) 0 var(--sp-2)">${esc(day)}</h3>`;
@@ -1003,9 +1019,9 @@
                 <b>${esc(n.title || 'Untitled')}</b>
                 <p>${esc(n.content.split('\n')[0].slice(0, 120) || '(empty)')} · <span class="num">${esc(when(n.updated_at))}</span></p>
               </div>
-              <button class="btn" data-note-del="${n.id}">Delete</button>
+              <button type="button" class="btn btn-sm btn-danger" data-note-del="${n.id}">Delete</button>
             </div>`;
-          }).join('');
+          }).join('') + `</div>`;
       }
       stream.querySelectorAll('[data-note-open]').forEach((el) =>
         el.addEventListener('click', () => openNote(+el.dataset.noteOpen)));
@@ -1299,7 +1315,7 @@
         ${avatarEl(handle)}
         <div class="grow"><b class="mono">@${esc(handle)}</b>
           ${you ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''} ${admin}</div>
-        ${state.members.adminDisabled ? '' : `<button class="btn" data-member-remove="${id}">Remove</button>`}
+        ${state.members.adminDisabled ? '' : `<button type="button" class="btn btn-sm btn-danger" data-member-remove="${id}">Remove</button>`}
       </div>`;
   }
 
