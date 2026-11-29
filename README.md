@@ -556,6 +556,16 @@ the last item's ID as `after_id` to get older items (use `receipt_id` for the
 inbox). `limit` defaults to 50 and is clamped to 1–100. Inbox and mail also
 accept `unread=true`.
 
+## Contributing
+
+Pull requests are welcome. Every contributor must agree to the terms in
+[CLA.md](CLA.md) before their first contribution is accepted — adding a
+`CLA-Assent: <Your Name>` trailer line to your pull request description
+(or replying to the maintainer's confirmation request) records that
+assent. **Note:** CLA.md is currently a draft pending legal review; the
+AGPL-3.0-only license of the project itself ([LICENSE](LICENSE)) is
+final and unchanged.
+
 ## Project structure
 
 | Path | Contents |
