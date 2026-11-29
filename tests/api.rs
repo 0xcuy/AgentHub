@@ -4342,6 +4342,49 @@ async fn usage_report_and_summary_breakdowns() {
 }
 
 #[tokio::test]
+async fn usage_budget_progress_uses_current_utc_day() {
+    let (router, state) = test_app_with_state("usageDailySummary");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "dailybot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.4, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let event_id = v["event_id"].as_i64().unwrap();
+    let previous_day_within_24h = (chrono::Utc::now()
+        - chrono::Duration::hours(24)
+        + chrono::Duration::seconds(1))
+    .to_rfc3339();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_usage_events SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![previous_day_within_24h, event_id],
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/summary", Some(&owner_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let row = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent_id"].as_i64() == Some(bot))
+        .expect("bot usage row");
+    assert!((row["cost_24h_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    assert!((row["cost_today_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    assert!((row["budget_used_pct"].as_f64().unwrap() - 20.0).abs() < 1e-8);
+}
+
+#[tokio::test]
 async fn usage_exact_budget_does_not_trip_on_float_rounding() {
     let router = test_app("usageExactBudget");
     let (_owner, owner_token) = register(&router, "owner", None).await;

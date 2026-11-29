@@ -442,6 +442,7 @@ pub async fn summary(
     let ws = agent.workspace_id;
     let cutoff24 = hours_ago(24);
     let cutoff7d = hours_ago(24 * 7);
+    let today_start = utc_day_start();
 
     let body = state.db.with(|c| {
         let (cost24, tokens24): (f64, i64) = c.query_row(
@@ -469,7 +470,8 @@ pub async fn summary(
                     COALESCE(SUM(CASE WHEN e.created_at >= ?1 THEN e.cost_usd ELSE 0 END), 0.0),
                     COALESCE(SUM(CASE WHEN e.created_at >= ?1 THEN e.input_tokens + e.output_tokens + e.cached_tokens ELSE 0 END), 0),
                     COALESCE(SUM(CASE WHEN e.created_at >= ?2 THEN e.cost_usd ELSE 0 END), 0.0),
-                    COALESCE(SUM(CASE WHEN e.created_at >= ?2 THEN e.input_tokens + e.output_tokens + e.cached_tokens ELSE 0 END), 0)
+                    COALESCE(SUM(CASE WHEN e.created_at >= ?2 THEN e.input_tokens + e.output_tokens + e.cached_tokens ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN e.created_at >= ?4 THEN e.cost_usd ELSE 0 END), 0.0)
              FROM agents a
              LEFT JOIN agent_guard_policies p
                ON p.agent_id = a.id AND p.workspace_id = a.workspace_id
@@ -481,8 +483,9 @@ pub async fn summary(
              ORDER BY a.id",
         )?;
         let agents = stmt
-            .query_map(params![cutoff24, cutoff7d, ws], |r| {
+            .query_map(params![cutoff24, cutoff7d, ws, today_start], |r| {
                 let cost24_agent: f64 = r.get(10)?;
+                let cost_today_agent: f64 = r.get(14)?;
                 let budget: Option<f64> = r.get(4)?;
                 Ok(serde_json::json!({
                     "agent_id": r.get::<_, i64>(0)?,
@@ -496,10 +499,11 @@ pub async fn summary(
                     "tripped_at": r.get::<_, Option<String>>(8)?,
                     "last_model": r.get::<_, Option<String>>(9)?,
                     "cost_24h_usd": cost24_agent,
+                    "cost_today_usd": cost_today_agent,
                     "tokens_24h": r.get::<_, i64>(11)?,
                     "cost_7d_usd": r.get::<_, f64>(12)?,
                     "tokens_7d": r.get::<_, i64>(13)?,
-                    "budget_used_pct": usage_percent(cost24_agent, budget),
+                    "budget_used_pct": usage_percent(cost_today_agent, budget),
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
