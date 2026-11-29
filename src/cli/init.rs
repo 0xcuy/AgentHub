@@ -6,6 +6,7 @@
 use super::client::HubClient;
 use super::config::Config;
 use serde_json::json;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 pub struct InitOutcome {
@@ -20,19 +21,39 @@ fn opt(rest: &[String], name: &str) -> Option<String> {
         .position(|a| a == name)
         .and_then(|i| rest.get(i + 1))
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn has(rest: &[String], name: &str) -> bool {
     rest.iter().any(|a| a == name)
 }
 
-fn home_base(config_dir: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(dir) = config_dir.filter(|s| !s.trim().is_empty()) {
-        return Ok(PathBuf::from(dir));
+fn absolutize(path: PathBuf) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        std::path::absolute(&path)
+            .map_err(|e| format!("cannot resolve absolute path for {}: {e}", path.display()))
     }
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .map_err(|_| "HOME is not set; pass --config-dir".to_string())
+}
+
+fn home_base(config_dir: Option<&str>) -> Result<PathBuf, String> {
+    let base = if let Some(dir) = config_dir.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        std::env::var("HOME")
+            .map(PathBuf::from)
+            .map_err(|_| "HOME is not set; pass --config-dir".to_string())?
+    };
+    absolutize(base)
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
 }
 
 fn validate_url(url: &str) -> Result<String, String> {
@@ -40,7 +61,21 @@ fn validate_url(url: &str) -> Result<String, String> {
     if !(clean.starts_with("http://") || clean.starts_with("https://")) {
         return Err("url must start with http:// or https://".into());
     }
+    let parsed = reqwest::Url::parse(&clean).map_err(|e| format!("invalid url: {e}"))?;
+    if parsed.scheme() == "http" {
+        let host = parsed.host_str().unwrap_or_default();
+        if !is_loopback_host(host) {
+            return Err(
+                "plain http is only allowed for loopback onboarding; use https for remote hubs"
+                    .into(),
+            );
+        }
+    }
     Ok(clean)
+}
+
+fn urls_match(left: &str, right: &str) -> bool {
+    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
 }
 
 fn prompt(prompt: &str, secret: bool) -> Result<String, String> {
@@ -52,14 +87,37 @@ fn prompt(prompt: &str, secret: bool) -> Result<String, String> {
     }
     eprint!("{prompt}: ");
     let _ = std::io::stderr().flush();
-    if secret {
-        let _ = std::process::Command::new("stty").arg("-echo").status();
-    }
+    let echo_disabled = if secret {
+        match std::process::Command::new("stty").arg("-echo").status() {
+            Ok(status) if status.success() => true,
+            Ok(status) => {
+                return Err(format!(
+                    "cannot disable terminal echo for a secret prompt (stty exited {status}); pass --token"
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "cannot disable terminal echo for a secret prompt ({e}); pass --token"
+                ));
+            }
+        }
+    } else {
+        false
+    };
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
-    if secret {
-        let _ = std::process::Command::new("stty").arg("echo").status();
+    if echo_disabled {
+        let restore = std::process::Command::new("stty").arg("echo").status();
         eprintln!();
+        match restore {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                return Err(format!(
+                    "cannot restore terminal echo (stty exited {status})"
+                ))
+            }
+            Err(e) => return Err(format!("cannot restore terminal echo: {e}")),
+        }
     }
     read.map_err(|e| format!("cannot read {prompt}: {e}"))?;
     Ok(line.trim().to_string())
@@ -70,14 +128,32 @@ fn atty_stdin() -> bool {
     std::io::stdin().is_terminal()
 }
 
+fn ensure_not_symlink(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "refusing to write through symlink {}; move it aside and retry",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+    }
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_else(|| "config".into());
+    name.push(".bak");
+    path.with_file_name(name)
+}
+
 fn backup(path: &Path) -> Result<(), String> {
     if path.exists() {
-        let bak = path.with_extension(format!(
-            "{}bak",
-            path.extension()
-                .map(|e| format!("{}.", e.to_string_lossy()))
-                .unwrap_or_default()
-        ));
+        ensure_not_symlink(path)?;
+        let bak = backup_path(path);
+        ensure_not_symlink(&bak)?;
         std::fs::copy(path, &bak).map_err(|e| {
             format!(
                 "cannot back up {} to {}: {e}",
@@ -99,6 +175,7 @@ fn write_target(
     if dry_run {
         return Ok(());
     }
+    ensure_not_symlink(path)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -109,6 +186,7 @@ fn write_target(
 }
 
 fn merge_mcp_json(path: &Path, exe: &str, aghub_config: &Path) -> Result<String, String> {
+    ensure_not_symlink(path)?;
     let mut root = if path.exists() {
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -128,16 +206,26 @@ fn merge_mcp_json(path: &Path, exe: &str, aghub_config: &Path) -> Result<String,
     serde_json::to_string_pretty(&root).map_err(|e| e.to_string())
 }
 
+fn toml_table_name(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("[[") {
+        return rest.find("]]").map(|end| rest[..end].trim());
+    }
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    trimmed[1..].find(']').map(|end| trimmed[1..1 + end].trim())
+}
+
 fn strip_codex_blocks(existing: &str) -> String {
     let mut out = String::new();
     let mut skipping = false;
     for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed == "[mcp_servers.aghub]" || trimmed == "[mcp_servers.aghub.env]" {
-            skipping = true;
-            continue;
-        }
-        if skipping && trimmed.starts_with('[') && trimmed.ends_with(']') {
+        if let Some(table) = toml_table_name(line) {
+            if table == "mcp_servers.aghub" || table == "mcp_servers.aghub.env" {
+                skipping = true;
+                continue;
+            }
             skipping = false;
         }
         if !skipping {
@@ -239,9 +327,46 @@ fn runtime_target(
         other => {
             return Err(format!(
                 "unsupported runtime {other}; choose claude, codex, devin, vibe, or gemini"
-            ))
+            ));
         }
     })
+}
+
+fn config_path(home: &Path, config_dir_override: bool) -> Result<PathBuf, String> {
+    if !config_dir_override {
+        if let Ok(path) = std::env::var("AGHUB_CONFIG") {
+            if !path.trim().is_empty() {
+                return absolutize(PathBuf::from(path));
+            }
+        }
+    }
+    Ok(home.join(".config").join("aghub").join("config.json"))
+}
+
+fn token_for_url(
+    url: &str,
+    flag_token: Option<String>,
+    env_url: Option<&str>,
+    env_token: Option<String>,
+    existing: Option<&Config>,
+) -> Result<String, String> {
+    if let Some(token) = flag_token.filter(|t| !t.is_empty()) {
+        return Ok(token);
+    }
+    if let (Some(env_url), Some(token)) = (env_url, env_token.as_ref().filter(|t| !t.is_empty())) {
+        if urls_match(env_url, url) {
+            return Ok(token.clone());
+        }
+    }
+    if let Some(cfg) = existing {
+        if urls_match(&cfg.url, url) {
+            return Ok(cfg.token.clone());
+        }
+    }
+    if atty_stdin() {
+        return prompt("AgentHub token", true);
+    }
+    Err("no token is known for the selected hub URL; pass --token explicitly".into())
 }
 
 pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
@@ -253,15 +378,26 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
     let no_test = has(rest, "--no-test") || dry_run;
     let json_out = has(rest, "--json");
     let global = has(rest, "--global");
-    let home = home_base(opt(rest, "--config-dir").as_deref())?;
-    let project = opt(rest, "--project-dir")
-        .map(PathBuf::from)
-        .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
-    let config_path = home.join(".config").join("aghub").join("config.json");
+    let config_dir = opt(rest, "--config-dir");
+    let config_dir_override = config_dir.is_some();
+    let home = home_base(config_dir.as_deref())?;
+    let project = absolutize(
+        opt(rest, "--project-dir")
+            .map(PathBuf::from)
+            .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?),
+    )?;
+    let config_path = config_path(&home, config_dir_override)?;
+    ensure_not_symlink(&config_path)?;
     let existing = Config::read_from(&config_path).ok();
 
-    let url = opt(rest, "--url")
-        .or_else(|| std::env::var("AGHUB_URL").ok())
+    let flag_url = opt(rest, "--url");
+    let flag_token = opt(rest, "--token");
+    let env_url = std::env::var("AGHUB_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let env_token = std::env::var("AGHUB_TOKEN").ok().filter(|s| !s.is_empty());
+    let url = flag_url
+        .or_else(|| env_url.clone())
         .or_else(|| existing.as_ref().map(|c| c.url.clone()))
         .map(|u| validate_url(&u))
         .transpose()?
@@ -271,44 +407,24 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
     } else {
         url
     };
-    let token = opt(rest, "--token")
-        .or_else(|| std::env::var("AGHUB_TOKEN").ok())
-        .or_else(|| existing.as_ref().map(|c| c.token.clone()))
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| prompt("AgentHub token", true).unwrap_or_default());
-    if token.is_empty() {
-        return Err("missing AgentHub token".into());
-    }
+    let token = token_for_url(
+        &url,
+        flag_token,
+        env_url.as_deref(),
+        env_token,
+        existing.as_ref(),
+    )?;
 
     let cfg = Config {
         url: url.clone(),
         token: token.clone(),
     };
-    let mut actions = Vec::new();
-    if dry_run {
-        actions.push(format!(
-            "write {} (token [REDACTED])",
-            config_path.display()
-        ));
-    } else {
-        backup(&config_path)?;
-        Config::save(&config_path, &cfg)?;
-        actions.push(format!(
-            "write {} (mode 600, token [REDACTED])",
-            config_path.display()
-        ));
-    }
 
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "aghub".to_string());
-    let target = runtime_target(
-        runtime,
-        &home,
-        &project,
-        global,
-        opt(rest, "--config-dir").is_some(),
-    )?;
+    let target = runtime_target(runtime, &home, &project, global, config_dir_override)?;
+    ensure_not_symlink(&target)?;
     let body = match runtime {
         "claude" | "gemini" => merge_mcp_json(&target, &exe, &config_path)?,
         "codex" => {
@@ -337,8 +453,9 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
         }
         _ => unreachable!(),
     };
-    write_target(&target, &(body + "\n"), dry_run, &mut actions)?;
 
+    // Verify before replacing the operator's working credentials: a bad token,
+    // WAF challenge, or unreachable hub must not break existing integrations.
     let mut verify = serde_json::json!({ "skipped": true });
     if !no_test {
         let client = HubClient::new(&url, &token)?;
@@ -368,6 +485,22 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
             "inbox_smoke": true
         });
     }
+
+    let mut actions = Vec::new();
+    if dry_run {
+        actions.push(format!(
+            "write {} (token [REDACTED])",
+            config_path.display()
+        ));
+    } else {
+        backup(&config_path)?;
+        Config::save(&config_path, &cfg)?;
+        actions.push(format!(
+            "write {} (mode 600, token [REDACTED])",
+            config_path.display()
+        ));
+    }
+    write_target(&target, &(body + "\n"), dry_run, &mut actions)?;
 
     let outcome = InitOutcome {
         runtime: runtime.into(),

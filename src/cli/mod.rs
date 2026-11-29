@@ -51,9 +51,9 @@ USAGE:
   aghub version | help
 
 CONFIG:
-  AGHUB_URL + AGHUB_TOKEN env vars win over the config file
-  (~/.config/aghub/config.json, overridable via AGHUB_CONFIG). The MCP
-  server and every command read the same config; tokens are never printed.
+  An explicit AGHUB_CONFIG profile selects the config file deterministically.
+  Otherwise AGHUB_URL + AGHUB_TOKEN env vars win over ~/.config/aghub/config.json.
+  The MCP server and every command read the same config; tokens are never printed.
 ";
 
 pub async fn run(args: Vec<String>) -> i32 {

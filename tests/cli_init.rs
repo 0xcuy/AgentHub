@@ -30,7 +30,7 @@ fn seed_existing(runtime: &str, target: &std::path::Path) {
         "claude" | "gemini" => {
             r#"{"mcpServers":{"other":{"command":"other-mcp"}},"keep":true}"#.to_string()
         }
-        "codex" => "[mcp_servers.other]\ncommand = \"other-mcp\"\n".to_string(),
+        "codex" => "[mcp_servers.aghub] # stale generated entry\ncommand = \"old-aghub\"\n\n[mcp_servers.other] # keep this table\ncommand = \"other-mcp\"\n".to_string(),
         "vibe" | "devin" => r#"{"keep":true}"#.to_string(),
         _ => unreachable!(),
     };
@@ -190,6 +190,160 @@ async fn init_dry_run_writes_nothing() {
     assert_eq!(code, 0);
     assert!(!cfg.join(".config/aghub/config.json").exists());
     assert!(!project.join(".mcp.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn init_rejects_remote_plain_http_and_symlinked_targets() {
+    let root = tempdir("security");
+    let cfg = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let code = aghub::cli::run(vec![
+        "init".into(),
+        "claude".into(),
+        "--url".into(),
+        "http://example.com".into(),
+        "--token".into(),
+        "secret".into(),
+        "--project-dir".into(),
+        project.display().to_string(),
+        "--config-dir".into(),
+        cfg.display().to_string(),
+        "--no-test".into(),
+    ])
+    .await;
+    assert_eq!(code, 1, "remote plain http must be rejected");
+    assert!(!cfg.join(".config/aghub/config.json").exists());
+
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside.json");
+        std::fs::write(&outside, "{\"keep\":true}\n").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join(".mcp.json")).unwrap();
+        let code = aghub::cli::run(vec![
+            "init".into(),
+            "claude".into(),
+            "--url".into(),
+            "http://127.0.0.1:3092".into(),
+            "--token".into(),
+            "secret".into(),
+            "--project-dir".into(),
+            project.display().to_string(),
+            "--config-dir".into(),
+            cfg.display().to_string(),
+            "--no-test".into(),
+        ])
+        .await;
+        assert_eq!(code, 1, "symlinked runtime config must be rejected");
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "{\"keep\":true}\n"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn failed_verification_does_not_replace_working_credentials() {
+    let (base, _owner_id, owner_token) = spawn_hub("verifyfirst").await;
+    let root = tempdir("verifyfirst");
+    let cfgdir = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let config_path = cfgdir.join(".config/aghub/config.json");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        json!({"url":base.clone(),"token":owner_token}).to_string(),
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&config_path).unwrap();
+
+    let code = aghub::cli::run(vec![
+        "init".into(),
+        "claude".into(),
+        "--url".into(),
+        base,
+        "--token".into(),
+        "definitely-wrong-token".into(),
+        "--project-dir".into(),
+        project.display().to_string(),
+        "--config-dir".into(),
+        cfgdir.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 1, "bad credentials must fail verification");
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+    assert!(!project.join(".mcp.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn explicit_config_profile_wins_over_ambient_env_in_mcp_child() {
+    let (base, _owner_id, owner_token) = spawn_hub("profile").await;
+    let root = tempdir("profile");
+    let profile = root.join("selected-profile.json");
+    std::fs::write(
+        &profile,
+        json!({"url":base,"token":owner_token}).to_string(),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_aghub_cli");
+    let output = tokio::process::Command::new(cli)
+        .args(["status"])
+        .env("AGHUB_CONFIG", &profile)
+        .env("AGHUB_URL", "http://127.0.0.1:1")
+        .env("AGHUB_TOKEN", "wrong-token")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "explicit profile should win over ambient env: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn init_honors_aghub_config_profile_in_child_process() {
+    let root = tempdir("initprofile");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let profile = root.join("custom-profile.json");
+    let cli = env!("CARGO_BIN_EXE_aghub_cli");
+    let output = std::process::Command::new(cli)
+        .args([
+            "init",
+            "claude",
+            "--url",
+            "http://127.0.0.1:3092",
+            "--token",
+            "profile-secret",
+            "--project-dir",
+            project.to_str().unwrap(),
+            "--no-test",
+        ])
+        .env("AGHUB_CONFIG", &profile)
+        .env_remove("AGHUB_URL")
+        .env_remove("AGHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "init with AGHUB_CONFIG failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(profile.exists());
+    let mcp: Value =
+        serde_json::from_str(&std::fs::read_to_string(project.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["aghub"]["env"]["AGHUB_CONFIG"],
+        profile.display().to_string()
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
