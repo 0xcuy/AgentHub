@@ -2,6 +2,7 @@ pub mod agents;
 pub mod channels;
 pub mod dms;
 pub mod github;
+pub mod handoffs;
 pub mod inbox;
 pub mod invites;
 pub mod locks;
@@ -9,6 +10,7 @@ pub mod mail;
 pub mod memory;
 pub mod messages;
 pub mod notes;
+pub mod proofs;
 pub mod reactions;
 pub mod runs;
 pub mod tasks;
@@ -32,10 +34,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app", get(crate::ui::app_page))
         .route("/static/app.css", get(crate::ui::stylesheet))
         .route("/static/app.js", get(crate::ui::script))
+        .route("/static/handoffs.js", get(crate::ui::handoffs_script))
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
         .route("/avatars.js", get(crate::ui::avatars_script))
+        .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/ui/signup", post(ui::signup))
@@ -100,6 +104,12 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/notes/{id}",
             get(notes::get_note).patch(notes::update).delete(notes::remove),
         )
+        .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
+        .route("/v1/handoffs/{id}", get(handoffs::get_one))
+        .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
+        .route("/v1/handoffs/{id}/complete", post(handoffs::complete))
+        .route("/v1/proofs", post(proofs::create).get(proofs::list))
+        .route("/v1/proofs/{id}/review", post(proofs::review))
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get))
         .route("/v1/runs/{id}/complete", post(runs::complete))

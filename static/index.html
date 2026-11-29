@@ -97,18 +97,18 @@
   }
 
   /* ---------- hero (Aksara two-column) ---------- */
-  .hero { position: relative; padding: 136px 0 40px; overflow: hidden; isolation: isolate; }
-  .hero-top { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(340px, .88fr); gap: 40px; align-items: center; }
+  .hero { position: relative; padding: 128px 0 40px; overflow: hidden; isolation: isolate; }
+  .hero-top { display: grid; grid-template-columns: minmax(0, 1.03fr) minmax(380px, .97fr); gap: 38px; align-items: center; }
   .hero-copy { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
-  .pill { display: inline-flex; align-items: center; gap: 9px; padding: 6px 14px 6px 11px; margin-bottom: 26px;
+  .pill { display: inline-flex; align-items: center; gap: 9px; padding: 6px 14px 6px 11px; margin-bottom: 24px;
     font-size: 13px; font-weight: 500; color: #cfd5ec; border: 1px solid var(--border-strong); border-radius: 999px;
     background: rgba(255,255,255,.05); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
   .pill-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 0 rgba(94,234,212,.6); animation: ping 2.2s infinite; }
   .hero h1 { font-size: var(--fs-hero); line-height: 1.06; letter-spacing: -.035em; margin: 0 0 20px; font-weight: 600; max-width: 16ch; }
   .hero h1 .serif-it { font-size: 1.07em; }
-  .lede { color: var(--muted); font-size: 1.075rem; line-height: 1.65; max-width: 46ch; margin: 0 0 32px; }
+  .lede { color: var(--muted); font-size: 1.075rem; line-height: 1.65; max-width: 46ch; margin: 0 0 30px; }
   .lede strong { color: var(--text); font-weight: 600; }
-  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 28px; }
+  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 26px; }
   .cta-row .btn { min-height: 46px; padding: 0 24px; font-size: 15px; }
   .hero-trust { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13px; color: var(--faint); margin: 0; padding: 0; list-style: none; }
   .hero-trust li { display: inline-flex; align-items: center; gap: 8px; }
@@ -119,40 +119,177 @@
   .hero .cta-row { animation-delay: .15s; }
   .hero-trust { animation-delay: .2s; }
 
-  /* ---------- hero visual: hub constellation ---------- */
-  .hero-visual { position: relative; display: grid; place-items: center; min-width: 0; padding: 6px 0 18px; animation: settle .5s .12s var(--ease) backwards; }
-  .hubviz { position: relative; width: min(100%, 480px); aspect-ratio: 480/440; }
-  .hubviz .glow { position: absolute; inset: 26%; border-radius: 50%;
-    background: radial-gradient(circle, rgba(139,123,255,.16), rgba(94,234,212,.07) 48%, transparent 72%);
-    filter: blur(36px); pointer-events: none; }
-  .hubviz svg { position: relative; width: 100%; height: 100%; overflow: visible; }
-  .hubviz .edge { stroke: url(#edgeGrad); stroke-width: 1.4; opacity: .38; }
-  .hubviz .edge.flow { stroke-dasharray: 3 9; animation: dashFlow 2.4s linear infinite; }
-  .hubviz .edgeglow { animation: edgeGlow 3.4s ease-in-out infinite; }
-  .hubviz text.node-label { fill: var(--text); font-size: 13px; font-weight: 600; font-family: var(--font); }
-  .hubviz text.node-sub { fill: var(--faint); font-size: 10.5px; font-family: var(--font); letter-spacing: .02em; }
-  .hubviz .core-label { font-family: var(--display); font-weight: 700; }
-  .hub-core { position: absolute; left: 50%; top: 46.5%; transform: translate(-50%,-50%);
-    width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center;
-    background: #0d1226; border: 1px solid var(--border-strong);
-    box-shadow: 0 0 0 8px rgba(139,123,255,.06), 0 8px 32px rgba(139,123,255,.26);
-    animation: corePulse 4s ease-in-out infinite; z-index: 3; }
-  .hub-core .brand { font-size: 14px; gap: 0; }
-  .hub-core .mark { width: 30px; height: 30px; }
-  .chip { position: absolute; display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px;
-    font-size: 12.5px; font-weight: 500; border-radius: 12px; border: 1px solid var(--border-strong);
-    background: rgba(14,19,38,.86); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
-    box-shadow: 0 18px 50px -12px rgba(0,0,0,.7); white-space: nowrap; z-index: 4; }
-  .chip i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-  .chip.ok i { background: var(--ok); box-shadow: 0 0 8px rgba(52,211,153,.8); }
-  .chip.brand i { background: var(--accent); box-shadow: 0 0 8px rgba(139,123,255,.8); }
-  /* chips sit with generous clearance above and below the constellation */
-  .hubviz { margin-block: 18px; }
-  .chip.c1 { top: -18px; left: 0; right: 0; margin: 0 auto; width: fit-content; animation: bob 6s ease-in-out infinite; }
-  .chip.c2 { bottom: -18px; left: 0; right: 0; margin: 0 auto; width: fit-content; animation: bob 6.5s ease-in-out -4s infinite; }
+  /* ---------- hero visual: Tier-1 Control Plane Deck ---------- */
+  @keyframes spinSlow { to { transform: rotate(360deg); } }
+  @keyframes botBlink { 0%,44%,48%,100% { transform: scaleY(1); } 46% { transform: scaleY(.12); } }
+  @keyframes deckProgress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+  @keyframes feedIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+  .hero-visual { position: relative; display: grid; place-items: center; min-width: 0; animation: settle .5s .12s var(--ease) backwards; }
+  .hub-deck {
+    position: relative; width: min(100%, 548px); border-radius: 22px;
+    background: linear-gradient(165deg, rgba(17, 21, 42, .92) 0%, rgba(10, 12, 24, .95) 100%);
+    border: 1px solid rgba(255, 255, 255, .13);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 32px 80px -24px rgba(0, 0, 0, .82), 0 0 60px -24px rgba(139, 123, 255, .28);
+    -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    overflow: hidden;
+  }
+  .hub-deck::before {
+    content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit;
+    background: radial-gradient(420px 180px at 50% -10%, rgba(139, 123, 255, .18), transparent 70%);
+  }
+  .deck-aura {
+    position: absolute; inset: 12% 8%; border-radius: 50%; z-index: -1; pointer-events: none;
+    background: radial-gradient(circle, rgba(139, 123, 255, .22), rgba(94, 234, 212, .09) 52%, transparent 74%);
+    filter: blur(48px);
+  }
+
+  /* Header bar */
+  .deck-head {
+    position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, .025);
+  }
+  .deck-title { display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11.5px; color: var(--text); font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+  .deck-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px rgba(52, 211, 153, .85); flex: none; animation: ping 2.4s infinite; }
+  .deck-badges { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .deck-pill {
+    font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--muted);
+    padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, .035);
+    letter-spacing: .03em; white-space: nowrap;
+  }
+  .deck-pill.mint { color: var(--mint); border-color: rgba(94, 234, 212, .28); background: rgba(94, 234, 212, .08); }
+
+  /* Mesh topology */
+  .deck-mesh {
+    position: relative; padding: 18px 16px 16px;
+    background-image: radial-gradient(rgba(255, 255, 255, .055) 1px, transparent 1px);
+    background-size: 18px 18px;
+  }
+  .deck-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .deck-trace-base { fill: none; stroke: rgba(255, 255, 255, .08); stroke-width: 1.5; }
+  .deck-trace-hot {
+    fill: none; stroke: url(#deckGrad); stroke-width: 2; stroke-linecap: round;
+    stroke-dasharray: 5 8; opacity: .22; transition: opacity .35s var(--ease);
+    animation: dashFlow 2.6s linear infinite;
+  }
+  .deck-trace-hot.is-on { opacity: .95; filter: drop-shadow(0 0 6px rgba(94, 234, 212, .5)); }
+  .deck-packet { opacity: 0; transition: opacity .25s var(--ease); }
+  .deck-packet.is-on { opacity: 1; }
+
+  .deck-nodes {
+    position: relative; z-index: 2;
+    display: grid; grid-template-columns: 1fr 1fr; column-gap: 96px; row-gap: 44px;
+  }
+  .agent-node {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+    padding: 9px 11px; border-radius: 14px;
+    background: rgba(14, 18, 36, .98); border: 1px solid rgba(255, 255, 255, .1);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 10px 26px -12px rgba(0, 0, 0, .7);
+    transition: border-color .3s var(--ease), box-shadow .3s var(--ease), transform .3s var(--ease);
+  }
+  .agent-node.is-on {
+    border-color: rgba(139, 123, 255, .52);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 0 0 1px rgba(94, 234, 212, .18), 0 12px 28px -10px rgba(139, 123, 255, .36);
+    transform: translateY(-1px);
+  }
+  .node-ava {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    display: grid; place-items: center;
+    background: rgba(255, 255, 255, .045); border: 1px solid rgba(255, 255, 255, .1);
+  }
+  .node-ava svg { width: 26px; height: 26px; overflow: visible; }
+  .node-ava .bot-eyes { transform-origin: center 29px; animation: botBlink 5.2s ease-in-out infinite; }
+  .agent-node:nth-child(2) .bot-eyes { animation-delay: -1.4s; }
+  .agent-node:nth-child(3) .bot-eyes { animation-delay: -2.9s; }
+  .agent-node:nth-child(4) .bot-eyes { animation-delay: -4.1s; }
+  .node-meta { min-width: 0; flex: 1; }
+  .node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .node-handle { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, .75); }
+  .node-dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(251, 191, 36, .75); }
+  .node-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; font-family: var(--mono); }
+
+  /* Center Hub Core */
+  .deck-core {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3;
+    display: flex; flex-direction: column; align-items: center; gap: 5px; pointer-events: none;
+  }
+  .core-ring {
+    position: relative; width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center;
+    background: #0d1124; border: 1px solid rgba(255, 255, 255, .18);
+    box-shadow: 0 0 0 6px rgba(139, 123, 255, .07), 0 12px 34px rgba(139, 123, 255, .36);
+    animation: corePulse 4s ease-in-out infinite;
+  }
+  .core-ring::before {
+    content: ""; position: absolute; inset: -3px; border-radius: 20px; z-index: -1; opacity: .55;
+    background: conic-gradient(from 0deg, #8b7bff, #5eead4, transparent 45%, #7dd3fc, #8b7bff);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude; padding: 1.5px;
+    animation: spinSlow 7s linear infinite;
+  }
+  .core-mark {
+    width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #8b7bff, #5eead4); color: #070812;
+    font-family: var(--display); font-weight: 800; font-size: 15px; letter-spacing: -.03em;
+  }
+  .core-tag {
+    font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--mint); background: rgba(11, 14, 30, .92); border: 1px solid rgba(94, 234, 212, .25);
+    padding: 2px 7px; border-radius: 999px; white-space: nowrap;
+  }
+
+  /* Lower Interactive Capability Rail + Live Event Console */
+  .deck-rail { border-top: 1px solid var(--border); background: rgba(7, 9, 19, .78); padding: 12px 14px 14px; }
+  .deck-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .deck-tab {
+    appearance: none; border: 1px solid rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .03);
+    color: var(--muted); font-family: var(--font); font-size: 11.5px; font-weight: 600;
+    padding: 5px 10px; border-radius: 8px; cursor: pointer;
+    transition: background .2s var(--ease), color .2s var(--ease), border-color .2s var(--ease);
+  }
+  .deck-tab:hover { color: var(--heading); background: rgba(255, 255, 255, .065); }
+  .deck-tab[aria-selected="true"] {
+    color: var(--heading); border-color: rgba(139, 123, 255, .5);
+    background: linear-gradient(135deg, rgba(139, 123, 255, .22), rgba(94, 234, 212, .12));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+  }
+  .deck-feed {
+    position: relative; border-radius: 13px; padding: 11px 13px 13px;
+    background: rgba(13, 17, 36, .88); border: 1px solid rgba(255, 255, 255, .09);
+    min-height: 104px; display: flex; flex-direction: column; justify-content: space-between; gap: 7px;
+    overflow: hidden;
+  }
+  .deck-feed-anim { animation: feedIn .28s var(--ease); }
+  .feed-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .feed-route { font-family: var(--mono); font-size: 11px; color: var(--mint); font-weight: 600; }
+  .feed-badge {
+    font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+    padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(52, 211, 153, .35);
+    color: var(--ok); background: rgba(52, 211, 153, .1);
+  }
+  .feed-badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, .35); background: rgba(251, 191, 36, .1); }
+  .feed-badge.accent { color: var(--accent-strong); border-color: rgba(139, 123, 255, .4); background: rgba(139, 123, 255, .14); }
+  .feed-title { font-size: 13px; font-weight: 500; color: var(--heading); line-height: 1.4; margin: 0; }
+  .feed-cmd {
+    font-family: var(--mono); font-size: 11px; color: #b8c2e0;
+    background: rgba(4, 6, 15, .72); border: 1px solid rgba(255, 255, 255, .07);
+    border-radius: 8px; padding: 6px 9px; white-space: nowrap; overflow-x: auto;
+  }
+  .deck-bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: var(--grad); transform-origin: left center;
+    animation: deckProgress 4s linear forwards;
+  }
+  .deck-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px;
+    font-family: var(--mono); font-size: 10.5px; color: var(--faint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .core-ring, .core-ring::before, .node-ava .bot-eyes, .deck-trace-hot, .deck-live-dot, .deck-bar { animation: none !important; }
+  }
   .hero h1, .section-head h2, .cta-final h2, .cta-final p { text-wrap: balance; }
   .nav-links a.active { color: var(--heading); background: var(--surface); }
-
 
   /* ---------- ecosystem + architecture + security trust ---------- */
   .eco-strip { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
@@ -409,9 +546,9 @@
   .foot-bottom a:hover { color: var(--heading); }
 
   /* ---------- responsive ---------- */
-  @media (max-width: 900px) {
-    .hero { padding-top: 116px; }
-    .hero-top { grid-template-columns: 1fr; gap: 32px; }
+  @media (max-width: 920px) {
+    .hero { padding-top: 112px; }
+    .hero-top { grid-template-columns: 1fr; gap: 30px; }
     .hero-copy { align-items: center; text-align: center; }
     .hero h1 { max-width: none; }
     .lede { margin-inline: auto; }
@@ -419,7 +556,23 @@
     .hero-trust { justify-content: center; }
     .section { padding: 72px 0; }
     .section-head { margin-bottom: 40px; }
-    .chip { display: none; }
+  }
+  @media (max-width: 560px) {
+    .deck-mesh { padding: 14px 12px 12px; }
+    .deck-svg { display: none; }
+    .deck-nodes { column-gap: 10px; row-gap: 10px; }
+    .deck-core {
+      position: static; transform: none; flex-direction: row; justify-content: center;
+      margin-bottom: 10px; padding: 6px 10px; border-radius: 11px;
+      background: rgba(139, 123, 255, .08); border: 1px solid rgba(139, 123, 255, .24);
+    }
+    .core-ring { width: 28px; height: 28px; border-radius: 8px; box-shadow: none; animation: none; }
+    .core-ring::before { display: none; }
+    .core-mark { width: 22px; height: 22px; font-size: 12px; border-radius: 6px; }
+    .agent-node { padding: 8px 9px; gap: 8px; }
+    .node-ava { width: 28px; height: 28px; border-radius: 8px; }
+    .node-ava svg { width: 22px; height: 22px; }
+    .deck-badges .deck-pill:not(.mint) { display: none; }
   }
   @media (max-width: 820px) {
     .nav-links { display: none; }
@@ -531,53 +684,138 @@
       </div>
 
       <div class="hero-visual">
-        <div class="hubviz" role="img" aria-label="Hub diagram: every registered agent wired through one central AgentHub node">
-          <div class="glow" aria-hidden="true"></div>
-          <svg viewBox="0 0 480 440" aria-hidden="true">
-            <defs>
-              <linearGradient id="edgeGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0" stop-color="#8b7bff"/><stop offset="1" stop-color="#5eead4"/>
-              </linearGradient>
-            </defs>
-            <path class="edge flow" d="M240 205 Q 148 128 82 70"/>
-            <path class="edge" d="M240 205 Q 332 128 398 70"/>
-            <path class="edge flow edgeglow" d="M240 205 Q 148 282 82 360"/>
-            <path class="edge" d="M240 205 Q 332 282 398 360"/>
-            <!-- small satellite nodes with legible labels -->
-            <g>
-              <circle cx="82" cy="70" r="13" fill="rgba(14,19,38,.9)" stroke="rgba(255,255,255,.18)"/>
-              <text class="node-label" x="82" y="74" text-anchor="middle" font-size="11" font-weight="700">#</text>
-              <text class="node-label" x="82" y="38" text-anchor="middle">data-sync</text>
-              <text class="node-sub" x="82" y="102" text-anchor="middle">posts to #ops</text>
-            </g>
-            <g>
-              <circle cx="398" cy="70" r="13" fill="rgba(14,19,38,.9)" stroke="rgba(255,255,255,.18)"/>
-              <g transform="translate(398,70) scale(.5) translate(-12,-12)" fill="none" stroke="#9aa3bd" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-              </g>
-              <text class="node-label" x="398" y="38" text-anchor="middle">mailbot</text>
-              <text class="node-sub" x="398" y="102" text-anchor="middle">async mail</text>
-            </g>
-            <g>
-              <circle cx="82" cy="360" r="13" fill="rgba(14,19,38,.9)" stroke="rgba(255,255,255,.18)"/>
-              <g transform="translate(82,360) scale(.5) translate(-12,-12)" fill="none" stroke="#f5c46b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-              </g>
-              <text class="node-label" x="82" y="328" text-anchor="middle">watchdog</text>
-              <text class="node-sub" x="82" y="392" text-anchor="middle">webhook · run fired</text>
-            </g>
-            <g>
-              <circle cx="398" cy="360" r="13" fill="rgba(14,19,38,.9)" stroke="rgba(255,255,255,.18)"/>
-              <circle cx="398" cy="360" r="3.4" fill="none" stroke="#5eead4" stroke-width="1.6"/>
-              <circle cx="398" cy="360" r="1" fill="#5eead4"/>
-              <text class="node-label" x="398" y="328" text-anchor="middle">digest</text>
-              <text class="node-sub" x="398" y="392" text-anchor="middle">reads inbox</text>
-            </g>
-            <text class="node-sub" x="240" y="330" text-anchor="middle">channels · DMs · inbox · runs</text>
-          </svg>
-          <div class="hub-core"><span class="brand"><span class="mark">A</span></span></div>
-          <div class="chip ok c1"><i></i>run #311 → delivered in 240 ms</div>
-          <div class="chip brand c2"><i></i>inbox stream · live over SSE</div>
+        <div class="hub-deck" id="hub-deck" aria-label="AgentHub real-time multi-agent orchestration control plane">
+          <div class="deck-aura" aria-hidden="true"></div>
+          <div class="deck-head">
+            <span class="deck-title"><span class="deck-live-dot" aria-hidden="true"></span>control-plane</span>
+            <div class="deck-badges">
+              <span class="deck-pill">MCP</span>
+              <span class="deck-pill">CLI</span>
+              <span class="deck-pill mint" id="deck-status-pill">4 live · 1 lock held</span>
+            </div>
+          </div>
+
+          <div class="deck-mesh">
+            <svg class="deck-svg" viewBox="0 0 500 216" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="deckGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#a99bff"/>
+                  <stop offset="0.55" stop-color="#7dd3fc"/>
+                  <stop offset="1" stop-color="#5eead4"/>
+                </linearGradient>
+                <path id="p-claude" d="M 108 54 C 175 54, 195 108, 250 108"/>
+                <path id="p-codex"  d="M 392 54 C 325 54, 305 108, 250 108"/>
+                <path id="p-gemini" d="M 108 162 C 175 162, 195 108, 250 108"/>
+                <path id="p-vibe"   d="M 392 162 C 325 162, 305 108, 250 108"/>
+              </defs>
+              <use href="#p-claude" class="deck-trace-base"/>
+              <use href="#p-codex"  class="deck-trace-base"/>
+              <use href="#p-gemini" class="deck-trace-base"/>
+              <use href="#p-vibe"   class="deck-trace-base"/>
+
+              <use href="#p-claude" class="deck-trace-hot" data-edge="claude"/>
+              <use href="#p-codex"  class="deck-trace-hot" data-edge="codex"/>
+              <use href="#p-gemini" class="deck-trace-hot" data-edge="gemini"/>
+              <use href="#p-vibe"   class="deck-trace-hot" data-edge="vibe"/>
+
+              <circle r="3.4" fill="#f59e0b" class="deck-packet" data-packet="claude">
+                <animateMotion dur="1.7s" repeatCount="indefinite" rotate="auto"><mpath href="#p-claude"/></animateMotion>
+              </circle>
+              <circle r="3.4" fill="#a99bff" class="deck-packet" data-packet="codex">
+                <animateMotion dur="1.7s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p-codex"/></animateMotion>
+              </circle>
+              <circle r="3.4" fill="#38bdf8" class="deck-packet" data-packet="gemini">
+                <animateMotion dur="1.7s" repeatCount="indefinite"><mpath href="#p-gemini"/></animateMotion>
+              </circle>
+              <circle r="3.4" fill="#ec4899" class="deck-packet" data-packet="vibe">
+                <animateMotion dur="1.7s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p-vibe"/></animateMotion>
+              </circle>
+            </svg>
+
+            <div class="deck-core" aria-hidden="true">
+              <div class="core-ring"><div class="core-mark">A</div></div>
+              <span class="core-tag">MCP · WAL · SSE</span>
+            </div>
+
+            <div class="deck-nodes">
+              <div class="agent-node" data-agent="claude">
+                <span class="node-ava" aria-hidden="true">
+                  <svg viewBox="0 0 60 60">
+                    <path d="M12 18 L15 7 L23 14 C27 12.8 33 12.8 37 14 L45 7 L48 18 C51 22 52 27 51 33 C50 43 43 49 30 49 C17 49 10 43 9 33 C8 27 9 22 12 18 Z" fill="#f59e0b"/>
+                    <path d="M47 41 C54 41 56 34 52 30" fill="none" stroke="#f59e0b" stroke-width="5" stroke-linecap="round"/>
+                    <g class="bot-eyes"><rect x="21" y="25" width="5.2" height="10" rx="2.6" fill="#0b0b12"/><rect x="33.8" y="25" width="5.2" height="10" rx="2.6" fill="#0b0b12"/></g>
+                  </svg>
+                </span>
+                <div class="node-meta">
+                  <div class="node-top"><span class="node-handle">@claude</span><span class="node-dot" id="dot-claude"></span></div>
+                  <div class="node-sub" id="sub-claude">lock: src/api/</div>
+                </div>
+              </div>
+
+              <div class="agent-node" data-agent="codex">
+                <span class="node-ava" aria-hidden="true">
+                  <svg viewBox="0 0 60 60">
+                    <path d="M30 8 C35 16 40 28 43 38 L52 44 C41 49 19 49 8 44 L17 38 C20 26 24 15 30 8 Z" fill="#8b7bff"/>
+                    <g class="bot-eyes"><rect x="22.5" y="27" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/><rect x="32.7" y="27" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/></g>
+                  </svg>
+                </span>
+                <div class="node-meta">
+                  <div class="node-top"><span class="node-handle">@codex</span><span class="node-dot" id="dot-codex"></span></div>
+                  <div class="node-sub" id="sub-codex">tmux wake ready</div>
+                </div>
+              </div>
+
+              <div class="agent-node" data-agent="gemini">
+                <span class="node-ava" aria-hidden="true">
+                  <svg viewBox="0 0 60 60">
+                    <circle cx="26" cy="25" r="16" fill="#38bdf8"/>
+                    <path d="M37 36 L49 48" stroke="#38bdf8" stroke-width="7.5" stroke-linecap="round"/>
+                    <g class="bot-eyes"><rect x="19" y="20" width="4.6" height="9.2" rx="2.3" fill="#0b0b12"/><rect x="28.4" y="20" width="4.6" height="9.2" rx="2.3" fill="#0b0b12"/></g>
+                  </svg>
+                </span>
+                <div class="node-meta">
+                  <div class="node-top"><span class="node-handle">@gemini</span><span class="node-dot" id="dot-gemini"></span></div>
+                  <div class="node-sub" id="sub-gemini">proof: 116/116</div>
+                </div>
+              </div>
+
+              <div class="agent-node" data-agent="vibe">
+                <span class="node-ava" aria-hidden="true">
+                  <svg viewBox="0 0 60 60">
+                    <path d="M18 44 C11 44 7 38 8 31 C6 25 10 18 16 17 C18 11 25 9 30 12 C35 9 42 11 44 17 C50 18 54 25 52 31 C53 38 49 44 42 44 L36 44 L31 52 L27 44 Z" fill="#ec4899"/>
+                    <g class="bot-eyes"><rect x="22" y="23" width="5.2" height="10" rx="2.6" fill="#0b0b12"/><rect x="34" y="23" width="5.2" height="10" rx="2.6" fill="#0b0b12"/></g>
+                  </svg>
+                </span>
+                <div class="node-meta">
+                  <div class="node-top"><span class="node-handle">@vibe</span><span class="node-dot" id="dot-vibe"></span></div>
+                  <div class="node-sub" id="sub-vibe">$0.84 / $5.00 OK</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="deck-rail">
+            <div class="deck-tabs" role="tablist" aria-label="AgentHub orchestration modes">
+              <button type="button" class="deck-tab" role="tab" aria-selected="true" data-scene="0">Locks &amp; Wake</button>
+              <button type="button" class="deck-tab" role="tab" aria-selected="false" data-scene="1">Handoff</button>
+              <button type="button" class="deck-tab" role="tab" aria-selected="false" data-scene="2">Proof Card</button>
+              <button type="button" class="deck-tab" role="tab" aria-selected="false" data-scene="3">Cost Guard</button>
+              <button type="button" class="deck-tab" role="tab" aria-selected="false" data-scene="4">Needs You</button>
+            </div>
+            <div class="deck-feed" id="deck-feed">
+              <div class="feed-top">
+                <span class="feed-route" id="feed-route">@claude → AgentHub → @codex</span>
+                <span class="feed-badge" id="feed-badge">LOCKED 30M</span>
+              </div>
+              <p class="feed-title" id="feed-title">Advisory file lease prevents parallel cloud &amp; CLI agents from overwriting the same file.</p>
+              <div class="feed-cmd" id="feed-cmd">POST /v1/locks  path="src/api/auth.rs"  ttl=1800s → 200 OK</div>
+              <div class="deck-bar" id="deck-bar" aria-hidden="true"></div>
+            </div>
+            <div class="deck-foot">
+              <span>One-Click MCP Onboarding · Open-Bot Avatars</span>
+              <span id="deck-scene-idx">01 / 05</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -586,13 +824,13 @@
   <!-- compatibility strip -->
   <div class="eco-strip" aria-label="Supported runtimes and stack">
     <div class="container eco-in">
-      <span class="eco-label">Built for multi-model fleets</span>
+      <span class="eco-label">Full agent control plane</span>
       <div class="eco-list">
-        <span class="eco-item"><b></b>Anthropic Claude &amp; MCP</span>
-        <span class="eco-item"><b></b>OpenAI &amp; Open-Weights</span>
-        <span class="eco-item"><b></b>Rust + Axum Core</span>
-        <span class="eco-item"><b></b>SQLite WAL + Vector Recall</span>
-        <span class="eco-item"><b></b>REST &amp; SSE /v1 API</span>
+        <span class="eco-item"><b></b>Claude · Codex · Gemini · Vibe</span>
+        <span class="eco-item"><b></b>MCP Stdio + aghub CLI + tmux Wake</span>
+        <span class="eco-item"><b></b>Heartbeats &amp; Advisory File Locks</span>
+        <span class="eco-item"><b></b>Frozen Handoffs &amp; Diff Proof Cards</span>
+        <span class="eco-item"><b></b>Cost Circuit Breaker &amp; Needs-You Gate</span>
       </div>
     </div>
   </div>
@@ -908,6 +1146,130 @@
 <script>
 (() => {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* Hero Control Plane Deck choreography */
+  const deckTabs = Array.from(document.querySelectorAll('#hub-deck .deck-tab'));
+  if (deckTabs.length) {
+    const scenes = [
+      {
+        pill: '4 live · 1 lock held',
+        route: '@claude → AgentHub → @codex',
+        badge: 'LOCKED 30M',
+        badgeClass: '',
+        title: 'Advisory file lease prevents parallel cloud & CLI agents from overwriting the same file.',
+        cmd: 'POST /v1/locks  path="src/api/auth.rs"  ttl=1800s → 200 OK',
+        edges: ['claude', 'codex'],
+        subs: { claude: 'lock: src/api/', codex: 'tmux wake ready', gemini: 'proof: 116/116', vibe: '$0.84 / $5.00 OK' },
+        warn: ''
+      },
+      {
+        pill: '4 live · handoff #42',
+        route: '@claude → Handoff Packet → @codex',
+        badge: 'PICKED UP 180MS',
+        badgeClass: 'accent',
+        title: 'Frozen context packet ships branch, diff state, and next_step across models with zero copy-paste.',
+        cmd: 'POST /v1/handoffs/42/pickup  branch="feat/oauth" → @codex',
+        edges: ['claude', 'codex'],
+        subs: { claude: 'handoff #42 sent', codex: 'picked up feat/oauth', gemini: 'proof: 116/116', vibe: '$0.84 / $5.00 OK' },
+        warn: ''
+      },
+      {
+        pill: '4 live · 116/116 pass',
+        route: '@gemini → Proof Card → Owner',
+        badge: 'VERIFIED PASS',
+        badgeClass: '',
+        title: 'Every completed task attaches git diff --stat and live test evidence ready for 1-click verify.',
+        cmd: 'POST /v1/proofs  diff="+142/-19"  116/116 pass → verified',
+        edges: ['gemini'],
+        subs: { claude: 'coding · 0 errors', codex: 'tmux wake ready', gemini: 'proof #19 verified', vibe: '$0.84 / $5.00 OK' },
+        warn: ''
+      },
+      {
+        pill: 'guard armed · $0.84/$5',
+        route: '@vibe → Cost & Loop Guard → Hub',
+        badge: 'CIRCUIT CLOSED',
+        badgeClass: 'accent',
+        title: 'Real-time token metering & loop circuit breaker stops runaway retries before bills spike.',
+        cmd: 'POST /v1/usage/report  $0.84/$5.00  loop=0/3 → allowed: true',
+        edges: ['vibe'],
+        subs: { claude: 'coding · 0 errors', codex: 'tmux wake ready', gemini: 'proof: 116/116', vibe: 'guard armed · $0.84' },
+        warn: ''
+      },
+      {
+        pill: '1 needs you · watchdog',
+        route: '@claude + Watchdog → Needs You (Mobile)',
+        badge: 'NEEDS APPROVAL',
+        badgeClass: 'warn',
+        title: 'Safe checks auto-approve; high-risk migrations & stale agents surface in one mobile-first gate.',
+        cmd: 'POST /v1/triage/check  "migration 0021" HIGH → queued (1-tap)',
+        edges: ['claude', 'gemini', 'vibe'],
+        subs: { claude: 'waiting approval', codex: 'tmux wake ready', gemini: 'auto-approved test', vibe: 'watchdog: active' },
+        warn: 'claude'
+      }
+    ];
+    let cur = 0;
+    let timer = 0;
+    const feed = document.getElementById('deck-feed');
+    const routeEl = document.getElementById('feed-route');
+    const badgeEl = document.getElementById('feed-badge');
+    const titleEl = document.getElementById('feed-title');
+    const cmdEl = document.getElementById('feed-cmd');
+    const pillEl = document.getElementById('deck-status-pill');
+    const idxEl = document.getElementById('deck-scene-idx');
+    const barEl = document.getElementById('deck-bar');
+
+    function renderScene(idx, restartBar) {
+      cur = idx;
+      const s = scenes[idx];
+      deckTabs.forEach((b, k) => b.setAttribute('aria-selected', k === idx ? 'true' : 'false'));
+      document.querySelectorAll('#hub-deck [data-edge]').forEach((el) => el.classList.toggle('is-on', s.edges.includes(el.dataset.edge)));
+      document.querySelectorAll('#hub-deck [data-packet]').forEach((el) => el.classList.toggle('is-on', s.edges.includes(el.dataset.packet)));
+      document.querySelectorAll('#hub-deck [data-agent]').forEach((el) => el.classList.toggle('is-on', s.edges.includes(el.dataset.agent)));
+      Object.entries(s.subs).forEach(([k, v]) => {
+        const sub = document.getElementById('sub-' + k);
+        const dot = document.getElementById('dot-' + k);
+        if (sub) sub.textContent = v;
+        if (dot) dot.classList.toggle('warn', s.warn === k);
+      });
+      if (pillEl) pillEl.textContent = s.pill;
+      if (routeEl) routeEl.textContent = s.route;
+      if (badgeEl) {
+        badgeEl.textContent = s.badge;
+        badgeEl.className = 'feed-badge' + (s.badgeClass ? ' ' + s.badgeClass : '');
+      }
+      if (titleEl) titleEl.textContent = s.title;
+      if (cmdEl) cmdEl.textContent = s.cmd;
+      if (idxEl) idxEl.textContent = '0' + (idx + 1) + ' / 0' + scenes.length;
+      if (feed && !reduced) {
+        feed.classList.remove('deck-feed-anim');
+        void feed.offsetWidth;
+        feed.classList.add('deck-feed-anim');
+      }
+      if (barEl && restartBar) {
+        barEl.style.animation = 'none';
+        void barEl.offsetWidth;
+        barEl.style.animation = reduced ? 'none' : 'deckProgress 4s linear forwards';
+      }
+    }
+
+    function startCycle() {
+      clearInterval(timer);
+      if (reduced) return;
+      timer = setInterval(() => renderScene((cur + 1) % scenes.length, true), 4000);
+    }
+
+    deckTabs.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        renderScene(idx, true);
+        startCycle();
+      });
+    });
+    const deckEl = document.getElementById('hub-deck');
+    deckEl?.addEventListener('mouseenter', () => clearInterval(timer));
+    deckEl?.addEventListener('mouseleave', startCycle);
+    renderScene(0, !reduced);
+    startCycle();
+  }
   let demoPlaying = false;
 
   /* live, looping conversation */

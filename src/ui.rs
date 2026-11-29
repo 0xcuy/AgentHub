@@ -12,6 +12,7 @@ const APP: &str = include_str!("../static/app.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
+const HANDOFFS_JS: &str = include_str!("../static/handoffs.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
 const FONT_GROTESK: &[u8] = include_bytes!("../static/fonts/space-grotesk.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/instrument-serif.woff2");
@@ -49,6 +50,11 @@ fn avatars_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(AVATARS_JS.as_bytes()))
 }
 
+fn handoffs_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(HANDOFFS_JS.as_bytes()))
+}
+
 fn css_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(CSS.as_bytes()))
@@ -66,6 +72,10 @@ fn app_html() -> &'static str {
         )
         .replace("/app.js\"", &format!("/app.js?v={}\"", js_asset().version))
         .replace("/avatars.js\"", &format!("/avatars.js?v={}\"", avatars_asset().version))
+        .replace(
+            "/handoffs.js\"",
+            &format!("/handoffs.js?v={}\"", handoffs_asset().version),
+        )
     })
 }
 
@@ -221,6 +231,16 @@ pub async fn avatars_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         avatars_asset(),
         AVATARS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn handoffs_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        handoffs_asset(),
+        HANDOFFS_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,
