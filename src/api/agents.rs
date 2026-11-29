@@ -132,6 +132,7 @@ pub async fn create(
                 e.into()
             }
         })?;
+    state.sync_agent_token_cache(agent.id);
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "agent": agent, "token": token })),
@@ -396,6 +397,7 @@ pub async fn rotate_token(
         tx.commit()?;
         Ok(updated)
     })?;
+    state.sync_agent_token_cache(updated.id);
     Ok(Json(
         serde_json::json!({ "agent": updated, "token": token }),
     ))
@@ -445,6 +447,7 @@ pub async fn rotate_agent_token(
         tx.commit()?;
         Ok(updated)
     })?;
+    state.sync_agent_token_cache(updated.id);
     Ok(Json(
         serde_json::json!({ "agent": updated, "token": token }),
     ))

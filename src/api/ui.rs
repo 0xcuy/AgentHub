@@ -292,6 +292,7 @@ pub async fn signup(
         tx.commit()?;
         Ok((agent_id, workspace_id, ws_name, workspace_slug))
     })?;
+    state.sync_agent_token_cache(agent_id);
 
     let body = serde_json::json!({
         "email": email,

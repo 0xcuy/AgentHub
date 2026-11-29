@@ -4,10 +4,10 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{Extensions, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
-use sha2::{Digest, Sha256};
 
 /// Per-IP limit for the unauthenticated POST endpoints (agent registration,
 /// signup, logout). Applies in addition to the bearer-token limiter.
@@ -212,59 +212,27 @@ fn bearer_token<'a>(headers: &'a HeaderMap) -> Option<&'a str> {
         .and_then(|v| v.strip_prefix("Bearer "))
 }
 
-const MAX_KNOWN_BEARER_HASHES: usize = 10_000;
-const UNVERIFIED_BEARER_KEY: &str = "unverified-bearer";
-
 fn bearer_digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
-fn rate_limit_key(
-    state: &crate::state::AppState,
-    headers: &HeaderMap,
-) -> Result<String, Duration> {
+fn rate_limit_key(state: &crate::state::AppState, headers: &HeaderMap) -> String {
     let Some(token) = bearer_token(headers) else {
-        return Ok("anonymous".to_string());
+        return "anonymous".to_string();
     };
-    // Hash bearer strings before using them as map keys: the cap bounds entry
-    // count, hashing bounds key memory, and the limiter retains no credential.
+    // Hash bearer strings before using them as map keys: hashing bounds key
+    // memory and the limiter retains no credential. The positive cache is
+    // loaded from SQLite and maintained on credential creation/rotation, so
+    // classifying a bearer token does not perform per-request database work.
     let digest = bearer_digest(token);
-    if state
-        .known_bearer_hashes
-        .lock()
-        .unwrap()
-        .contains(&digest)
-    {
-        return Ok(format!("bearer:{digest}"));
+    if state.known_bearer_hashes.lock().unwrap().contains(&digest) {
+        format!("bearer:{digest}")
+    } else {
+        // Random or revoked bearer strings are unauthenticated traffic, not
+        // independent identities. Collapse them so key churn cannot fill the
+        // bounded map or escape the invalid-credential quota.
+        "invalid-bearer".to_string()
     }
-
-    // A bearer token can only be classified after an indexed credential
-    // lookup. Charge that pre-authentication work to one shared bucket first,
-    // then cache positive results so ordinary signed-in traffic does not pay
-    // it again. Negative results are not cached: attacker-controlled invalid
-    // tokens must never become independent identities or fill the cache.
-    state.limiter.check(UNVERIFIED_BEARER_KEY)?;
-    let known = state
-        .db
-        .with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM agents WHERE token = ?1",
-                [token],
-                |r| r.get::<_, i64>(0),
-            )
-        })
-        .unwrap_or(0)
-        > 0;
-    if !known {
-        // Random bearer strings are unauthenticated traffic, not independent
-        // identities. Collapse them so key churn cannot fill the bounded map.
-        return Ok("invalid-bearer".to_string());
-    }
-    let mut cache = state.known_bearer_hashes.lock().unwrap();
-    if cache.len() < MAX_KNOWN_BEARER_HASHES {
-        cache.insert(digest.clone());
-    }
-    Ok(format!("bearer:{digest}"))
 }
 
 /// Client IP for per-IP rate limiting. X-Forwarded-For is caller-controlled
@@ -325,10 +293,7 @@ pub async fn middleware(
     let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
         "status-json".to_string()
     } else {
-        match rate_limit_key(&state, req.headers()) {
-            Ok(key) => key,
-            Err(retry_after) => return rate_limited(retry_after),
-        }
+        rate_limit_key(&state, req.headers())
     };
     match state.limiter.check(&key) {
         Ok(()) => next.run(req).await,
@@ -401,7 +366,10 @@ mod tests {
         strict.check("active").unwrap();
         assert!(strict.check("active").is_err());
         strict.check("churn-1").unwrap();
-        assert!(strict.check("churn-2").is_err(), "full map rejects new keys");
+        assert!(
+            strict.check("churn-2").is_err(),
+            "full map rejects new keys"
+        );
         assert!(
             strict.check("active").is_err(),
             "key churn must not erase the active quota"
@@ -458,16 +426,27 @@ mod tests {
             )?;
             Ok(())
         }).unwrap();
-        let key = rate_limit_key(&state, &headers).unwrap();
+        state.sync_agent_token_cache(1);
+        let key = rate_limit_key(&state, &headers);
         assert!(key.starts_with("bearer:"));
         assert!(key.len() < 100, "attacker-controlled key was not bounded");
-        assert_eq!(key, rate_limit_key(&state, &headers).unwrap());
-        state.db.with(|c| c.execute("DELETE FROM agents", [])).unwrap();
-        state.known_bearer_hashes.lock().unwrap().clear();
-        assert_eq!(rate_limit_key(&state, &headers).unwrap(), "invalid-bearer");
+        assert_eq!(key, rate_limit_key(&state, &headers));
+        state
+            .db
+            .with(|c| c.execute("UPDATE agents SET token = 'rotated-token' WHERE id = 1", []))
+            .unwrap();
+        state.sync_agent_token_cache(1);
+        assert_eq!(rate_limit_key(&state, &headers), "invalid-bearer");
+        headers.insert(AUTHORIZATION, "Bearer rotated-token".parse().unwrap());
+        assert!(rate_limit_key(&state, &headers).starts_with("bearer:"));
+        headers.insert(AUTHORIZATION, "Bearer definitely-invalid".parse().unwrap());
+        assert_eq!(rate_limit_key(&state, &headers), "invalid-bearer");
         let long_email = format!("{}@example.com", "e".repeat(16_384));
         assert!(login_email_key(&long_email).len() < 100);
-        assert_eq!(login_email_key("a@example.com"), login_email_key("a@example.com"));
+        assert_eq!(
+            login_email_key("a@example.com"),
+            login_email_key("a@example.com")
+        );
 
         headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
         let extensions = Extensions::new();
