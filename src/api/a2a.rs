@@ -1045,7 +1045,11 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         let (client, url) = match pinned_webhook_client(&url).await {
             Ok(v) => v,
             Err(e) => {
-                record_push_delivery(&state, &task_id, Some(&e));
+                record_push_delivery(
+                    &state,
+                    &task_id,
+                    Some("webhook destination failed validation"),
+                );
                 tracing::warn!(error = %e, "A2A push notification URL rejected");
                 return;
             }
