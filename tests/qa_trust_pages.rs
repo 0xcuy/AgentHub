@@ -312,3 +312,74 @@ async fn about_jsonld_and_changelog_references_are_factual() {
     assert!(changelog.contains("circuit breaker"), "PR #39 title");
     assert!(changelog.contains("onboarding"), "PR #37 title");
 }
+
+/// Phone report (PR #68 follow-up): while the control-plane deck cycled its
+/// six scenes, the page below it bobbed up and down. The deck feed was
+/// content-sized, so a scene whose route/title wrapped to an extra line grew
+/// the deck. These rules pin the console to one height on phones, and the
+/// same run carries the three other phone-only fixes from that report.
+#[tokio::test]
+async fn landing_pins_deck_height_and_fixes_phone_layouts() {
+    let base = hub().await;
+    let landing = reqwest::Client::new()
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .expect("GET /")
+        .text()
+        .await
+        .expect("landing body");
+
+    // 1. The console swaps scenes inside a fixed-height box, and the script
+    //    pins that box to the tallest scene (fails on the old content-sized
+    //    .deck-feed, which had only min-height: 104px).
+    assert!(
+        landing.contains("height: var(--deck-feed-h, 172px)"),
+        "deck feed must take a fixed height on phones"
+    );
+    assert!(
+        landing.contains("setProperty('--deck-feed-h'"),
+        "script must pin --deck-feed-h to the tallest scene"
+    );
+    assert!(
+        landing.contains("Math.max(tallest, feed.scrollHeight)"),
+        "the pin must measure every scene's natural height"
+    );
+
+    // 2. Pricing flags sit in the card flow on phones instead of absolutely
+    //    over the title / the button of the card above.
+    assert!(
+        landing.contains(".proposal-flag { position: static"),
+        "pricing flags must join the card flow on phones"
+    );
+
+    // 3. The 4-column comparison table keeps readable widths and scrolls.
+    assert!(
+        landing.contains(".price-compare table { min-width: 640px; }"),
+        "comparison table must keep readable column widths on phones"
+    );
+
+    // 4. The menu icon is a stroked svg (the empty spans painted as a dark
+    //    box), with the brand tile held at full size and a real gap.
+    let toggle = landing
+        .split("class=\"nav-toggle\"")
+        .nth(1)
+        .expect("nav toggle button");
+    let toggle_button = &toggle[..toggle.find("</button>").expect("closing </button>")];
+    assert!(
+        toggle_button.contains("<svg viewBox=\"0 0 24 24\""),
+        "menu toggle must render an svg icon"
+    );
+    assert!(
+        toggle_button.contains("stroke=\"currentColor\""),
+        "menu icon must inherit the button colour, not paint itself invisible"
+    );
+    assert!(
+        !toggle_button.contains("<span></span>"),
+        "menu toggle must not fall back to empty span bars"
+    );
+    assert!(
+        landing.contains(".nav-in .brand { gap: 12px; flex: none; }"),
+        "brand tile must keep its own space next to the wordmark"
+    );
+}
