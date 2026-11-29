@@ -41,7 +41,9 @@ struct Window {
 impl RateLimiter {
     pub fn new(limit: usize, window: Duration) -> Self {
         Self {
-            inner: std::sync::Arc::new(LimiterInner { map: std::sync::Mutex::new(HashMap::new()) }),
+            inner: std::sync::Arc::new(LimiterInner {
+                map: std::sync::Mutex::new(HashMap::new()),
+            }),
             limit,
             window,
         }
@@ -183,7 +185,18 @@ pub async fn middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    match state.limiter.check(bearer_token(req.headers())) {
+    // Public status polling is intentionally unauthenticated and recurring.
+    // Use one dedicated bucket instead of the shared "anonymous" quota so
+    // open status tabs cannot throttle sign-in/health checks. Do not key it
+    // by X-Forwarded-For: that public header is caller-controlled outside a
+    // verified trusted-proxy boundary and would let clients mint unlimited
+    // limiter entries while evading the quota.
+    let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
+        "status-json"
+    } else {
+        bearer_token(req.headers())
+    };
+    match state.limiter.check(key) {
         Ok(()) => next.run(req).await,
         Err(retry_after) => rate_limited(retry_after),
     }
