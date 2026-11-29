@@ -226,6 +226,10 @@ impl LedgerKey {
     }
 }
 
+/// Canonical signing input is the JSON encoding of this exact array:
+/// `[workspace_id, seq, prev_hash, created_at, event_type, actor_agent_id,
+/// target_type_or_empty, target_id_or_empty, payload_json]`. The target fields
+/// are part of the signed bytes; empty strings represent absent targets.
 #[allow(clippy::too_many_arguments)]
 fn canonical_hash_input(
     workspace_id: i64,
