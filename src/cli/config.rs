@@ -94,9 +94,17 @@ impl Config {
     pub fn save(path: &Path, cfg: &Config) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         if let Some(dir) = path.parent() {
+            let existed = dir.exists();
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            let dedicated_config_dir = dir.file_name().is_some_and(|n| n == "aghub")
+                && dir
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| n == ".config");
+            if !existed || dedicated_config_dir {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
         std::fs::write(path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
