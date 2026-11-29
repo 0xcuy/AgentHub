@@ -66,10 +66,16 @@
       if(!state.me?.is_workspace_admin){panel.hidden=true;return}
       panel.hidden=false;
       for(const a of state.agents||[]){
-        let pol={mode:'open',allowed_sender_ids:[]};
-        try{pol=await api(`/v1/agents/${a.id}/dm-policy`)}catch{/* server enforces admin; absent row defaults to open */}
         const row=document.createElement('div');row.className='ledger-policy-row';
         const who=document.createElement('div');who.appendChild(el('b','',`@${a.handle}`));who.appendChild(el('small','',a.name||''));row.appendChild(who);
+        let pol;
+        try{pol=await api(`/v1/agents/${a.id}/dm-policy`)}catch(e){
+          // A failed read must not look like (or be saved as) an Open policy.
+          const err=el('div','ledger-policy-error',`Could not load policy: ${e.message||'request failed'}`);err.setAttribute('role','alert');row.appendChild(err);
+          const retry=document.createElement('button');retry.type='button';retry.className='btn';retry.textContent='Retry';retry.addEventListener('click',()=>loadPolicies().catch(()=>{}));row.appendChild(retry);
+          box.appendChild(row);continue;
+        }
+        if(pol.configured===false)who.appendChild(el('small','ledger-policy-default','No saved policy (default: open)'));
         const mode=document.createElement('select');['open','allowlist_only','admin_only','disabled'].forEach(m=>{const o=document.createElement('option');o.value=m;o.textContent=m.replaceAll('_',' ');o.selected=pol.mode===m;mode.appendChild(o)});row.appendChild(mode);
         const allow=document.createElement('input');allow.placeholder='allowed sender ids, comma separated';allow.value=(pol.allowed_sender_ids||[]).join(',');row.appendChild(allow);
         const save=document.createElement('button');save.type='button';save.className='btn';save.textContent='Save policy';row.appendChild(save);

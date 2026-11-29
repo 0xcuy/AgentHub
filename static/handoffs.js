@@ -10,7 +10,19 @@
     proofs: [],
     createOpen: false,
     renderedTab: null,
+    proofLinks: loadProofLinks(),
   };
+
+  // Published verify links survive re-renders and reloads so a blocked
+  // clipboard or popup never leaves the URL only in a transient toast.
+  const PROOF_LINKS_KEY = 'aghub.proofLinks';
+  function loadProofLinks() {
+    try { return JSON.parse(localStorage.getItem('aghub.proofLinks') || '{}') || {}; } catch { return {}; }
+  }
+  function saveProofLink(id, url) {
+    state.proofLinks[id] = url;
+    try { localStorage.setItem(PROOF_LINKS_KEY, JSON.stringify(state.proofLinks)); } catch { /* storage may be unavailable */ }
+  }
   let showSeq = 0;
   let activeFn = () => true;
 
@@ -245,6 +257,10 @@
       : (isAdmin && p.review_status === 'verified'
         ? `<button type="button" class="btn" data-hp-publish="${p.id}">Publish Verify Link</button>`
         : '');
+    const link = state.proofLinks[p.id];
+    const linkHtml = link
+      ? `<div class="hp-review" data-hp-link-box="${p.id}"><b>Verify link:</b> <a href="${esc(link)}" target="_blank" rel="noopener">${esc(location.origin + link)}</a> <button type="button" class="btn" data-hp-copy-link="${p.id}">Copy</button></div>`
+      : '';
     const review = p.review_status !== 'pending'
       ? `<div class="hp-review"><b>Review:</b> ${esc(p.review_status.replace('_', ' '))}${p.reviewed_by_agent_handle ? ` by @${esc(p.reviewed_by_agent_handle)}` : ''}${p.reviewed_at ? ` · ${esc(when(p.reviewed_at))}` : ''}${p.review_note ? `<br>${esc(p.review_note)}` : ''}</div>`
       : '';
@@ -266,6 +282,7 @@
       ${p.diff_stat ? `<div class="hp-section"><span>Diff stat</span><pre class="hp-pre" data-hp-diff="${p.id}"></pre></div>` : ''}
       ${p.test_output_excerpt ? `<div class="hp-section"><span>Test output excerpt</span><pre class="hp-pre" data-hp-output="${p.id}"></pre></div>` : ''}
       ${review}
+      ${linkHtml}
       <div class="hp-actions">${reviewActions}</div>
     </article>`;
   }
@@ -344,6 +361,7 @@
     box.querySelectorAll('[data-hp-verify]').forEach((b) => b.addEventListener('click', () => reviewProof(+b.dataset.hpVerify, 'verified', b)));
     box.querySelectorAll('[data-hp-needs-changes]').forEach((b) => b.addEventListener('click', () => reviewProof(+b.dataset.hpNeedsChanges, 'needs_changes', b)));
     box.querySelectorAll('[data-hp-publish]').forEach((b) => b.addEventListener('click', () => publishProof(+b.dataset.hpPublish, b)));
+    box.querySelectorAll('[data-hp-copy-link]').forEach((b) => b.addEventListener('click', () => copyProofLink(+b.dataset.hpCopyLink)));
     // Proof evidence is assigned with textContent after the HTML shell exists:
     // terminal output and diff text can never become markup or script.
     state.proofs.forEach((p) => {
@@ -481,12 +499,26 @@
     try {
       const out = await api(`/v1/proofs/${id}/publish`, { method: 'POST', body: '{}' });
       const url = out.url || `/verify/${out.token}`;
-      try { await navigator.clipboard.writeText(location.origin + url); } catch { /* clipboard may be unavailable */ }
-      toast(`Verify link published: ${url}`);
+      saveProofLink(id, url);
+      render();
+      let copied = false;
+      try { await navigator.clipboard.writeText(location.origin + url); copied = true; } catch { /* clipboard may be unavailable */ }
+      toast(copied ? 'Verify link published and copied' : 'Verify link published — shown on the proof card');
       window.open(url, '_blank', 'noopener');
     } catch (err) {
       toast(err.message, 'err');
       btn.disabled = false;
+    }
+  }
+
+  async function copyProofLink(id) {
+    const url = state.proofLinks[id];
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(location.origin + url);
+      toast('Verify link copied');
+    } catch {
+      toast('Clipboard unavailable — select the link on the card to copy it', 'err');
     }
   }
 

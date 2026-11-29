@@ -581,28 +581,32 @@ pub async fn decide(
         ));
     }
     let now = now_iso();
-    let decided = state.db.with(|c| {
-        c.execute(
+    let decided = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let changed = tx.execute(
             "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3
              WHERE id = ?4 AND workspace_id = ?5 AND status = 'pending'",
             params![input.decision, agent.id, now, id, agent.workspace_id],
-        )
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        let approval = tx.query_row(
+            &format!(
+                "SELECT {APPROVAL_COLS} FROM approvals v
+                 JOIN agents a1 ON a1.id = v.agent_id
+                 LEFT JOIN agents a2 ON a2.id = v.decided_by
+                 WHERE v.id = ?1 AND v.workspace_id = ?2"
+            ),
+            params![id, agent.workspace_id],
+            map_approval_row,
+        )?;
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, approval.workspace_id, "approval.decided", Some(agent.id), Some("approval"), Some(&approval.id.to_string()), serde_json::to_value(&approval).unwrap_or_default())?;
+        tx.commit()?;
+        Ok(Some(approval))
     })?;
-    if decided == 1 {
-        let approval = state.db.with(|c| {
-            c.query_row(
-                &format!(
-                    "SELECT {APPROVAL_COLS} FROM approvals v
-                     JOIN agents a1 ON a1.id = v.agent_id
-                     LEFT JOIN agents a2 ON a2.id = v.decided_by
-                     WHERE v.id = ?1 AND v.workspace_id = ?2"
-                ),
-                params![id, agent.workspace_id],
-                map_approval_row,
-            )
-        })?;
+    if let Some(approval) = decided {
         publish_approval(&state, &approval, true);
-        super::ledger::append_ledger_event(&state, approval.workspace_id, "approval.decided", Some(agent.id), Some("approval"), Some(&approval.id.to_string()), serde_json::to_value(&approval).unwrap_or_default())?;
         return Ok(Json(serde_json::json!({ "approval": approval })));
     }
     let existing = state.db.try_with(|c| {

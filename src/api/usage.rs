@@ -363,6 +363,9 @@ pub async fn report(
             event_id: Some(event_id),
             just_tripped,
         };
+        if outcome.just_tripped {
+            super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, agent.workspace_id, "budget.tripped", Some(agent.id), Some("agent"), Some(&agent.id.to_string()), serde_json::json!({"reason":outcome.tripped_reason.clone().unwrap_or_default()}))?;
+        }
         tx.commit()?;
         Ok(outcome)
     })?;
@@ -375,7 +378,6 @@ pub async fn report(
             kind: "circuit_open".to_string(),
             message: format!("@{} circuit breaker opened: {reason}", agent.handle),
         });
-        super::ledger::append_ledger_event(&state, agent.workspace_id, "budget.tripped", Some(agent.id), Some("agent"), Some(&agent.id.to_string()), serde_json::json!({"reason":reason}))?;
     }
 
     Ok(Json(serde_json::json!({
@@ -651,6 +653,9 @@ pub async fn set_budget(
                 just_opened = true;
             }
         }
+        if just_opened {
+            super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, caller.workspace_id, "budget.tripped", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id,"reason":policy.tripped_reason.clone().unwrap_or_default()}))?;
+        }
         tx.commit()?;
         Ok::<_, ApiError>((
             serde_json::json!({
@@ -673,7 +678,6 @@ pub async fn set_budget(
             kind: "circuit_open".to_string(),
             message: format!("agent {id} circuit breaker opened after guard policy tightening"),
         });
-        super::ledger::append_ledger_event(&state, caller.workspace_id, "budget.tripped", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id,"reason":body["tripped_reason"].as_str().unwrap_or("")}))?;
     }
     Ok(Json(body))
 }
@@ -704,6 +708,7 @@ pub async fn unblock(
             params![id, caller.workspace_id, now],
         )?;
         let policy = policy_for(&tx, caller.workspace_id, id)?;
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, caller.workspace_id, "budget.unblocked", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id}))?;
         tx.commit()?;
         Ok::<_, ApiError>(serde_json::json!({
             "agent_id": id,
@@ -722,6 +727,5 @@ pub async fn unblock(
         kind: "circuit_closed".to_string(),
         message: format!("agent {id} circuit breaker reset"),
     });
-    super::ledger::append_ledger_event(&state, caller.workspace_id, "budget.unblocked", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id}))?;
     Ok(Json(body))
 }

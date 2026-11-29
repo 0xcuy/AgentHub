@@ -26,6 +26,7 @@ const JSONRPC_INTERNAL: i64 = -32603;
 const JSONRPC_CIRCUIT_OPEN: i64 = -32010;
 const JSONRPC_NOT_FOUND: i64 = -32004;
 const JSONRPC_SSRF: i64 = -32011;
+const JSONRPC_DM_POLICY: i64 = -32012;
 const JSONRPC_TASK_NOT_CANCELABLE: i64 = -32002;
 
 const MAX_A2A_TEXT_CHARS: usize = 8_000;
@@ -906,10 +907,16 @@ fn sync_task_row(
             Some("approved") => {
                 let circuit_open = circuit_open_in_tx(tx, row.workspace_id, row.caller_agent_id)?
                     || circuit_open_in_tx(tx, row.workspace_id, row.target_agent_id)?;
+                let dm_allowed = row.hub_task_id.is_some()
+                    || super::ledger::dm_allowed_conn(tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)?;
                 if circuit_open {
                     // Approval does not override a budget/loop circuit. Keep the
                     // task gated; a later poll can dispatch after the circuit closes.
                     new_state = Some("input-required".to_string());
+                } else if !dm_allowed {
+                    // The target's DM policy (possibly tightened after approval)
+                    // forbids this sender; approval does not override it.
+                    new_state = Some("failed".to_string());
                 } else {
                     if row.hub_task_id.is_none() {
                         let caller_handle: String = tx.query_row(
@@ -1222,6 +1229,23 @@ fn message_send_inner(
     if let Some((state_name, reason)) = caller_circuit {
         if state_name == "open" {
             return safe_circuit_error(id, "caller", reason);
+        }
+    }
+    match state
+        .db
+        .with(|c| super::ledger::dm_allowed_conn(c, caller.workspace_id, caller.id, target.id))
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return rpc_error(
+                id,
+                JSONRPC_DM_POLICY,
+                "direct messages to this agent are restricted by policy",
+            )
+        }
+        Err(e) => {
+            let api: ApiError = e.into();
+            return rpc_internal(id, "dm policy lookup", &api);
         }
     }
 

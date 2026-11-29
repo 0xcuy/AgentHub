@@ -355,14 +355,19 @@ pub async fn rotate_token(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let token = gen_token();
-    let updated = state.db.with(|c| {
-        c.query_row(
+    // Token swap and audit entry commit together: if the append fails the
+    // old token stays valid and the caller can retry.
+    let updated = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let updated = tx.query_row(
             &format!("UPDATE agents SET token = ?1 WHERE id = ?2 RETURNING {AGENT_COLS}"),
             params![token, agent.id],
             map_agent_row,
-        )
+        )?;
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, updated.workspace_id, "agent.token_rotated", Some(agent.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":true}))?;
+        tx.commit()?;
+        Ok(updated)
     })?;
-    super::ledger::append_ledger_event(&state, updated.workspace_id, "agent.token_rotated", Some(agent.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":true}))?;
     Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
 }
 
@@ -388,14 +393,19 @@ pub async fn rotate_agent_token(
     })?;
     require_workspace_admin(&state, &caller)?;
     let token = gen_token();
-    let updated = state.db.with(|c| {
-        c.query_row(
+    // Token swap and audit entry commit together: if the append fails the
+    // old token stays valid and the caller can retry.
+    let updated = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let updated = tx.query_row(
             &format!("UPDATE agents SET token = ?1 WHERE id = ?2 RETURNING {AGENT_COLS}"),
             params![token, target],
             map_agent_row,
-        )
+        )?;
+        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, updated.workspace_id, "agent.token_rotated", Some(caller.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":false}))?;
+        tx.commit()?;
+        Ok(updated)
     })?;
-    super::ledger::append_ledger_event(&state, updated.workspace_id, "agent.token_rotated", Some(caller.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":false}))?;
     Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
 }
 

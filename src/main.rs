@@ -26,12 +26,15 @@ async fn main() {
     let db = db::Db::open(&db_path).expect("open sqlite database");
     db.migrate().expect("run migrations");
 
-    let state = aghub::state::AppState::new(
+    let ledger_key = aghub::api::ledger::LedgerKey::load(&db_path).expect("load ledger signing key");
+    let state = aghub::state::AppState::with_ledger_key(
         db,
         reqwest::Client::builder()
             .build()
             .expect("build http client"),
+        ledger_key,
     );
+    aghub::api::ledger::reseal_legacy(&state).expect("reseal legacy ledger");
 
     // Durable webhook outbox: retries queued runs forever until delivered
     // or failed, with jittered backoff persisted in SQLite.

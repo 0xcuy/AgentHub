@@ -30,6 +30,8 @@ pub struct AppState {
     pub github_cache_ttl_secs: i64,
     /// Maximum linked repositories per channel.
     pub github_max_repos: i64,
+    /// Trust-ledger master key; held outside SQLite.
+    pub ledger_key: crate::api::ledger::LedgerKey,
 }
 
 pub const DEFAULT_MEMORY_CAP: usize = 500;
@@ -140,6 +142,14 @@ pub fn github_max_repos_from_env() -> i64 {
 
 impl AppState {
     pub fn new(db: crate::db::Db, http: reqwest::Client) -> Self {
+        Self::with_ledger_key(db, http, crate::api::ledger::LedgerKey::from_env_or_ephemeral())
+    }
+
+    pub fn with_ledger_key(
+        db: crate::db::Db,
+        http: reqwest::Client,
+        ledger_key: crate::api::ledger::LedgerKey,
+    ) -> Self {
         let cap = memory_cap_from_env();
         let min_score = memory_min_score_from_env();
         let embeddings = crate::embeddings::from_env(http.clone());
@@ -168,6 +178,7 @@ impl AppState {
             github,
             github_cache_ttl_secs,
             github_max_repos,
+            ledger_key,
         }
     }
 }
