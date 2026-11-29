@@ -329,4 +329,82 @@ impl HubClient {
     pub async fn release_lock(&self, id: i64) -> Result<Value, CliError> {
         self.delete(&format!("/v1/locks/{id}")).await
     }
+
+    /// Task queue + approval gate (chunk 4).
+    pub async fn create_task(
+        &self,
+        title: &str,
+        description: Option<&str>,
+        assigned_to: Option<i64>,
+    ) -> Result<Value, CliError> {
+        let mut payload = json!({ "title": title });
+        if let Some(d) = description {
+            payload["description"] = json!(d);
+        }
+        if let Some(a) = assigned_to {
+            payload["assigned_to"] = json!(a);
+        }
+        self.post("/v1/tasks", payload).await
+    }
+
+    pub async fn list_tasks(&self, status: Option<&str>, limit: i64) -> Result<Vec<Value>, CliError> {
+        let mut path = format!("/v1/tasks?limit={limit}");
+        if let Some(s) = status {
+            path.push_str(&format!("&status={}", Self::urlencode(s)));
+        }
+        Ok(self.get(&path).await?["tasks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn claim_task(&self, id: i64) -> Result<Value, CliError> {
+        self.post(&format!("/v1/tasks/{id}/claim"), json!({})).await
+    }
+
+    pub async fn complete_task(&self, id: i64, proof: Option<&str>) -> Result<Value, CliError> {
+        let payload = match proof {
+            Some(p) => json!({ "proof_summary": p }),
+            None => json!({}),
+        };
+        self.post(&format!("/v1/tasks/{id}/complete"), payload).await
+    }
+
+    pub async fn create_approval(
+        &self,
+        action: &str,
+        command_preview: &str,
+        risk: Option<&str>,
+        task_id: Option<i64>,
+    ) -> Result<Value, CliError> {
+        let mut payload = json!({ "action": action, "command_preview": command_preview });
+        if let Some(r) = risk {
+            payload["risk_level"] = json!(r);
+        }
+        if let Some(t) = task_id {
+            payload["task_id"] = json!(t);
+        }
+        self.post("/v1/approvals", payload).await
+    }
+
+    /// Returns the whole list payload (approvals + count + pending badge).
+    pub async fn list_approvals(&self, status: Option<&str>, limit: i64) -> Result<Value, CliError> {
+        let mut path = format!("/v1/approvals?limit={limit}");
+        if let Some(s) = status {
+            path.push_str(&format!("&status={}", Self::urlencode(s)));
+        }
+        self.get(&path).await
+    }
+
+    pub async fn get_approval(&self, id: i64) -> Result<Value, CliError> {
+        self.get(&format!("/v1/approvals/{id}")).await
+    }
+
+    pub async fn decide_approval(&self, id: i64, decision: &str) -> Result<Value, CliError> {
+        self.post(
+            &format!("/v1/approvals/{id}/decide"),
+            json!({ "decision": decision }),
+        )
+        .await
+    }
 }

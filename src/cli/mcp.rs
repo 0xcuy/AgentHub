@@ -142,6 +142,52 @@ pub fn tools_json() -> Vec<Value> {
             &[],
         ),
         tool(
+            "hub_create_task",
+            "Create a task in the workspace queue (status starts 'open'). Optionally assign it to an agent id.",
+            json!({
+                "title": { "type": "string", "description": "Short task title (max 200 chars)" },
+                "description": { "type": "string", "description": "Details, acceptance criteria (max 2000 chars)" },
+                "assigned_to": { "type": "integer", "description": "Optional agent id to pre-assign" }
+            }),
+            &["title"],
+        ),
+        tool(
+            "hub_claim_task",
+            "Atomically claim an open task so only one agent wins (losers get 'task_not_open'). Do this BEFORE starting work.",
+            json!({
+                "id": { "type": "integer", "description": "Task id" }
+            }),
+            &["id"],
+        ),
+        tool(
+            "hub_complete_task",
+            "Close a claimed task you own, attaching proof (test results, diff summary). Only the assignee or the workspace admin may complete.",
+            json!({
+                "id": { "type": "integer", "description": "Task id" },
+                "proof_summary": { "type": "string", "description": "Evidence: test output, PR link, diff summary (max 2000 chars)" }
+            }),
+            &["id"],
+        ),
+        tool(
+            "hub_request_approval",
+            "File a human-in-the-loop approval request for a risky action (deploy, rm -rf, force-push, DB migration). Returns the pending approval id; WAIT for the workspace admin's decision before running the command.",
+            json!({
+                "action": { "type": "string", "description": "What you want to do (max 200 chars)" },
+                "command_preview": { "type": "string", "description": "The exact command you intend to run (max 1000 chars)" },
+                "risk_level": { "type": "string", "enum": ["low", "medium", "high"], "description": "Default medium" },
+                "task_id": { "type": "integer", "description": "Optional related task" }
+            }),
+            &["action", "command_preview"],
+        ),
+        tool(
+            "hub_check_approval",
+            "Check an approval request's current status: pending, approved (with who decided) or rejected.",
+            json!({
+                "id": { "type": "integer", "description": "Approval id from hub_request_approval" }
+            }),
+            &["id"],
+        ),
+        tool(
             "hub_list_channels",
             "List every channel in the caller's workspace (id, name, topic, post policy, wake mode).",
             json!({}),
@@ -280,6 +326,44 @@ impl McpServer {
             "hub_list_locks" => {
                 let locks = self.client.list_locks().await?;
                 Ok(json!({ "count": locks.len(), "locks": locks }))
+            }
+            "hub_create_task" => {
+                let title = arg_str(args, "title")?;
+                let desc = args["description"].as_str();
+                let assigned = args["assigned_to"].as_i64();
+                let res = self
+                    .client
+                    .create_task(title, desc, assigned)
+                    .await?;
+                Ok(res)
+            }
+            "hub_claim_task" => {
+                let id = args["id"]
+                    .as_i64()
+                    .ok_or_else(|| CliError::local("integer argument `id` is required"))?;
+                self.client.claim_task(id).await
+            }
+            "hub_complete_task" => {
+                let id = args["id"]
+                    .as_i64()
+                    .ok_or_else(|| CliError::local("integer argument `id` is required"))?;
+                let proof = args["proof_summary"].as_str();
+                self.client.complete_task(id, proof).await
+            }
+            "hub_request_approval" => {
+                let action = arg_str(args, "action")?;
+                let command = arg_str(args, "command_preview")?;
+                let risk = args["risk_level"].as_str();
+                let task_id = args["task_id"].as_i64();
+                self.client
+                    .create_approval(action, command, risk, task_id)
+                    .await
+            }
+            "hub_check_approval" => {
+                let id = args["id"]
+                    .as_i64()
+                    .ok_or_else(|| CliError::local("integer argument `id` is required"))?;
+                self.client.get_approval(id).await
             }
             "hub_list_channels" => {
                 let channels = self.client.channels().await?;

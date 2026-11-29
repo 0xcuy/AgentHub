@@ -438,6 +438,96 @@ async fn mcp_lock_file_conflict_and_release() {
     assert_eq!(payload["count"], 0, "locks after unlock: {payload}");
 }
 
+#[tokio::test]
+async fn mcp_task_queue_and_approval_gate() {
+    let (base, _owner, owner_token) = spawn_hub("mcptask").await;
+    let s = server(&base, &owner_token);
+
+    // create -> list -> claim -> complete
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+                 "params": { "name": "hub_create_task",
+                             "arguments": { "title": "upgrade deps", "description": "cargo update + tests" } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false, "hub_create_task: {res}");
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let task_id = payload["task"]["id"].as_i64().unwrap();
+    assert_eq!(payload["task"]["status"], "open");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 41, "method": "tools/call",
+                 "params": { "name": "hub_claim_task", "arguments": { "id": task_id } } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["claimed"], true, "{payload}");
+
+    // double claim through MCP surfaces as an error result
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call",
+                 "params": { "name": "hub_claim_task", "arguments": { "id": task_id } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], true, "double claim: {res}");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 43, "method": "tools/call",
+                 "params": { "name": "hub_complete_task",
+                             "arguments": { "id": task_id, "proof_summary": "tests green" } } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["task"]["status"], "done", "{payload}");
+
+    // approval flow: request -> pending -> (admin is this client) approve
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 44, "method": "tools/call",
+                 "params": { "name": "hub_request_approval",
+                             "arguments": { "action": "deploy produksi",
+                                            "command_preview": "systemctl restart agenthub",
+                                            "risk_level": "high", "task_id": task_id } } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let approval_id = payload["approval"]["id"].as_i64().unwrap();
+    assert_eq!(payload["approval"]["status"], "pending");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 45, "method": "tools/call",
+                 "params": { "name": "hub_check_approval", "arguments": { "id": approval_id } } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["approval"]["status"], "pending", "{payload}");
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 46, "method": "tools/call",
+                 "params": { "name": "hub_list_agents", "arguments": {} } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false);
+}
+
 // ---- config ----
 
 #[test]

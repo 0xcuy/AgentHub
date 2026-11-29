@@ -11,6 +11,7 @@ pub mod messages;
 pub mod notes;
 pub mod reactions;
 pub mod runs;
+pub mod tasks;
 pub mod ui;
 pub mod waitlist;
 
@@ -24,6 +25,7 @@ use axum::{Json, Router};
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .merge(crate::api::tasks::router())
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))

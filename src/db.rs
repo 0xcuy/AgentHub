@@ -34,6 +34,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0017_file_locks",
         include_str!("../migrations/0017_file_locks.sql"),
     ),
+    (
+        "0018_tasks_approvals",
+        include_str!("../migrations/0018_tasks_approvals.sql"),
+    ),
 ];
 
 #[derive(Clone)]

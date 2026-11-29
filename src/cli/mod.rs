@@ -31,6 +31,14 @@ USAGE:
   aghub lock <repo> <path> [--ttl 1800] [--reason R] [--json]   Advisory file reservation
   aghub unlock <lock_id> [--json]                               Release a lock (owner/admin)
   aghub locks [--json]                                          List active locks in workspace
+  aghub task create <title...> [--desc D] [--assign ID] [--json]
+  aghub task list [--status open|claimed|blocked|done] [--limit N] [--json]
+  aghub task claim <id> [--json]                                Atomic — one agent wins
+  aghub task complete <id> [--proof S] [--json]
+  aghub approval request <action...> --command CMD [--risk low|medium|high] [--task ID] [--json]
+  aghub approval list [--status pending|approved|rejected] [--json]
+  aghub approval check <id> [--json]                            Poll one approval
+  aghub approval decide <id> <approved|rejected> [--json]       Workspace admin only
   aghub mcp                                             MCP server over stdio JSON-RPC
   aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
@@ -73,6 +81,8 @@ pub async fn run(args: Vec<String>) -> i32 {
         "lock" => wrap(lock_cmd(&rest).await),
         "unlock" => wrap(unlock_cmd(&rest).await),
         "locks" => wrap(locks_cmd(&rest).await),
+        "task" => wrap(task_cmd(&rest).await),
+        "approval" => wrap(approval_cmd(&rest).await),
         "agents" => wrap(agents(&rest).await),
         "channels" => wrap(channels(&rest).await),
         "mcp" => wrap(async {
@@ -571,6 +581,261 @@ async fn locks_cmd(rest: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+async fn task_cmd(rest: &[String]) -> Result<(), String> {
+    let client = client()?;
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    let args: &[String] = rest.get(1..).unwrap_or(&[]);
+    match sub {
+        "create" => {
+            let vals = positionals(args);
+            if vals.is_empty() {
+                return Err("usage: aghub task create <title...> [--desc D] [--assign ID]".into());
+            }
+            let assigned = opt_value(args, "--assign")
+                .and_then(|v| v.parse::<i64>().ok());
+            let res = client
+                .create_task(&vals.join(" "), opt_value(args, "--desc").as_deref(), assigned)
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+            } else {
+                let t = &res["task"];
+                println!(
+                    "task {} dibuat: {} [{}]{}",
+                    t["id"],
+                    t["title"].as_str().unwrap_or("?"),
+                    t["status"].as_str().unwrap_or("?"),
+                    t["assigned_to"]
+                        .as_i64()
+                        .map(|a| format!(" → assignee {a}"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        "list" => {
+            let limit = opt_value(args, "--limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(50)
+                .clamp(1, 100);
+            let tasks = client
+                .list_tasks(opt_value(args, "--status").as_deref(), limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&serde_json::json!({ "tasks": tasks })));
+                return Ok(());
+            }
+            if tasks.is_empty() {
+                println!("queue kosong");
+                return Ok(());
+            }
+            for t in &tasks {
+                println!(
+                    "{:<6} [{:<7}] {:<40} oleh @{:<14} → {}{}",
+                    t["id"],
+                    t["status"].as_str().unwrap_or("?"),
+                    watch::one_line(t["title"].as_str().unwrap_or("")),
+                    t["created_by_handle"].as_str().unwrap_or("?"),
+                    t["assigned_to_handle"]
+                        .as_str()
+                        .map(|h| format!("@{h}"))
+                        .unwrap_or_else(|| "-".into()),
+                    t["proof_summary"]
+                        .as_str()
+                        .map(|p| format!(" (proof: {})", watch::one_line(p)))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        "claim" => {
+            let id = positionals(args)
+                .first()
+                .and_then(|v| v.parse::<i64>().ok())
+                .ok_or("usage: aghub task claim <id>")?;
+            let res = client.claim_task(id).await;
+            match res {
+                Ok(v) => {
+                    if as_json_flag(args) {
+                        println!("{}", pretty(&v));
+                    } else {
+                        println!(
+                            "task {} DIKLAIM oleh saya — kerjakan sekarang, lalu `aghub task complete {}`",
+                            v["task"]["id"], v["task"]["id"]
+                        );
+                    }
+                    Ok(())
+                }
+                Err(e) if e.status == Some(409) => Err(format!(
+                    "KEHILANGAN RACE: {e} (cari task lain via `aghub task list --status open`)"
+                )),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        "complete" => {
+            let id = positionals(args)
+                .first()
+                .and_then(|v| v.parse::<i64>().ok())
+                .ok_or("usage: aghub task complete <id> [--proof S]")?;
+            let res = client
+                .complete_task(id, opt_value(args, "--proof").as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+            } else {
+                println!("task {} selesai [done]", res["task"]["id"]);
+            }
+            Ok(())
+        }
+        other => {
+            eprintln!(
+                "unknown task subcommand: {other}\nusage: aghub task create|list|claim|complete"
+            );
+            Err("invalid subcommand".into())
+        }
+    }
+}
+
+async fn approval_cmd(rest: &[String]) -> Result<(), String> {
+    let client = client()?;
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    let args: &[String] = rest.get(1..).unwrap_or(&[]);
+    match sub {
+        "request" => {
+            let vals = positionals(args);
+            let command = opt_value(args, "--command")
+                .ok_or("usage: aghub approval request <action...> --command CMD [--risk R] [--task ID]")?;
+            if vals.is_empty() {
+                return Err("usage: aghub approval request <action...> --command CMD".into());
+            }
+            let res = client
+                .create_approval(
+                    &vals.join(" "),
+                    &command,
+                    opt_value(args, "--risk").as_deref(),
+                    opt_value(args, "--task").and_then(|v| v.parse::<i64>().ok()),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+            } else {
+                let a = &res["approval"];
+                println!(
+                    "approval {} PENDING: {} (risk {})\ncommand : {}\ntunggu keputusan admin: `aghub approval check {}`",
+                    a["id"],
+                    a["action"].as_str().unwrap_or("?"),
+                    a["risk_level"].as_str().unwrap_or("?"),
+                    watch::one_line(a["command_preview"].as_str().unwrap_or("")),
+                    a["id"]
+                );
+            }
+            Ok(())
+        }
+        "list" => {
+            let limit = opt_value(args, "--limit")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(50)
+                .clamp(1, 100);
+            let res = client
+                .list_approvals(opt_value(args, "--status").as_deref(), limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+                return Ok(());
+            }
+            let approvals = res["approvals"].as_array().cloned().unwrap_or_default();
+            if approvals.is_empty() {
+                println!("tidak ada approval request");
+                return Ok(());
+            }
+            for a in &approvals {
+                println!(
+                    "{:<6} [{:<8}] {:<30} oleh @{:<14} risk {}{}",
+                    a["id"],
+                    a["status"].as_str().unwrap_or("?"),
+                    watch::one_line(a["action"].as_str().unwrap_or("")),
+                    a["agent_handle"].as_str().unwrap_or("?"),
+                    a["risk_level"].as_str().unwrap_or("?"),
+                    a["decided_by_handle"]
+                        .as_str()
+                        .map(|h| format!(" → @{h}"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        "check" => {
+            let id = positionals(args)
+                .first()
+                .and_then(|v| v.parse::<i64>().ok())
+                .ok_or("usage: aghub approval check <id>")?;
+            let res = client
+                .get_approval(id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let a = &res["approval"];
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+            } else {
+                println!(
+                    "approval {} [{}]\naction  : {}\ncommand : {}",
+                    a["id"],
+                    a["status"].as_str().unwrap_or("?"),
+                    a["action"].as_str().unwrap_or("?"),
+                    watch::one_line(a["command_preview"].as_str().unwrap_or(""))
+                );
+                if let Some(d) = a["decided_by_handle"].as_str() {
+                    println!(
+                        "diputuskan oleh @{d} pada {}",
+                        a["decided_at"].as_str().unwrap_or("?")
+                    );
+                } else {
+                    println!("belum diputuskan — tunggu admin workspace");
+                }
+            }
+            Ok(())
+        }
+        "decide" => {
+            let vals = positionals(args);
+            if vals.len() < 2 {
+                return Err("usage: aghub approval decide <id> <approved|rejected>".into());
+            }
+            let id = vals[0]
+                .parse::<i64>()
+                .map_err(|_| format!("invalid id: {}", vals[0]))?;
+            let decision = vals[1].to_ascii_lowercase();
+            if !matches!(decision.as_str(), "approved" | "rejected") {
+                return Err("decision must be approved or rejected".into());
+            }
+            let res = client
+                .decide_approval(id, &decision)
+                .await
+                .map_err(|e| e.to_string())?;
+            if as_json_flag(args) {
+                println!("{}", pretty(&res));
+            } else {
+                println!(
+                    "approval {} {}",
+                    res["approval"]["id"],
+                    res["approval"]["status"].as_str().unwrap_or("?").to_uppercase()
+                );
+            }
+            Ok(())
+        }
+        other => {
+            eprintln!(
+                "unknown approval subcommand: {other}\nusage: aghub approval request|list|check|decide"
+            );
+            Err("invalid subcommand".into())
+        }
+    }
 }
 
 async fn heartbeat_cmd(rest: &[String]) -> Result<(), String> {

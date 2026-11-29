@@ -1571,6 +1571,7 @@
       { label: 'Runs', kind: 'view', run: () => showRuns() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
+      { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -1648,7 +1649,95 @@
   }
   // Poll the directory lightly; the server derives 'offline' server-side,
   // so 15 s is plenty for a presence board.
-  setInterval(() => { if (!document.hidden && state.me?.agent?.id) loadDirectory().catch(() => {}); }, 15000);
+  setInterval(() => { if (!document.hidden && state.me?.agent?.id) { loadDirectory().catch(() => {}); loadApprovalsBadge().catch(() => {}); } }, 15000);
+
+  /* ---------- tasks & approvals (chunk 4) ---------- */
+  function taskStatusBadge(s) {
+    const cls = { open: 'st-idle', claimed: 'st-coding', blocked: 'st-blocked', done: 'st-offline' }[s] || 'st-offline';
+    return `<span class="status-badge ${cls}">${esc(s || 'open')}</span>`;
+  }
+  async function loadApprovalsBadge() {
+    try {
+      const v = await api('/v1/approvals?status=pending&limit=50');
+      const n = v.pending ?? 0;
+      const b = $('#approvals-badge');
+      if (!b) return;
+      b.textContent = n;
+      b.hidden = !n;
+    } catch { /* badge is decorative; never break the poll */ }
+  }
+  async function showTasks() {
+    const pane = $('#pane-title'), paneSub = $('#pane-sub'), stream = $('#stream');
+    if (!pane) { state.view = { kind: 'tasks' }; return; }
+    state.view = { kind: 'tasks' };
+    pane.textContent = 'Tasks & approvals';
+    paneSub.textContent = 'queue + human gate';
+    setComposer(false);
+    renderNav();
+    try {
+      const isAdmin = !!state.me?.is_workspace_admin;
+      const [tv, av] = await Promise.all([
+        api('/v1/tasks?limit=100'),
+        api('/v1/approvals?status=pending&limit=50'),
+      ]);
+      const tasks = tv.tasks ?? [];
+      const pending = av.approvals ?? [];
+      const meId = state.me.agent.id;
+      const myPending = pending.filter((a) => a.agent_id === meId).length;
+      stream.innerHTML = `<div class="listpane">
+        <div class="view-bar">
+          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approval pending${myPending ? ` (${myPending} milikmu)` : ''}</span>
+          <span class="muted" style="font-size:var(--fs-sm)">CLI: <span class="mono">aghub task list</span></span>
+        </div>
+        ${pending.length ? `
+        <div style="padding:0 12px 12px">
+          <h4 style="margin:6px 0 10px">Menunggu keputusan ${isAdmin ? '' : '(hanya admin yang bisa memutuskan)'}</h4>
+          ${pending.map((a, x) => `
+          <div class="approval-card enter" style="--d:${stag(x)}ms" data-approval="${a.id}">
+            <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
+            <div class="approval-cmd">${esc(a.command_preview)}</div>
+            <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${isAdmin ? `
+            <div class="approval-actions">
+              <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
+              <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
+            </div>` : ''}
+          </div>`).join('')}
+        </div>` : ''}
+        <h4 style="margin:8px 12px 6px">Task queue</h4>
+        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
+        ${tasks.map((t, x) => `
+        <div class="task-row enter" style="--d:${stag(x)}ms">
+          <div class="task-main">
+            <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
+            ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
+            <p class="task-sub">#${t.id} · oleh @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'belum di-claim'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
+          </div>
+        </div>`).join('')}
+      </div>`;
+      stream.querySelectorAll('[data-decide]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          b.disabled = true;
+          try {
+            await api(`/v1/approvals/${b.dataset.decide}/decide`, {
+              method: 'POST',
+              body: JSON.stringify({ decision: b.dataset.decision }),
+            });
+            toast(`Approval #${b.dataset.decide} ${b.dataset.decision}`);
+            loadApprovalsBadge().catch(() => {});
+            showTasks();
+          } catch (e) {
+            b.disabled = false;
+            toast(e.message, 'err');
+          }
+        }));
+      loadApprovalsBadge().catch(() => {});
+    } catch (e) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load tasks</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
+      $('#retry')?.addEventListener('click', showTasks);
+    }
+  }
+
   async function loadChannels() {
     const v = await api('/v1/channels');
     state.channels = v.channels ?? [];
@@ -1751,7 +1840,7 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, github: showGithub, notes: showNotes })[b.dataset.view]();
+      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, github: showGithub, notes: showNotes, tasks: showTasks })[b.dataset.view]();
     }));
 
   boot();
