@@ -2791,6 +2791,112 @@ async fn agent_create_requires_auth_and_joins_callers_workspace() {
     assert_eq!(status, StatusCode::CREATED, "two workspaces may share a channel name");
 }
 
+/// Parallel branches can temporarily put a later migration in an earlier
+/// numeric slot. Migration bookkeeping must still apply the missing migration
+/// without re-running the colliding one.
+#[tokio::test]
+async fn migration_slot_collision_applies_missing_usage_and_skips_triage() {
+    let db_path = format!(
+        "/tmp/aghub-migration-collision-{}-{}.db",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    );
+    let db = aghub::db::Db::open(&db_path).expect("open collision fixture db");
+
+    db.with(|c| {
+        c.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )?;
+        c.execute_batch(include_str!("../migrations/0021_triage_watchdog.sql"))?;
+        c.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (20, '0021_triage_watchdog')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.migrate().expect("collision migration must not fail");
+    db.migrate().expect("migration must be idempotent after repair");
+
+    let counts: (i64, i64, i64, i64) = db
+        .with(|c| {
+            Ok((
+                c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_usage_events'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'triage_items'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0020_usage_circuit_breaker'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0021_triage_watchdog'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(counts, (1, 1, 1, 1));
+    let _ = std::fs::remove_file(&db_path);
+}
+
+/// A migration renamed during a historical rebase must keep its identity;
+/// otherwise an existing DB reruns CREATE TABLE and startup fails.
+#[tokio::test]
+async fn migration_rename_alias_does_not_rerun_waitlist() {
+    let db_path = format!(
+        "/tmp/aghub-migration-rename-{}-{}.db",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    );
+    let db = aghub::db::Db::open(&db_path).expect("open rename fixture db");
+
+    db.with(|c| {
+        c.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )?;
+        c.execute_batch(include_str!("../migrations/0009_waitlist.sql"))?;
+        c.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (9, '0008_waitlist')",
+            [],
+        )?;
+        c.execute(
+            "INSERT INTO waitlist (email, created_at) VALUES ('existing@example.com', '2026-01-01T00:00:00Z')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.migrate().expect("renamed migration must not be rerun");
+    db.migrate().expect("renamed migration repair must be idempotent");
+
+    let (waitlist_rows, current_name_recorded): (i64, i64) = db
+        .with(|c| {
+            Ok((
+                c.query_row("SELECT COUNT(*) FROM waitlist", [], |r| r.get(0))?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0009_waitlist'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(waitlist_rows, 1, "existing waitlist rows survive");
+    assert_eq!(current_name_recorded, 1);
+    let _ = std::fs::remove_file(&db_path);
+}
+
 /// Migration backfill: a pre-migration fixture DB (agents, #general, messages,
 /// memories, one linked repo) keeps every row inside legacy workspace 1.
 #[tokio::test]
@@ -4200,4 +4306,688 @@ async fn agent_avatar_create_update_and_validation() {
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+// --- risk-tiered triage queue + stale watchdog ---
+
+async fn triage_check(
+    router: &RouterT,
+    token: &str,
+    risk: &str,
+    command: &str,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "POST",
+        "/v1/triage/check",
+        Some(token),
+        Some(json!({
+            "kind": "action_approval",
+            "title": format!("run {command}"),
+            "command_or_context": command,
+            "risk_level": risk,
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn triage_rule_evaluation_prioritises_require_human() {
+    let router = test_app("triageRules");
+    let (_, owner_tok) = register(&router, "triage-owner", None).await;
+    let (_, bot_tok) = add_agent(&router, &owner_tok, "triage-bot", None).await;
+
+    // Even when a permissive custom rule also matches, require_human wins.
+    for decision in ["auto_approve", "require_human"] {
+        let (s, v) = call(
+            &router,
+            "POST",
+            "/v1/triage/rules",
+            Some(&owner_tok),
+            Some(json!({
+                "pattern": "deploy",
+                "decision": decision,
+                "risk_level": if decision == "auto_approve" { "low" } else { "high" },
+                "description": "test precedence",
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "create {decision} rule: {v}");
+    }
+    let (s, v) = triage_check(&router, &bot_tok, "low", "deploy staging").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    assert_eq!(v["item"]["risk_level"], "high");
+
+    // Built-in safe defaults auto-approve low-risk read/test commands.
+    let (s, v) = triage_check(&router, &bot_tok, "low", "cargo test --workspace").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "auto_approved");
+    assert_eq!(v["item"]["status"], "auto_approved");
+
+    // Built-in dangerous defaults always require a human.
+    let (s, v) = triage_check(&router, &bot_tok, "high", "rm -rf /tmp/x").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    assert_eq!(v["item"]["risk_level"], "high");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=pending", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["pending_count"], 2);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i["status"] == "pending"));
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=all", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["status"] == "auto_approved"));
+}
+
+#[tokio::test]
+async fn triage_admin_permissions_and_cross_workspace_isolation() {
+    let router = test_app("triagePerms");
+    let (_, owner_tok) = register(&router, "perm-owner", None).await;
+    let (_, member_tok) = add_agent(&router, &owner_tok, "perm-member", None).await;
+    let (_, other_owner_tok) = register(&router, "other-owner", None).await;
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        "/v1/triage/rules",
+        Some(&member_tok),
+        Some(json!({ "pattern": "x", "decision": "auto_approve", "risk_level": "low" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not create rules");
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/rules",
+        Some(&owner_tok),
+        Some(json!({ "pattern": "danger-op", "decision": "require_human", "risk_level": "high" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let rule_id = v["rule"]["id"].as_i64().unwrap();
+
+    let (s, v) = triage_check(&router, &member_tok, "high", "danger-op now").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    let item_id = v["item_id"].as_i64().unwrap();
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&member_tok),
+        Some(json!({ "status": "approved", "decision_note": "member cannot" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not decide");
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&other_owner_tok),
+        Some(json!({ "status": "approved", "decision_note": "cross workspace" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "cross-workspace item must be invisible");
+
+    let (s, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/triage/rules/{rule_id}"),
+        Some(&other_owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "cross-workspace rule must be invisible");
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&owner_tok),
+        Some(json!({ "status": "approved", "decision_note": "looks safe" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["item"]["status"], "approved");
+    assert_eq!(v["item"]["decision_note"], "looks safe");
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&owner_tok),
+        Some(json!({ "status": "rejected", "decision_note": "second tab" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "decided item must not be overwritten: {v}");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=all", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let item = v["items"].as_array().unwrap().iter()
+        .find(|i| i["id"] == item_id)
+        .unwrap();
+    assert_eq!(item["status"], "approved");
+    assert_eq!(item["decision_note"], "looks safe");
+
+    let (s, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/triage/rules/{rule_id}"),
+        Some(&member_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not delete rules");
+}
+
+#[tokio::test]
+async fn triage_never_auto_approves_titles_or_questions_and_queue_paginates() {
+    let router = test_app("triageSafety");
+    let (_, owner_tok) = register(&router, "safe-owner", None).await;
+    let (_, bot_tok) = add_agent(&router, &owner_tok, "safe-bot", None).await;
+
+    // A descriptive title mentioning a safe builtin must not approve an
+    // unrelated command that no safe rule matches.
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/check",
+        Some(&bot_tok),
+        Some(json!({
+            "kind": "action_approval",
+            "title": "check git status first",
+            "command_or_context": "some-unknown-mutating-command --now",
+            "risk_level": "low",
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    // Questions are human questions even when their text mentions a safe
+    // command; they are not executable actions eligible for auto-approval.
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/check",
+        Some(&bot_tok),
+        Some(json!({
+            "kind": "blocker_question",
+            "title": "Should I run cargo test?",
+            "command_or_context": "cargo test is green locally; which suite should run next?",
+            "risk_level": "medium",
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    // Pagination exposes every matching item instead of cutting the queue off
+    // at the first page. These three items are enough to exercise limit+offset.
+    let (s, v) = triage_check(&router, &bot_tok, "high", "rm -rf /tmp/pagination").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+
+    let (s, first) = call(
+        &router,
+        "GET",
+        "/v1/triage/queue?status=pending&limit=2&offset=0",
+        Some(&owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first["pending_count"], 3);
+    assert_eq!(first["has_more"], true);
+
+    let (s, second) = call(
+        &router,
+        "GET",
+        "/v1/triage/queue?status=pending&limit=2&offset=2",
+        Some(&owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["has_more"], false);
+    let first_ids: Vec<_> = first["items"].as_array().unwrap().iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    let second_ids: Vec<_> = second["items"].as_array().unwrap().iter().map(|i| i["id"].as_i64().unwrap()).collect();
+    assert!(first_ids.iter().all(|id| !second_ids.contains(id)));
+    assert_eq!(first_ids.len() + second_ids.len(), 3);
+}
+
+#[tokio::test]
+async fn watchdog_pulse_sweep_marks_stale_once() {
+    let (router, state) = test_app_with_state("watchdogSweep");
+    let (_, owner_tok) = register(&router, "watch-owner", None).await;
+    let (bot_id, bot_tok) = add_agent(&router, &owner_tok, "watch-bot", None).await;
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/watchdog/pulse",
+        Some(&bot_tok),
+        Some(json!({ "state": "active", "current_task": "building release", "stale_after_secs": 5 })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_after_secs"], 60, "stale_after_secs is clamped to the safe minimum");
+
+    state.db.with(|c| {
+        c.execute(
+            "UPDATE agent_watchdogs
+             SET last_pulse_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours')
+             WHERE agent_id = ?1",
+            [bot_id],
+        )
+    }).unwrap();
+
+    let (s, v) = call(&router, "POST", "/v1/watchdog/sweep", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_count"], 1);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["kind"], "stale_agent");
+    assert_eq!(v["items"][0]["status"], "pending");
+
+    let (s, v) = call(&router, "POST", "/v1/watchdog/sweep", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_count"], 0, "a repeated sweep must not duplicate the same staleness event");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=pending", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let stale_items: Vec<_> = v["items"].as_array().unwrap().iter()
+        .filter(|i| i["kind"] == "stale_agent")
+        .collect();
+    assert_eq!(stale_items.len(), 1);
+
+    let (s, v) = call(&router, "GET", "/v1/watchdog/agents", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let bot = v["agents"].as_array().unwrap().iter()
+        .find(|a| a["agent_id"] == bot_id)
+        .unwrap();
+    assert_eq!(bot["state"], "stale");
+    assert!(bot["seconds_since_pulse"].as_i64().unwrap() >= 7200);
+}
+
+// --- usage metering and circuit breaker ---
+
+async fn report_usage(
+    router: &RouterT,
+    token: &str,
+    cost: f64,
+    error_signature: Option<&str>,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "POST",
+        "/v1/usage/report",
+        Some(token),
+        Some(json!({
+            "model": "test-model",
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cached_tokens": 10,
+            "cost_usd": cost,
+            "step_name": "test-step",
+            "error_signature": error_signature,
+        })),
+    )
+    .await
+}
+
+async fn set_usage_budget(
+    router: &RouterT,
+    token: &str,
+    agent_id: i64,
+    budget: Option<f64>,
+    max_errors: i64,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "PUT",
+        &format!("/v1/agents/{agent_id}/budget"),
+        Some(token),
+        Some(json!({
+            "daily_budget_usd": budget,
+            "max_repeated_errors": max_errors,
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn usage_report_and_summary_breakdowns() {
+    let router = test_app("usageSummary");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "meterbot", None).await;
+
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(10.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["daily_budget_usd"], 10.0);
+    assert_eq!(v["max_repeated_errors"], 3);
+
+    let (status, v) = report_usage(&router, &bot_token, 0.25, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["circuit_state"], "closed");
+    assert_eq!(v["today_cost_usd"], 0.25);
+    assert_eq!(v["remaining_budget_usd"], 9.75);
+    assert!(v["event_id"].as_i64().unwrap() > 0);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["today_cost_usd"], 0.25);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/summary", Some(&owner_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["totals"]["cost_24h_usd"], 0.25);
+    assert_eq!(v["totals"]["tokens_24h"], 160);
+    assert_eq!(v["totals"]["cost_7d_usd"], 0.25);
+    assert_eq!(v["totals"]["open_breakers"], 0);
+    let row = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent_id"].as_i64() == Some(bot))
+        .expect("bot usage row");
+    assert_eq!(row["handle"], "meterbot");
+    assert_eq!(row["last_model"], "test-model");
+    assert_eq!(row["cost_24h_usd"], 0.25);
+    assert_eq!(row["tokens_24h"], 160);
+    assert_eq!(row["daily_budget_usd"], 10.0);
+    assert_eq!(row["budget_used_pct"], 2.5);
+    assert_eq!(row["circuit_state"], "closed");
+    let model = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["model"] == "test-model")
+        .expect("model breakdown");
+    assert_eq!(model["cost_usd"], 0.25);
+    assert_eq!(model["input_tokens"], 100);
+    assert_eq!(model["output_tokens"], 50);
+    assert_eq!(model["cached_tokens"], 10);
+    assert_eq!(model["events"], 1);
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": -1, "output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": i64::MAX, "output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/v1/usage/report",
+        Some(&bot_token),
+        Some(json!({
+            "model": "test-model", "input_tokens": 0,"output_tokens": 0,
+            "cached_tokens": 0, "cost_usd": -0.1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn usage_budget_progress_uses_current_utc_day() {
+    let (router, state) = test_app_with_state("usageDailySummary");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "dailybot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.4, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let event_id = v["event_id"].as_i64().unwrap();
+    let previous_day_within_24h = (chrono::Utc::now()
+        - chrono::Duration::hours(24)
+        + chrono::Duration::seconds(1))
+    .to_rfc3339();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_usage_events SET created_at = ?1 WHERE id = ?2",
+                rusqlite::params![previous_day_within_24h, event_id],
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+
+    let (status, v) = call(&router, "GET", "/v1/usage/summary", Some(&owner_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let row = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent_id"].as_i64() == Some(bot))
+        .expect("bot usage row");
+    assert!((row["cost_24h_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    assert!((row["cost_today_usd"].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    assert!((row["budget_used_pct"].as_f64().unwrap() - 20.0).abs() < 1e-8);
+}
+
+#[tokio::test]
+async fn usage_exact_budget_does_not_trip_on_float_rounding() {
+    let router = test_app("usageExactBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "exactbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.3), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.1, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true, "exact budget must not trip: {v}");
+    assert_eq!(v["circuit_state"], "closed");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.3).abs() < 1e-8);
+
+    let (status, v) = report_usage(&router, &bot_token, 0.01, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+}
+
+#[tokio::test]
+async fn usage_tightened_budget_opens_circuit_before_preflight() {
+    let router = test_app("usageTightenedBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "tightbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(10.0), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = report_usage(&router, &bot_token, 0.6, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.5), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+}
+
+#[tokio::test]
+async fn usage_budget_exceeded_opens_circuit_and_admin_unblocks() {
+    let router = test_app("usageBudget");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "budgetbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, Some(0.5), 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = report_usage(&router, &bot_token, 0.4, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    let (status, v) = report_usage(&router, &bot_token, 0.2, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    assert_eq!(v["remaining_budget_usd"], 0.0);
+
+    // Once open, the report is rejected before another usage event is stored.
+    let (status, v) = report_usage(&router, &bot_token, 0.1, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert!(v["event_id"].is_null());
+    assert!((v["today_cost_usd"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["tripped_reason"], "budget_exceeded");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["circuit_state"], "closed");
+    assert!(v["tripped_reason"].is_null());
+    assert!(v["reset_at"].is_string());
+    let (status, v) = call(&router, "GET", "/v1/usage/check", Some(&bot_token), None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["circuit_state"], "closed");
+}
+
+#[tokio::test]
+async fn usage_repeated_error_loop_trips_and_different_errors_reset_streak() {
+    let router = test_app("usageLoop");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "loopbot", None).await;
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, None, 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    for (sig, expected_count) in [
+        ("err-a", 1),
+        ("err-a", 2),
+        ("err-b", 1),
+        ("err-a", 1),
+        ("err-a", 2),
+    ] {
+        let (status, v) = report_usage(&router, &bot_token, 0.01, Some(sig)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["allowed"], true, "streak before threshold must stay closed: {v}");
+        assert_eq!(v["repeated_error_count"], expected_count);
+    }
+    // A successful report breaks the contiguity of the newest error run.
+    let (status, v) = report_usage(&router, &bot_token, 0.01, None).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 0);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 1);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["repeated_error_count"], 2);
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], false);
+    assert_eq!(v["circuit_state"], "open");
+    assert_eq!(v["tripped_reason"], "repeated_error_loop");
+    assert_eq!(v["repeated_error_count"], 3);
+
+    // Unblock resets the error streak baseline, so the first identical error
+    // after reset starts at one rather than immediately re-tripping.
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = report_usage(&router, &bot_token, 0.01, Some("err-a")).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["allowed"], true);
+    assert_eq!(v["repeated_error_count"], 1);
+}
+
+#[tokio::test]
+async fn usage_policy_authorization_and_validation() {
+    let router = test_app("usageAuthz");
+    let (_owner, owner_token) = register(&router, "owner", None).await;
+    let (bot, bot_token) = add_agent(&router, &owner_token, "memberbot", None).await;
+    let (_outsider, outsider_token) = register(&router, "outsider", None).await;
+
+    // Plain workspace members cannot mutate guard policy or unblock.
+    let (status, _) = set_usage_budget(&router, &bot_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&bot_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Cross-workspace target ids are indistinguishable from missing ids.
+    let (status, _) = set_usage_budget(&router, &outsider_token, bot, Some(1.0), 3).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/agents/{bot}/unblock"),
+        Some(&outsider_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Negative or otherwise invalid values are rejected before authorization
+    // side effects. Null budget is valid and means no dollar cap.
+    let (status, _) = set_usage_budget(&router, &owner_token, bot, Some(-1.0), 3).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = set_usage_budget(&router, &owner_token, bot, Some(1.0), 0).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, v) = set_usage_budget(&router, &owner_token, bot, None, 3).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["daily_budget_usd"].is_null());
 }

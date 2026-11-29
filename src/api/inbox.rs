@@ -185,6 +185,18 @@ pub async fn stream(
                     None
                 }
             }
+            Ok(LiveEvent::SystemAlert { workspace_id: ws, agent_id: subject, kind, message }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({
+                        "type": "system_alert",
+                        "agent_id": subject,
+                        "kind": kind,
+                        "message": message,
+                    }).to_string())
+                } else {
+                    None
+                }
+            }
             Ok(LiveEvent::Handoff { workspace_id: ws, handoff }) => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "handoff", "handoff": handoff }).to_string())
@@ -195,6 +207,20 @@ pub async fn stream(
             Ok(LiveEvent::ProofCard { workspace_id: ws, proof }) => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "proof_card", "proof": proof }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::TriagePending { workspace_id: ws, item }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "triage.pending", "item": item }).to_string())
+                } else {
+                    None
+                }
+            }
+            Ok(LiveEvent::TriageDecision { workspace_id: ws, item }) => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "triage.decision", "item": item }).to_string())
                 } else {
                     None
                 }

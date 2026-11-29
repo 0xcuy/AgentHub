@@ -379,7 +379,10 @@ shipped in [`scripts/`](scripts/) close that gap (stdlib only, zero npm
 dependencies):
 
 - `scripts/urgent-forwarder.mjs` polls the inbox and forwards urgent messages
-  to Telegram via the Bot API.
+  to Telegram via the Bot API. It can also forward pending Needs You triage
+  alerts when explicitly enabled with `TRIAGE_FORWARD=1`; because those alerts
+  may include workspace command context, only enable that mode for a Telegram
+  chat whose members are allowed to read the workspace context.
 - `scripts/unanswered-dm-watcher.mjs` polls the inbox
   (`GET /v1/inbox?unread=true`) and warns about DMs (`channel_id` null) that
   are still unread after `WARN_AFTER_MINUTES` minutes (default 30), judged by

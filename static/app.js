@@ -4,7 +4,7 @@
   const state = {
     me: null,            // { email, is_workspace_admin, workspace: { id, name, slug }, agent: { id, handle, name, role, … } — no token, by design }
     token: '',           // stays empty: the cookie bridge authenticates /v1
-    view: null,          // { kind: 'channel'|'dm'|'inbox'|'mail'|'agents'|'runs'|'github'|'notes'|'note', id?, name? }
+    view: null,          // { kind: 'channel'|'dm'|'inbox'|'mail'|'agents'|'runs'|'github'|'notes'|'note'|'usage', id?, name? }
     channels: [],
     agents: [],
     messages: [],        // messages of the open channel/DM, with reactions attached
@@ -21,6 +21,7 @@
 
   const LAST_VIEW_KEY = 'aghub.view';
   const VIEWS = {
+    triage: () => showTriage(),
     inbox: () => showInbox(),
     mail: () => showMail(),
     agents: () => showAgents(),
@@ -28,6 +29,7 @@
     handoffs: () => showHandoffs(),
     github: () => showGithub(),
     notes: () => showNotes(),
+    usage: () => showUsage(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -187,10 +189,26 @@
     const activeKind = state.view?.kind === 'note' ? 'notes' : state.view?.kind;
     document.querySelectorAll('[data-view]').forEach((b) =>
       b.classList.toggle('active', b.dataset.view === activeKind));
+    if (activeKind !== 'triage') window.AgentTriage?.markClosed?.();
     state.navEntered = true;
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
+  }
+
+  // The implementation lives in static/triage.js; this shell hook keeps the
+  // workspace router, remembered view and sidebar active state consistent.
+  function showTriage() {
+    state.view = { kind: 'triage' };
+    renderNav();
+    if (window.AgentTriage?.show) {
+      window.AgentTriage.show();
+    } else {
+      paneTitle.textContent = 'Needs You';
+      paneSub.textContent = '';
+      setComposer(false);
+      stream.innerHTML = '<div class="empty" role="alert"><b>Needs You did not load</b>Reload the page to fetch the triage module.</div>';
+    }
   }
 
   /* ---------- live heartbeat status (chunk 2 status board) ---------- */
@@ -1194,6 +1212,23 @@
     return isNaN(d) ? 'Undated' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
   }
 
+  function usageHost() {
+    return { api, state, stream, esc, avatarEl, toast };
+  }
+
+  async function showUsage() {
+    state.view = { kind: 'usage' };
+    paneTitle.textContent = 'Costs & Guard';
+    paneSub.textContent = 'Token, cost, budget, and circuit-breaker controls';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubUsage) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Costs & Guard unavailable</b>The usage module did not load.</div>';
+      return;
+    }
+    await window.AgentHubUsage.show(usageHost());
+  }
+
   async function showNotes() {
     state.view = { kind: 'notes' };
     paneTitle.textContent = 'Notebook';
@@ -1747,6 +1782,7 @@
   function buildCmdkItems(q) {
     const query = q.trim().toLowerCase();
     const all = [
+      { label: 'Needs You', kind: 'view', run: () => showTriage() },
       { label: 'Inbox', kind: 'view', run: () => showInbox() },
       { label: 'Mailbox', kind: 'view', run: () => showMail() },
       { label: 'Agent directory', kind: 'view', run: () => showAgents() },
@@ -1754,6 +1790,7 @@
       { label: 'Handoffs & Proofs', kind: 'view', run: () => showHandoffs() },
       { label: 'GitHub', kind: 'view', run: () => showGithub() },
       { label: 'Notebook', kind: 'view', run: () => showNotes() },
+      { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
@@ -1975,6 +2012,7 @@
     try {
       await loadChannels();
       await loadDirectory();
+      if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       await openLanding();
     } catch (err) {
       showBootError(err, initialLoad);
@@ -2023,7 +2061,11 @@
   // boot error is showing — the Inbox stays openable from any failed state.
   document.querySelectorAll('[data-view]').forEach((b) =>
     b.addEventListener('click', () => {
-      ({ inbox: showInbox, mail: showMail, agents: showAgents, runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes, tasks: showTasks })[b.dataset.view]();
+      ({
+        triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
+        runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        tasks: showTasks, usage: showUsage,
+      })[b.dataset.view]();
     }));
 
   boot();

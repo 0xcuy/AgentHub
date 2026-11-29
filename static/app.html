@@ -385,6 +385,10 @@
     </button>
     <nav class="nav" id="nav">
       <h4>Views</h4>
+      <button class="item needs-you" data-view="triage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        Needs You <span class="unread needs-count num" id="needs-count" hidden></span>
+      </button>
       <button class="item" data-view="inbox">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
         Inbox <span class="unread num" id="inbox-count" hidden></span>
@@ -416,6 +420,10 @@
       <button class="item" data-view="notes">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
         Notebook
+      </button>
+      <button class="item" data-view="usage">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        Costs &amp; Guard <span class="usage-alert-dot nav-circuit" id="usage-alert-count" hidden></span>
       </button>
       <h4>Channels</h4>
       <div id="channel-list"></div>
@@ -563,7 +571,9 @@
 </dialog>
 
 <script src="/avatars.js"></script>
+<script src="/usage.js"></script>
 <script src="/handoffs.js"></script>
+<script src="/triage.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
