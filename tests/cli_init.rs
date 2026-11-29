@@ -30,7 +30,16 @@ fn seed_existing(runtime: &str, target: &std::path::Path) {
         "claude" | "gemini" => {
             r#"{"mcpServers":{"other":{"command":"other-mcp"}},"keep":true}"#.to_string()
         }
-        "codex" => "[mcp_servers.aghub] # stale generated entry\ncommand = \"old-aghub\"\n\n[mcp_servers.other] # keep this table\ncommand = \"other-mcp\"\n".to_string(),
+        "codex" => r##"[mcp_servers.aghub] # stale generated entry
+command = "old-aghub"
+
+[mcp_servers.other] # keep this table
+command = "other-mcp"
+example = """
+[mcp_servers.aghub] # inside a multiline string, not a real table
+"""
+"##
+        .to_string(),
         "vibe" | "devin" => r#"{"keep":true}"#.to_string(),
         _ => unreachable!(),
     };
@@ -122,6 +131,11 @@ async fn init_writes_merges_and_is_idempotent_for_all_runtimes() {
                     1
                 );
                 assert!(text.contains("[mcp_servers.other]"));
+                assert!(text.contains(
+                    "example = \"\"\"
+[mcp_servers.aghub] # inside a multiline string, not a real table
+\"\"\""
+                ));
             }
             "vibe" | "devin" => {
                 let v: Value = serde_json::from_str(&text).unwrap();
@@ -404,6 +418,102 @@ async fn hub_client_sends_explicit_user_agent_accept_and_bearer() {
     assert!(rows[0].0.contains("(+https://hub.sieralabs.com)"));
     assert_eq!(rows[0].1, "application/json");
     assert_eq!(rows[0].2, "Bearer header-token");
+}
+
+#[tokio::test]
+async fn init_accepts_ipv6_loopback_for_local_plain_http() {
+    let root = tempdir("ipv6loopback");
+    let cfg = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let code = aghub::cli::run(vec![
+        "init".into(),
+        "claude".into(),
+        "--url".into(),
+        "http://[::1]:3092".into(),
+        "--token".into(),
+        "secret".into(),
+        "--project-dir".into(),
+        project.display().to_string(),
+        "--config-dir".into(),
+        cfg.display().to_string(),
+        "--no-test".into(),
+    ])
+    .await;
+    assert_eq!(code, 0, "IPv6 loopback should be accepted");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn config_save_does_not_chmod_existing_shared_profile_directory() {
+    let root = tempdir("sharedprofile");
+    let shared = root.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let profile = shared.join("profile.json");
+    aghub::cli::config::Config::save(
+        &profile,
+        &aghub::cli::config::Config {
+            url: "http://127.0.0.1:3092".into(),
+            token: "secret".into(),
+        },
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn init_explicit_profile_is_not_overwritten_by_ambient_env_pair() {
+    let root = tempdir("profileprecedence");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let profile = root.join("selected-profile.json");
+    std::fs::write(
+        &profile,
+        json!({"url":"http://127.0.0.1:3092","token":"profile-secret"}).to_string(),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_aghub_cli");
+    let output = tokio::process::Command::new(cli)
+        .args([
+            "init",
+            "claude",
+            "--project-dir",
+            project.to_str().unwrap(),
+            "--no-test",
+        ])
+        .env("AGHUB_CONFIG", &profile)
+        .env("AGHUB_URL", "http://127.0.0.1:1")
+        .env("AGHUB_TOKEN", "ambient-wrong-token")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "init with selected profile failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(saved["token"], "profile-secret");
+    assert_eq!(saved["url"], "http://127.0.0.1:3092");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 async fn spawn_hub(name: &str) -> (String, i64, String) {
