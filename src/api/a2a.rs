@@ -1798,7 +1798,83 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::push_reachability;
+    use super::{push_reachability, spawn_push_notification};
+    use rusqlite::params;
+
+    #[tokio::test]
+    async fn failed_delivery_records_generic_validation_outcome() {
+        let path = format!(
+            "/tmp/aghub-a2a-push-delivery-{}-{}.db",
+            std::process::id(),
+            super::now_unix()
+        );
+        let db = crate::db::Db::open(&path).expect("open test db");
+        db.migrate().expect("migrate");
+        let state = crate::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+        state
+            .db
+            .with(|c| {
+                for (id, handle) in [(1, "caller"), (2, "target")] {
+                    c.execute(
+                        "INSERT INTO agents (id, handle, name, token, created_at, workspace_id)
+                         VALUES (?1, ?2, ?2, ?2, 'now', 1)",
+                        params![id, handle],
+                    )?;
+                }
+                c.execute(
+                    "INSERT INTO a2a_tasks
+                        (id, workspace_id, target_agent_id, caller_agent_id, context_id, state,
+                         push_webhook_url, created_at, updated_at)
+                     VALUES
+                        ('task-push-test', 1, 2, 1, 'ctx', 'completed',
+                         'https://receiver-not-started.invalid/hook', 0, 0)",
+                    [],
+                )
+            })
+            .expect("insert task");
+
+        spawn_push_notification(
+            state.clone(),
+            "task-push-test".to_string(),
+            serde_json::json!({ "state": "completed" }),
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let row = state
+                .db
+                .with(|c| {
+                    c.query_row(
+                        "SELECT push_last_error, push_last_attempt_at, push_last_outcome
+                         FROM a2a_tasks WHERE id = 'task-push-test'",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, Option<String>>(0)?,
+                                r.get::<_, Option<i64>>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                })
+                .expect("load delivery outcome");
+            if row.1.is_some() {
+                assert_eq!(row.2.as_deref(), Some("validation-error"));
+                assert_eq!(
+                    row.0.as_deref(),
+                    Some("webhook destination failed validation")
+                );
+                assert!(!row.0.as_deref().unwrap().contains("could not be resolved"));
+                assert!(!row.0.as_deref().unwrap().contains("private"));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "push delivery outcome was not recorded"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 
     #[test]
     fn http_rejections_are_reachable_delivery_outcomes() {
