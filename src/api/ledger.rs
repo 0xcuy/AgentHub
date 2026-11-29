@@ -381,9 +381,6 @@ pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
             [],
             |r| r.get(0),
         )?;
-        if !has_meta {
-            return Ok(());
-        }
         let tx = c.transaction()?;
         let workspaces: Vec<i64> = {
             let mut stmt = tx.prepare("SELECT DISTINCT workspace_id FROM audit_ledger")?;
@@ -392,11 +389,13 @@ pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
         };
         for ws in workspaces {
             let mut legacy_keys: Vec<Vec<u8>> = Vec::new();
-            if let Some(k) = tx
-                .query_row("SELECT key_hex FROM ledger_meta WHERE workspace_id=?1", [ws], |r| r.get::<_, String>(0))
-                .optional()?
-            {
-                legacy_keys.push(k.into_bytes());
+            if has_meta {
+                if let Some(k) = tx
+                    .query_row("SELECT key_hex FROM ledger_meta WHERE workspace_id=?1", [ws], |r| r.get::<_, String>(0))
+                    .optional()?
+                {
+                    legacy_keys.push(k.into_bytes());
+                }
             }
             if let Some(k) = &env_raw {
                 legacy_keys.push(k.clone().into_bytes());
@@ -454,7 +453,7 @@ pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
         for ws in unanchored {
             append_genesis(&tx, &key, ws)?;
         }
-        tx.execute_batch("DROP TABLE ledger_meta")?;
+        tx.execute_batch("DROP TABLE IF EXISTS ledger_meta")?;
         tx.commit()?;
         Ok(())
     })

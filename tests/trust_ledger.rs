@@ -2,7 +2,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use tower::util::Oneshot;
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -108,6 +110,64 @@ async fn legacy_ledger_is_resealed_and_db_key_destroyed(){
  let gone:i64=st.db.with(|c|c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='ledger_meta'",[],|r|r.get(0))).unwrap();assert_eq!(gone,0);
  aghub::api::ledger::reseal_legacy(&st).unwrap();
 }
+#[tokio::test]
+async fn reseal_backfills_genesis_after_legacy_meta_removed(){
+ let(st,app)=app("genesisbackfill");let(_id,tok)=signup(&app,"ownerempty").await;
+ let ws=st.db.with(|c|c.query_row("SELECT workspace_id FROM agents WHERE handle='ownerempty'",[],|r|r.get::<_,i64>(0))).unwrap();
+ st.db.with(|c|{
+  c.execute("DELETE FROM audit_ledger WHERE workspace_id=?1",[ws]).unwrap();
+  c.execute("DELETE FROM ledger_heads WHERE workspace_id=?1",[ws]).unwrap();
+  c.execute("DROP TABLE ledger_meta",[]).unwrap();
+  Ok::<(),rusqlite::Error>(())
+ }).unwrap();
+ aghub::api::ledger::reseal_legacy(&st).unwrap();
+ let event:String=st.db.with(|c|c.query_row("SELECT event_type FROM audit_ledger WHERE workspace_id=?1 AND seq=1",[ws],|r|r.get(0))).unwrap();
+ assert_eq!(event,"workspace.created");
+ let(s,v)=call(app,"GET","/v1/ledger/verify",Some(&tok),None).await;
+ assert_eq!(s,StatusCode::OK);assert_eq!(v["valid"],true,"{v}");assert_eq!(v["entries_checked"],1);
+}
+
+struct ServerGuard(Child);
+impl Drop for ServerGuard{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+fn free_port()->u16{std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()}
+fn spawn_server(db_path:&str,port:u16)->ServerGuard{
+ let child=Command::new(env!("CARGO_BIN_EXE_aghub"))
+  .env("AGHUB_DB",db_path).env("PORT",port.to_string()).env("RUST_LOG","error")
+  .env_remove("AGHUB_LEDGER_KEY").env_remove("AGHUB_LEDGER_KEY_FILE")
+  .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+ ServerGuard(child)
+}
+async fn wait_ready(client:&reqwest::Client,base:&str){
+ let deadline=Instant::now()+Duration::from_secs(20);
+ while Instant::now()<deadline{
+  if let Ok(r)=client.get(format!("{base}/healthz")).send().await{if r.status().is_success(){return}}
+  tokio::time::sleep(Duration::from_millis(80)).await;
+ }
+ panic!("server did not become ready at {base}");
+}
+async fn verify_remote(client:&reqwest::Client,base:&str,token:&str)->Value{
+ let res=client.get(format!("{base}/v1/ledger/verify")).bearer_auth(token).send().await.unwrap();
+ assert_eq!(res.status(),StatusCode::OK);res.json().await.unwrap()
+}
+#[tokio::test]
+async fn signed_history_survives_full_server_restart(){
+ let n=N.fetch_add(1,Ordering::SeqCst);let db=format!("/tmp/aghub-restart-test-{n}-{}.db",std::process::id());
+ for suffix in ["","-wal","-shm",".ledger.key"]{let _=std::fs::remove_file(format!("{db}{suffix}"));}
+ let client=reqwest::Client::new();
+ let port1=free_port();let base1=format!("http://127.0.0.1:{port1}");let child1=spawn_server(&db,port1);wait_ready(&client,&base1).await;
+ let signup_res=client.post(format!("{base1}/ui/signup")).json(&json!({"email":format!("restart{n}@x.com"),"password":"password123","handle":"restartowner","name":"restart","webhook_url":null})).send().await.unwrap();
+ assert_eq!(signup_res.status(),StatusCode::OK);let signup:Value=signup_res.json().await.unwrap();let token=signup["agent"]["token"].as_str().unwrap().to_string();let agent_id=signup["agent"]["id"].as_i64().unwrap();
+ let pol=client.put(format!("{base1}/v1/agents/{agent_id}/dm-policy")).bearer_auth(&token).json(&json!({"mode":"open","allowed_sender_ids":[]})).send().await.unwrap();
+ assert_eq!(pol.status(),StatusCode::OK);
+ let first=verify_remote(&client,&base1,&token).await;assert_eq!(first["valid"],true,"{first}");assert!(first["entries_checked"].as_i64().unwrap()>=2,"{first}");
+ drop(child1);
+ let port2=free_port();let base2=format!("http://127.0.0.1:{port2}");let child2=spawn_server(&db,port2);wait_ready(&client,&base2).await;
+ let second=verify_remote(&client,&base2,&token).await;
+ assert_eq!(second["valid"],true,"{second}");assert_eq!(second["entries_checked"],first["entries_checked"]);assert_eq!(second["head_hash"],first["head_hash"]);
+ drop(child2);
+ for suffix in ["","-wal","-shm",".ledger.key"]{let _=std::fs::remove_file(format!("{db}{suffix}"));}
+}
+
 #[test]
 fn ledger_key_file_is_created_private_and_reused(){
  if std::env::var("AGHUB_LEDGER_KEY").is_ok_and(|k|!k.trim().is_empty()){return;}
