@@ -967,7 +967,7 @@ paths:
     post:
       summary: Link a GitHub repository to a channel
       description: >
-        Channel members may link; the repo is fetched from GitHub first
+        Channel admins may link; the repo is fetched from GitHub first
         (GITHUB_TOKEN on the server) so a link only exists for repositories
         the token can see, and its default branch is stored. Re-linking an
         existing slug refreshes it. Capped by
@@ -996,7 +996,7 @@ paths:
       summary: List the channel's linked repositories
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
-        "200": { description: "OK; returns { repos: [...] }" }
+        "200": { description: "OK; returns { repos: [...] }; grant-revoked entries are redacted tombstones with grant_revoked=true so admins can unlink them" }
         "403": { description: Not a member }
         "404": { description: Channel not found }
   /v1/channels/{id}/github/repos/{repo_id}:
@@ -1420,10 +1420,14 @@ paths:
     get:
       summary: List triage risk rules for the caller's workspace
       description: >
-        Returns custom workspace rules plus built-in safety defaults. Rules use
-        bounded literal substring matching, or simple case-insensitive globs
-        with `*` and `?`; user input is never evaluated as a regex. Built-in
-        rules have negative ids and `built_in: true` and cannot be deleted.
+        Returns custom workspace rules plus built-in safety defaults. For
+        `require_human`, literal rules are conservative substring matches after
+        whitespace normalization; wildcard rules are whole-string,
+        case-insensitive globs supporting only `*` and `?` (never regex). For
+        `auto_approve`, literal rules must match the command prefix and any
+        shell composition (`&&`, pipes, substitution or redirection) prevents
+        approval. Built-in rules have negative ids and `built_in: true` and
+        cannot be deleted.
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: "OK; returns { rules: [TriageRule] }" }
