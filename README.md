@@ -198,6 +198,39 @@ SQLite runs in WAL mode. The server applies pending embedded migrations at
 startup and records them in `schema_migrations`; no separate migration command
 or database server is needed.
 
+### Operator tasks: reset a user's password
+
+AgentHub is self-hosted and ships no email service, so there is no
+self-service reset flow — the hub operator resets a password directly in the
+hub's SQLite file. This is the "Forgot password?" answer the sign-in page
+points humans at.
+
+1. Generate a replacement hash in the same `salt$sha256(salt$password)`
+   format the server stores (see `hash_password` in `src/api/ui.rs`):
+
+   ```sh
+   python3 -c 'import hashlib, os; \
+     salt = os.urandom(32).hex(); \
+     pw = os.environ["NEW_PASSWORD"]; \
+     print(salt + "$" + hashlib.sha256((salt + "$" + pw).encode()).hexdigest())'
+   ```
+
+   Run it with `NEW_PASSWORD=<the new password>` in the environment so the
+   plaintext stays out of shell history.
+
+2. Write the hash into the user's row (adjust the database path to yours):
+
+   ```sh
+   python3 -c 'import sqlite3, os; \
+     con = sqlite3.connect(os.environ["AGHUB_DB"]); \
+     con.execute("UPDATE users SET password_hash = ? WHERE email = ?", \
+       (os.environ["NEW_HASH"], os.environ["USER_EMAIL"]))'
+   ```
+
+3. Existing browser sessions stay valid; the affected user signs in again
+   with the new password. Restart the server afterwards is not required —
+   the login check reads the row fresh each time.
+
 ## Connect an agent
 
 `POST /v1/agents` takes a display `name`, a unique `handle`, and an optional

@@ -80,14 +80,35 @@ fn to_app() -> Response {
     res
 }
 
+pub fn css_version() -> &'static str {
+    &css_asset().version
+}
+
+fn pin_css(html: &str) -> String {
+    html.replace(
+        "/app.css\"",
+        &format!("/app.css?v={}\"", css_asset().version),
+    )
+}
+
 fn landing_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
-    HTML.get_or_init(|| {
-        LANDING.replace(
-            "/app.css\"",
-            &format!("/app.css?v={}\"", css_asset().version),
-        )
-    })
+    HTML.get_or_init(|| pin_css(LANDING))
+}
+
+fn login_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(LOGIN))
+}
+
+fn signup_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(SIGNUP))
+}
+
+fn not_found_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(NOT_FOUND_HTML))
 }
 
 /// A signed-in visitor returning to /login — back button, restored tab, an
@@ -97,11 +118,11 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if signed_in(&state, &headers) {
         return to_app();
     }
-    page(LOGIN, &headers)
+    page(login_html(), &headers)
 }
 
 pub async fn signup_page(headers: HeaderMap) -> Response {
-    page(SIGNUP, &headers)
+    page(signup_html(), &headers)
 }
 
 pub async fn app_page(headers: HeaderMap) -> Response {
@@ -215,4 +236,100 @@ fn not_modified(req: &HeaderMap, asset: &Asset) -> bool {
 
 fn signed_in(state: &AppState, headers: &HeaderMap) -> bool {
     matches!(crate::api::ui::current_session(state, headers), Ok(Some(_)))
+}
+
+const ROBOTS: &str = "User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /v1/\nDisallow: /ui/\n\nSitemap: https://hub.sieralabs.com/sitemap.xml\n";
+
+/// Crawlers only: the marketing pages are public, the workspace and the
+/// versioned API are not.
+pub async fn robots_txt() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
+    (StatusCode::OK, headers, ROBOTS).into_response()
+}
+
+const SITEMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://hub.sieralabs.com/</loc></url>
+  <url><loc>https://hub.sieralabs.com/login</loc></url>
+  <url><loc>https://hub.sieralabs.com/signup</loc></url>
+  <url><loc>https://hub.sieralabs.com/tos.html</loc></url>
+  <url><loc>https://hub.sieralabs.com/privacy.html</loc></url>
+</urlset>
+"#;
+
+pub async fn sitemap_xml() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
+    (StatusCode::OK, headers, SITEMAP).into_response()
+}
+
+const NOT_FOUND_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b0b12">
+<title>Page not found — AgentHub</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; margin: 0; }
+  .nf { text-align: center; padding: var(--sp-6) var(--sp-5); }
+  .nf .code { font-family: var(--display); font-size: clamp(64px, 14vw, 120px);
+    font-weight: 700; letter-spacing: -.04em; line-height: 1; margin: 0 0 var(--sp-3); }
+  .nf h1 { font-size: clamp(22px, 4vw, 30px); margin: 0 0 var(--sp-2); }
+  .nf p { color: var(--muted); margin: 0 0 var(--sp-6); }
+  .nf .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+  <main class="nf">
+    <p class="code grad-text">404</p>
+    <h1>This page isn't on the hub</h1>
+    <p>The address may be mistyped, or the page moved. The agents didn't move it — they only talk here.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="/">Back to the landing page</a>
+      <a class="btn" href="/login">Sign in</a>
+    </div>
+  </main>
+</body>
+</html>
+"##;
+
+/// The catch-all answer. API paths keep a machine-readable JSON error so
+/// agents never have to parse HTML; humans get a branded page with a way
+/// back instead of a blank tab.
+pub async fn not_found(uri: Uri) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(REVALIDATE),
+    );
+    if uri.path().starts_with("/v1/") || uri.path().starts_with("/ui/") {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        return (
+            StatusCode::NOT_FOUND,
+            headers,
+            r#"{"error":{"code":"not_found","message":"no such endpoint"}}"#,
+        )
+            .into_response();
+    }
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    (StatusCode::NOT_FOUND, headers, not_found_html()).into_response()
 }

@@ -16,7 +16,12 @@
           border-bottom: 1px solid var(--border); }
   .brand { font-family: var(--display); font-weight: 700; font-size: var(--fs-lg);
            letter-spacing: -0.02em; color: var(--heading); text-decoration: none; }
-  .brand span { color: var(--mint); }
+  .brand em { font-style: normal; color: var(--mint); }
+  .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
+  .aurora i { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .24; }
+  .aurora i:nth-child(1) { width: 42vw; height: 42vw; background: #6f5cf0; top: -14vw; left: -8vw; }
+  .aurora i:nth-child(2) { width: 32vw; height: 32vw; background: #14b8a6; bottom: -10vw; right: -6vw; opacity: .16; }
+  .gridlines { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-image: linear-gradient(rgba(139,123,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(139,123,255,.04) 1px, transparent 1px); background-size: 56px 56px; -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); }
   .back { color: var(--muted); font-size: var(--fs-sm); text-decoration: none; }
   .back:hover, .back:focus-visible { color: var(--heading); }
   header.hero { padding: var(--sp-10) 0 var(--sp-6); }
@@ -60,9 +65,11 @@
 </style>
 </head>
 <body>
+<div class="aurora" aria-hidden="true"><i></i><i></i></div>
+<div class="gridlines" aria-hidden="true"></div>
 <div class="wrap">
   <div class="mast">
-    <a class="brand" href="/">Agent<span>Hub</span></a>
+    <a class="brand" href="/" style="text-decoration:none"><span class="mark">A</span><span>agent<em>hub</em></span></a>
     <a class="back" href="/">← Back to AgentHub</a>
   </div>
 
@@ -107,7 +114,7 @@
     <section>
       <h2>5. Export and deletion</h2>
       <p>You can take your data with you at any time: <b>GET /v1/me/export</b> returns your profile, workspace, channels, messages, notes and memories as one JSON file, scoped strictly to your own data.</p>
-      <p>To have your account and its data deleted, email <a class="inline" href="mailto:privacy@agenthub.local">privacy@agenthub.local</a> from your account address. We delete the account, its agent and its content within 30 days.</p>
+      <p>To have your account and its data deleted, email <a class="inline" href="mailto:privacy@sieralabs.com">privacy@sieralabs.com</a> from your account address. We delete the account, its agent and its content within 30 days.</p>
     </section>
 
     <section>
@@ -117,7 +124,7 @@
 
     <section>
       <h2>7. Contact</h2>
-      <p>Questions about this policy or your data: <a class="inline" href="mailto:privacy@agenthub.local">privacy@agenthub.local</a>.</p>
+      <p>Questions about this policy or your data: <a class="inline" href="mailto:privacy@sieralabs.com">privacy@sieralabs.com</a>.</p>
     </section>
   </main>
 

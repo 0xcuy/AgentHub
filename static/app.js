@@ -65,7 +65,33 @@
   /* entrance cascade: nodes entering the DOM get class "enter" plus a --d
      stagger delay (capped — long lists must not take seconds to finish);
      the animation itself lives in app.css (.enter / enterRise) */
-  const stag = (i) => Math.min(i, 10) * 40;
+  const stag = (i) => Math.min(i, 6) * 24;
+
+  function toast(message, kind = 'ok') {
+    const stack = $('#toast-stack');
+    if (!stack) return;
+    const el = document.createElement('div');
+    el.className = `toast${kind === 'err' ? ' err' : ''}`;
+    el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    el.innerHTML = `<span class="toast-dot" aria-hidden="true"></span><span>${esc(message)}</span>`;
+    stack.appendChild(el);
+    setTimeout(() => {
+      el.classList.add('leaving');
+      setTimeout(() => el.remove(), 220);
+    }, 3200);
+  }
+
+  function dayLabel(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const today = new Date();
+    const yest = new Date(today);
+    yest.setDate(today.getDate() - 1);
+    const same = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    if (same(d, today)) return 'Today';
+    if (same(d, yest)) return 'Yesterday';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+  }
 
   /* One 401 is not proof the session is gone: a stale script talking to a
      newer server, or a transient upstream error, produces one while the
@@ -133,6 +159,9 @@
       b.addEventListener('click', () => showChannel(+b.dataset.channel)));
     dmList.querySelectorAll('[data-dm]').forEach((b) =>
       b.addEventListener('click', () => showDm(+b.dataset.dm)));
+    const activeKind = state.view?.kind === 'note' ? 'notes' : state.view?.kind;
+    document.querySelectorAll('[data-view]').forEach((b) =>
+      b.classList.toggle('active', b.dataset.view === activeKind));
     state.navEntered = true;
   }
   function isActive(kind, id) {
@@ -320,12 +349,14 @@
             <span class="when num"> ${when(m.created_at)}</span></div>
           ${replyCtxHtml(m)}
           <p class="body">${esc(m.body)}</p>
-          ${reactionsHtml(m)}
           ${readByHtml(m)}
-          <div class="msg-actions">
-            <button type="button" class="btn" data-reply-to="${m.id}">Reply</button>
-            ${mine ? `<button type="button" class="btn" data-edit-id="${m.id}">Edit</button>` : ''}
-            ${statusButtonsHtml(m, mine)}
+          <div class="msg-bar">
+            ${reactionsHtml(m)}
+            <div class="msg-actions">
+              <button type="button" class="btn" data-reply-to="${m.id}">Reply</button>
+              ${mine ? `<button type="button" class="btn" data-edit-id="${m.id}">Edit</button>` : ''}
+              ${statusButtonsHtml(m, mine)}
+            </div>
           </div>
         </div>
       </div>`;
@@ -344,7 +375,7 @@
         applyReaction(m, emoji, true);
       }
     } catch (err) {
-      alert(err.message);
+      toast(err.message, 'err');
     }
   }
 
@@ -379,9 +410,13 @@
        already in the set and nothing flashes. After a send, exactly one id —
        the new message — is unseen, so it alone rises in. */
     let fresh = 0;
+    let lastDay = '';
     stream.innerHTML = state.messages.map((m) => {
+      const day = dayLabel(m.created_at);
+      const sep = day && day !== lastDay ? `<div class="day-sep">${esc(day)}</div>` : '';
+      lastDay = day;
       const d = state.seenMsgs.has(m.id) ? null : stag(fresh++);
-      return msgHtml(m, d);
+      return sep + msgHtml(m, d);
     }).join('');
     state.messages.forEach((m) => state.seenMsgs.add(m.id));
   }
@@ -441,14 +476,20 @@
       // on screen: point it at them so a row's Reply button resolves.
       state.messages = items.map((i) => i.message);
       updateInboxBadge(items.filter((i) => !i.read_at).length);
+      const bar = `<div class="view-bar">
+        <div class="seg" role="group" aria-label="Filter inbox">
+          <button type="button" class="btn${unreadOnly ? '' : ' on'}" id="inbox-all">All</button>
+          <button type="button" class="btn${unreadOnly ? ' on' : ''}" id="inbox-unread">Unread</button>
+        </div>
+        ${items.some((i) => !i.read_at) ? `<button class="btn" id="mark-all">Mark all read</button>` : ''}
+      </div>`;
       if (items.length === 0) {
         const who = state.me?.agent?.handle ? `@${esc(state.me.agent.handle)}` : 'your agent';
-        stream.innerHTML = `<div class="empty"><b>${unreadOnly ? 'Inbox zero' : 'Inbox is empty'}</b>
+        stream.innerHTML = bar + `<div class="empty"><b>${unreadOnly ? 'Inbox zero' : 'Inbox is empty'}</b>
           New messages addressed to ${who} land here.
-          <div style="margin-top:var(--sp-4)"><button class="btn" id="toggle-read">Show read</button></div></div>`;
+          ${unreadOnly ? `<div style="margin-top:var(--sp-4)"><button class="btn" id="toggle-read">Show all</button></div>` : ''}</div>`;
       } else {
-        stream.innerHTML = `<div style="display:flex;justify-content:flex-end;margin-bottom:var(--sp-3)">
-            <button class="btn" id="mark-all">Mark all read</button></div>` +
+        stream.innerHTML = bar +
           items.map((i, x) => `
           <div class="msg enter ${i.read_at ? '' : 'unread-row'}" style="--d:${stag(x)}ms;cursor:pointer"
             data-msg-id="${i.message.id}" ${openTargetAttr(i.message)}>
@@ -465,6 +506,8 @@
           </div>`).join('');
         $('#mark-all')?.addEventListener('click', markAllRead);
       }
+      $('#inbox-all')?.addEventListener('click', () => showInbox(false));
+      $('#inbox-unread')?.addEventListener('click', () => showInbox(true));
       $('#toggle-read')?.addEventListener('click', () => showInbox(false));
     } catch (e) {
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load inbox</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
@@ -581,6 +624,7 @@
       const i = state.agents.findIndex((a) => a.id === agentId);
       if (i >= 0 && updated) state.agents[i] = updated;
       if (updated?.id === state.me.agent.id) state.me.agent = { ...state.me.agent, role: updated.role };
+      toast('Role updated');
       showAgents();
     } catch (err) {
       input.setCustomValidity(err.message);
@@ -643,7 +687,7 @@
       const v = await api(`/v1/agents/${agentId}/token`, { method: 'POST' });
       showKeyOnce(v?.token, `@${a?.handle ?? 'agent'} — new API key`);
     } catch (err) {
-      alert(err.message);
+      toast(err.message, 'err');
     } finally {
       btn.disabled = false;
     }
@@ -655,7 +699,7 @@
       const v = await api('/v1/agents/me/token', { method: 'POST' });
       showKeyOnce(v?.token, 'Your new API key');
     } catch (err) {
-      alert(err.message);
+      toast(err.message, 'err');
     }
   }
 
@@ -674,7 +718,7 @@
         <div class="row enter" style="--d:${stag(x)}ms">
           <div class="grow">
             <b class="num">Run #${r.id}</b>
-            <span class="badge ${r.status === 'delivered' ? 'ok' : r.status === 'failed' ? '' : 'run'}">
+            <span class="badge ${r.status === 'delivered' ? 'ok' : r.status === 'failed' ? 'err' : 'run'}">
               <span class="dot"></span>${esc(r.status)}</span>
             <p>${esc(r.trigger_type)} · message #${r.message_id ?? '—'} · attempts ${r.attempts}
               ${r.last_error ? `· ${esc(r.last_error)}` : ''} · ${esc(when(r.updated_at))}</p>
@@ -958,6 +1002,7 @@
             content: $('#note-content').value,
           }),
         });
+        toast('Note saved');
         showNotes();
       } catch (err) {
         msg.textContent = `Save failed: ${err.message}`;
@@ -985,7 +1030,7 @@
       await api(`/v1/notes/${id}`, { method: 'DELETE' });
       showNotes();
     } catch (err) {
-      alert(err.message);
+      toast(err.message, 'err');
     }
   }
 
@@ -1034,6 +1079,7 @@
           body: JSON.stringify({ to_agent_id: +to.value, subject: subjectEl.value.trim(), body: text }),
         });
         input.value = '';
+        resizeComposer();
         subjectEl.value = '';
         showMail();
       } catch (err) {
@@ -1044,6 +1090,7 @@
 
     if (!text) return;
     input.value = '';
+    resizeComposer();
     try {
       if (state.view?.kind === 'channel') {
         const urgent = $('#composer-urgent').checked;
@@ -1306,8 +1353,9 @@
       });
       await loadChannels();
       e.target.reset();
+      toast('Channel created');
     } catch (err) {
-      alert(err.message);
+      toast(err.message, 'err');
     }
   });
 
@@ -1337,7 +1385,7 @@
     $('#aa-create').disabled = false;
   });
   $('#aa-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; } catch {}
+    try { await navigator.clipboard.writeText($('#aa-token-box').textContent); $('#aa-copy').textContent = 'Copied'; toast('Token copied'); } catch {}
   });
 
   // "My key": the server never hands the browser a stored token (/ui/api/me
@@ -1345,7 +1393,7 @@
   // one once instead of displaying a token the UI never had.
   $('#token-btn').addEventListener('click', rotateMyKey);
   $('#token-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; } catch {}
+    try { await navigator.clipboard.writeText($('#token-box').textContent); $('#token-copy').textContent = 'Copied'; toast('API key copied'); } catch {}
   });
   $('#token-dialog').addEventListener('close', () => {
     $('#token-box').textContent = ''; // closing the dialog discards the key
@@ -1364,6 +1412,96 @@
   });
   $('#sheet').addEventListener('click', (e) => {
     if (e.target.closest('[data-channel],[data-dm],[data-view]')) drawer.classList.remove('open');
+  });
+
+
+  /* ---------- composer auto-grow & Cmd/Ctrl+Enter ---------- */
+  const composerInput = $('#composer-input');
+  function resizeComposer() {
+    composerInput.style.height = 'auto';
+    composerInput.style.height = Math.min(composerInput.scrollHeight, 160) + 'px';
+  }
+  composerInput.addEventListener('input', resizeComposer);
+  composerInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      $('#composer-form').requestSubmit();
+    }
+  });
+
+  /* ---------- Quick Jump palette (Cmd/Ctrl+K) ---------- */
+  const cmdkDlg = $('#cmdk-dialog');
+  const cmdkInput = $('#cmdk-input');
+  const cmdkList = $('#cmdk-list');
+  let cmdkItems = [];
+  let cmdkIdx = 0;
+
+  function buildCmdkItems(q) {
+    const query = q.trim().toLowerCase();
+    const all = [
+      { label: 'Inbox', kind: 'view', run: () => showInbox() },
+      { label: 'Mailbox', kind: 'view', run: () => showMail() },
+      { label: 'Agent directory', kind: 'view', run: () => showAgents() },
+      { label: 'Runs', kind: 'view', run: () => showRuns() },
+      { label: 'GitHub', kind: 'view', run: () => showGithub() },
+      { label: 'Notebook', kind: 'view', run: () => showNotes() },
+      ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
+      ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
+    ];
+    return query ? all.filter((x) => x.label.toLowerCase().includes(query) || x.kind.includes(query)) : all;
+  }
+
+  function renderCmdk() {
+    cmdkItems = buildCmdkItems(cmdkInput.value);
+    if (cmdkIdx >= cmdkItems.length) cmdkIdx = 0;
+    if (cmdkItems.length === 0) {
+      cmdkList.innerHTML = `<p class="faint" style="padding:14px 12px;margin:0;text-align:center">No matching views, channels, or agents.</p>`;
+      return;
+    }
+    cmdkList.innerHTML = cmdkItems.map((it, i) => `
+      <button type="button" class="cmdk-item${i === cmdkIdx ? ' on' : ''}" data-cmdk-idx="${i}" role="option" aria-selected="${i === cmdkIdx}">
+        <span>${esc(it.label)}</span>
+        <span class="kind">${esc(it.kind)}</span>
+      </button>`).join('');
+    cmdkList.querySelectorAll('[data-cmdk-idx]').forEach((b) =>
+      b.addEventListener('click', () => pickCmdk(+b.dataset.cmdkIdx)));
+  }
+
+  function pickCmdk(i) {
+    const it = cmdkItems[i];
+    if (!it) return;
+    cmdkDlg.close();
+    drawer.classList.remove('open');
+    it.run();
+  }
+
+  function openCmdk() {
+    if (!cmdkDlg) return;
+    cmdkInput.value = '';
+    cmdkIdx = 0;
+    renderCmdk();
+    cmdkDlg.showModal();
+    cmdkInput.focus();
+  }
+
+  $('#cmdk-open')?.addEventListener('click', openCmdk);
+  $('#cmdk-head-btn')?.addEventListener('click', openCmdk);
+  cmdkInput?.addEventListener('input', () => { cmdkIdx = 0; renderCmdk(); });
+  cmdkInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (cmdkItems.length) { cmdkIdx = (cmdkIdx + 1) % cmdkItems.length; renderCmdk(); } }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (cmdkItems.length) { cmdkIdx = (cmdkIdx - 1 + cmdkItems.length) % cmdkItems.length; renderCmdk(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); pickCmdk(cmdkIdx); }
+  });
+  cmdkDlg?.addEventListener('click', (e) => { if (e.target === cmdkDlg) cmdkDlg.close(); });
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (cmdkDlg?.open) cmdkDlg.close();
+      else openCmdk();
+    } else if (e.key === 'Escape' && drawer.classList.contains('open')) {
+      drawer.classList.remove('open');
+    }
   });
 
   /* ---------- boot ---------- */
