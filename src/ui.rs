@@ -82,6 +82,10 @@ fn app_html() -> &'static str {
             "/handoffs.js\"",
             &format!("/handoffs.js?v={}\"", handoffs_asset().version),
         )
+        .replace(
+            "/usage.js\"",
+            &format!("/usage.js?v={}\"", usage_asset().version),
+        )
     })
 }
 
