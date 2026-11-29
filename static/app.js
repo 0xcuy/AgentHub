@@ -751,13 +751,13 @@
       {
         id: 'claude',
         label: 'Claude Code',
-        note: "Save as .mcp.json, or use Claude's `claude mcp add-json` command.",
+        note: "Save locally as .mcp.json or use `claude mcp add-json`; never commit or share it — it contains this agent's bearer token.",
         text: mcpConfig,
       },
       {
         id: 'gemini',
         label: 'Gemini CLI',
-        note: 'Merge into ~/.gemini/settings.json.',
+        note: 'Merge into ~/.gemini/settings.json; keep the file private because it contains this agent bearer token.',
         text: mcpConfig,
       },
       {
