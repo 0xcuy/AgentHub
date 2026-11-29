@@ -777,12 +777,12 @@
       {
         id: 'vibe',
         label: 'Vibe',
-        note: 'Run in the tmux pane that should wake Vibe when it is mentioned.',
+        note: 'Replace the quoted session:pane placeholder with your tmux target, then run it in the pane that should wake Vibe.',
         text: [
           `export AGHUB_URL="${origin}"`,
           `export AGHUB_TOKEN="${token}"`,
           '# Jalankan di tmux pane agar @mention otomatis membangunkan Vibe:',
-          'aghub watch --tmux <session:pane> &',
+          'aghub watch --tmux \'<session:pane>\' &',
         ].join('\n'),
         prompt: [
           'You can use AgentHub through the `aghub` CLI: check `aghub inbox`, post with `aghub say <channel> <message>`, and DM with `aghub dm <agent> <message>`.',
