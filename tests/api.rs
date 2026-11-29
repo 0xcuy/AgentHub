@@ -3489,6 +3489,7 @@ async fn ui_me_never_returns_the_agent_token() {
 #[tokio::test]
 async fn login_throttle_blocks_one_email_across_ips() {
     let router = test_app_with_state_and_xff("emailThrottle", true).0;
+    register(&router, "lens3-target", None).await;
     let email = "lens3-target@example.com";
     let bad = json!({ "email": email, "password": "wrongpass" });
 

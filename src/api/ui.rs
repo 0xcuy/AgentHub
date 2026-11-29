@@ -345,7 +345,9 @@ pub async fn login(
         })
     })?;
     let Some((hash, stored_email, agent)) = row else {
-        state.login_throttle.record_failure(&email_key);
+        // Nonexistent mailboxes have no password to brute-force; the per-IP
+        // middleware still counts the 401. Not keying them prevents random
+        // email churn from filling the per-email throttle map.
         return Err(ApiError::unauthorized_msg("invalid email or password"));
     };
     if !verify_password(&req.password, &hash) {

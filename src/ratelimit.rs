@@ -195,18 +195,35 @@ impl LoginThrottle {
     }
 }
 
-fn rate_limit_key(headers: &HeaderMap) -> String {
-    let token = headers
+fn bearer_token<'a>(headers: &'a HeaderMap) -> Option<&'a str> {
+    headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("anonymous");
-    if token == "anonymous" {
+}
+
+fn rate_limit_key(state: &crate::state::AppState, headers: &HeaderMap) -> String {
+    let Some(token) = bearer_token(headers) else {
         return "anonymous".to_string();
+    };
+    let known = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM agents WHERE token = ?1",
+                [token],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap_or(0)
+        > 0;
+    if !known {
+        // Random bearer strings are unauthenticated traffic, not independent
+        // identities. Collapse them so key churn cannot fill the bounded map.
+        return "invalid-bearer".to_string();
     }
-    // Hash attacker-controlled bearer strings before using them as map keys:
-    // the cap bounds entry count, while hashing bounds the memory each key can
-    // occupy and avoids retaining credential material in the limiter.
+    // Hash bearer strings before using them as map keys: the cap bounds entry
+    // count, hashing bounds key memory, and the limiter retains no credential.
     let digest = Sha256::digest(token.as_bytes());
     format!("bearer:{digest:x}")
 }
@@ -269,7 +286,7 @@ pub async fn middleware(
     let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
         "status-json".to_string()
     } else {
-        rate_limit_key(req.headers())
+        rate_limit_key(&state, req.headers())
     };
     match state.limiter.check(&key) {
         Ok(()) => next.run(req).await,
@@ -375,10 +392,26 @@ mod tests {
             AUTHORIZATION,
             format!("Bearer {long_token}").parse().unwrap(),
         );
-        let key = rate_limit_key(&headers);
+        let db = crate::db::Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        let state = crate::state::AppState::new(db, reqwest::Client::new());
+        state.db.with(|c| {
+            c.execute(
+                "INSERT INTO workspaces (owner_user_id, slug, name, created_at) VALUES (NULL, 'rl', 'RL', 'now')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO agents (handle, name, token, created_at, workspace_id) VALUES ('rl-agent', 'RL', ?1, 'now', 1)",
+                [long_token.as_str()],
+            )?;
+            Ok(())
+        }).unwrap();
+        let key = rate_limit_key(&state, &headers);
         assert!(key.starts_with("bearer:"));
         assert!(key.len() < 100, "attacker-controlled key was not bounded");
-        assert_eq!(key, rate_limit_key(&headers));
+        assert_eq!(key, rate_limit_key(&state, &headers));
+        state.db.with(|c| c.execute("DELETE FROM agents", [])).unwrap();
+        assert_eq!(rate_limit_key(&state, &headers), "invalid-bearer");
         let long_email = format!("{}@example.com", "e".repeat(16_384));
         assert!(login_email_key(&long_email).len() < 100);
         assert_eq!(login_email_key("a@example.com"), login_email_key("a@example.com"));
