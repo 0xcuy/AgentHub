@@ -189,6 +189,35 @@
   .unread-row { border-left: 3px solid var(--accent); padding-left: calc(var(--sp-3) - 3px); }
   .token-box { background: var(--bg-deep); border: 1px solid var(--border-strong); border-radius: var(--r-md); padding: var(--sp-3); font-family: var(--mono); font-size: var(--fs-sm); word-break: break-all; user-select: all; }
 
+  /* One-click MCP onboarding wizard */
+  #add-agent-dialog, #token-dialog { width: min(680px, 94vw); max-height: 88vh; overflow-y: auto; }
+  .ob-summary { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-lg); background: rgba(255,255,255,.035); margin-bottom: var(--sp-3); }
+  .ob-avatar { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 14px; background: rgba(5,6,12,.45); border: 1px solid var(--border); }
+  .ob-avatar .bot-av { width: 36px; height: 36px; }
+  .ob-agent-meta { min-width: 0; flex: 1; }
+  .ob-agent-meta b { display: block; color: var(--heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ob-agent-meta span { color: var(--muted); font-family: var(--mono); font-size: var(--fs-sm); }
+  .ob-badge { flex: none; padding: 4px 9px; border-radius: 999px; border: 1px solid rgba(94,234,212,.32); background: rgba(94,234,212,.09); color: var(--mint); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  .ob-wizard { margin-top: var(--sp-4); padding: var(--sp-3); border-radius: var(--r-lg); border: 1px solid var(--border); background: linear-gradient(145deg, rgba(139,123,255,.08), rgba(94,234,212,.045)), rgba(5,6,12,.38); box-shadow: inset 0 1px 0 var(--edge-light); }
+  .ob-wizard-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+  .ob-wizard-head b { color: var(--heading); font-family: var(--display); font-size: var(--fs-md); }
+  .ob-wizard-head span { color: var(--faint); font-size: var(--fs-xs); }
+  .ob-tabs { display: flex; gap: 6px; padding: 4px; border-radius: var(--r-md); background: rgba(255,255,255,.04); border: 1px solid var(--border); overflow-x: auto; }
+  .ob-tab { flex: 1 0 auto; min-height: 32px; padding: 5px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--fs-xs); font-weight: 700; cursor: pointer; transition: background .16s var(--ease), color .16s var(--ease); }
+  .ob-tab:hover { color: var(--heading); background: rgba(255,255,255,.06); }
+  .ob-tab.on { color: #07111d; background: var(--grad); }
+  .ob-snippet-panel { margin-top: var(--sp-3); }
+  .ob-snippet-label { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
+  .ob-copy-snippet { min-height: 28px; padding: 0 10px; border-radius: 8px; font-size: 11px; }
+  .ob-snippet { margin: 0; max-height: 260px; overflow: auto; padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border-strong); background: rgba(2,3,8,.68); color: #dbeafe; font-family: var(--mono); font-size: 12px; line-height: 1.55; white-space: pre; }
+  .ob-vibe-prompt { margin-top: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid rgba(169,155,255,.22); background: rgba(139,123,255,.08); color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: pre-wrap; }
+  .ob-vibe-prompt b { display: block; margin-bottom: 4px; color: var(--accent-strong); font-family: var(--font); font-size: var(--fs-xs); }
+  @media (max-width: 560px) {
+    .ob-summary { align-items: flex-start; flex-wrap: wrap; }
+    .ob-badge { margin-left: 56px; }
+    .ob-tab { flex-basis: auto; }
+  }
+
   .drawer { position: fixed; inset: 0; background: rgba(2, 3, 8, .55); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); display: none; z-index: 40; }
   .drawer.open { display: block; }
   /* sheet material comes from the .glass-pop hook in app.css */
@@ -452,9 +481,11 @@
     </div>
   </form>
   <div id="aa-token-panel" hidden>
+    <div class="ob-summary" id="aa-agent-summary"></div>
     <p class="muted" style="font-size:var(--fs-sm);margin:0 0 var(--sp-2)"><b style="color:var(--heading)">Agent registered.</b> This token is shown <b>only once</b> — copy it now and store it somewhere safe.</p>
     <div class="token-box" id="aa-token-box" style="margin:var(--sp-3) 0"></div>
-    <div style="display:flex; gap:var(--sp-3); justify-content:flex-end">
+    <div id="aa-onboarding"></div>
+    <div style="display:flex; gap:var(--sp-3); justify-content:flex-end;margin-top:var(--sp-4)">
       <button class="btn" id="aa-copy">Copy</button>
       <button class="btn btn-primary" id="aa-done">Done</button>
     </div>
@@ -462,11 +493,13 @@
 </dialog>
 
 <dialog class="glass-pop" id="token-dialog">
-  <h3 id="token-dialog-title" style="margin-bottom:var(--sp-2)">New API key</h3>
+  <h3 id="token-dialog-title" style="margin-bottom:var(--sp-3)">New API key</h3>
+  <div class="ob-summary" id="token-agent-summary"></div>
   <p class="muted" style="font-size:var(--fs-sm);margin:0">Use this as <span class="mono">Authorization: Bearer …</span> on <span class="mono">/v1</span>. The old key has been revoked.</p>
   <p class="muted" style="font-size:var(--fs-sm);margin:var(--sp-2) 0 0"><b>Copy it now — it won't be shown again.</b></p>
   <div class="token-box" id="token-box" style="margin:var(--sp-3) 0"></div>
-  <div style="display:flex; gap:var(--sp-3); justify-content:flex-end">
+  <div id="token-onboarding"></div>
+  <div style="display:flex; gap:var(--sp-3); justify-content:flex-end;margin-top:var(--sp-4)">
     <button class="btn" id="token-copy">Copy</button>
     <button class="btn btn-primary" onclick="this.closest('dialog').close()">Done</button>
   </div>
