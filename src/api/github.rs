@@ -250,11 +250,29 @@ pub async fn link_repo(
         require_channel_member(&tx, channel_id, &agent)?;
         require_channel_admin(&tx, channel_id, agent.id)?;
         require_repo_grant(&tx, &state, &agent, &owner, &name)?;
-        let linked: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM github_repos WHERE channel_id = ?1",
-            [channel_id],
+        let slug: String = tx.query_row(
+            "SELECT slug FROM workspaces WHERE id = ?1",
+            [agent.workspace_id],
             |r| r.get(0),
         )?;
+        let linked = {
+            let mut linked_stmt =
+                tx.prepare("SELECT owner, name FROM github_repos WHERE channel_id = ?1")?;
+            let rows = linked_stmt
+                .query_map([channel_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter()
+                .filter(|(linked_owner, linked_name)| {
+                    // Revoked links are hidden from members and must not consume
+                    // the replacement capacity an admin can actually use.
+                    state
+                        .github_repo_grants
+                        .is_allowed(&slug, linked_owner, linked_name)
+                })
+                .count() as i64
+        };
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM github_repos WHERE channel_id = ?1 AND owner = ?2 AND name = ?3",
