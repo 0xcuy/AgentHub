@@ -69,6 +69,8 @@ fn build_app(state: aghub::state::AppState) -> Router {
     let pages = Router::new()
         .route("/tos.html", get(tos_page))
         .route("/privacy.html", get(privacy_page))
+        .route("/docs", get(aghub::ui::docs_page))
+        .route("/openapi.yaml", get(aghub::ui::openapi_spec))
         .route("/robots.txt", get(aghub::ui::robots_txt))
         .route("/sitemap.xml", get(aghub::ui::sitemap_xml));
     api::build_router(state.clone())
