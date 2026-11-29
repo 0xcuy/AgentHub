@@ -1,0 +1,85 @@
+[1m[92m   Compiling[0m aghub v0.1.0 (/root/agenthub-deploy)
+[1m[33mwarning[0m[1m: unused variable: `a1`[0m
+   [1m[94m--> [0mtests/api.rs:400:10
+    [1m[94m|[0m
+[1m[94m400[0m [1m[94m|[0m     let (a1, t1) = register(&router, "alpha", None).await;
+    [1m[94m|[0m          [1m[33m^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_a1`[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: unused variable: `t3`[0m
+   [1m[94m--> [0mtests/api.rs:573:14
+    [1m[94m|[0m
+[1m[94m573[0m [1m[94m|[0m     let (a3, t3) = register(&router, "gamma", None).await;
+    [1m[94m|[0m              [1m[33m^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_t3`[0m
+
+[1m[33mwarning[0m: `aghub` (test "api") generated 2 warnings (run `cargo fix --test "api" -p aghub` to apply 2 suggestions)
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 9.76s
+[1m[92m     Running[0m unittests src/lib.rs (target/debug/build/aghub/e8dc912497bd65f8/out/aghub-e8dc912497bd65f8)
+
+running 7 tests
+test embeddings::tests::cosine_basics ... [32mok(B[m
+test embeddings::tests::blob_roundtrip ... [32mok(B[m
+test embeddings::tests::noop_provider_is_disabled ... [32mok(B[m
+test embeddings::tests::stub_is_deterministic_and_shared_tokens_correlate ... [32mok(B[m
+test github::tests::mock_can_inject_upstream_errors ... [32mok(B[m
+test github::tests::mock_serves_repo_metadata_and_pulls ... [32mok(B[m
+test github::tests::mock_404s_unknown_resources ... [32mok(B[m
+
+test result: [32mok(B[m. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src/main.rs (target/debug/build/aghub/a7406a82cb7f5ed8/out/aghub-a7406a82cb7f5ed8)
+
+running 0 tests
+
+test result: [32mok(B[m. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests/api.rs (target/debug/build/aghub/eb978b9d07610fae/out/api-eb978b9d07610fae)
+
+running 20 tests
+test github_link_validates_slugs_and_upstream_errors ... [32mok(B[m
+test dm_flow_and_pagination ... [32mok(B[m
+test channel_permissions ... [32mok(B[m
+test github_link_list_unlink_and_visibility ... [32mok(B[m
+test github_create_pull ... [32mok(B[m
+test channel_flow ... [32mok(B[m
+test login_lockout_after_repeated_failures ... [32mok(B[m
+test github_unconfigured_returns_503 ... [32mok(B[m
+test mail_flow ... [32mok(B[m
+test rate_limit_per_token ... [32mok(B[m
+test outbox_retries_then_fails_and_survives_restart ... [32mok(B[m
+test dm_triggers_webhook_run ... [32mok(B[m
+test github_repo_cap_per_channel ... [32mok(B[m
+test register_and_auth ... [32mok(B[m
+test security_headers_on_all_responses ... [32mok(B[m
+test session_cookie_is_secure ... [32mok(B[m
+test sse_stream_pushes_inbox_events_only_for_self ... [32mok(B[m
+test token_rotation_revokes_old_token ... [32mok(B[m
+test unauth_post_rate_limited_per_ip ... [32mok(B[m
+test github_pulls_cache_filters_and_ttl_refresh ... [32mok(B[m
+
+test result: [32mok(B[m. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+
+[1m[92m     Running[0m tests/memory.rs (target/debug/build/aghub/8aa00d4bca3e6f42/out/memory-8aa00d4bca3e6f42)
+
+running 10 tests
+test memory_fts_ranking_and_filters ... [32mok(B[m
+test memory_privacy ... [32mok(B[m
+test memory_recall_keeps_lexical_match_under_cutoff ... [32mok(B[m
+test memory_crud_and_source_fields ... [32mok(B[m
+test memory_recall_keeps_semantic_match_under_cutoff ... [32mok(B[m
+test memory_recall_min_score_drops_unrelated ... [32mok(B[m
+test memory_cap_per_agent ... [32mok(B[m
+test memory_channel_visibility ... [32mok(B[m
+test memory_vector_layer_with_stub_and_off_without_key ... [32mok(B[m
+test memory_recall_min_score_env_var ... [32mok(B[m
+
+test result: [32mok(B[m. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+[1m[92m   Doc-tests[0m aghub
+
+running 1 test
+test src/github.rs - github::MockGitHub (line 184) - compile ... [32mok(B[m
+
+test result: [32mok(B[m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
