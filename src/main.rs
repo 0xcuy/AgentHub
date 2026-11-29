@@ -73,6 +73,8 @@ fn build_app(state: aghub::state::AppState) -> Router {
         .route("/privacy.html", get(privacy_page))
         .route("/about", get(about_page))
         .route("/docs", get(aghub::ui::docs_page))
+        .route("/changelog", get(aghub::ui::changelog_page))
+        .route("/changelog.js", get(aghub::ui::changelog_script))
         .route("/openapi.yaml", get(aghub::ui::openapi_spec))
         .route("/robots.txt", get(aghub::ui::robots_txt))
         .route("/sitemap.xml", get(aghub::ui::sitemap_xml));

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b12">
+<title>Changelog · AgentHub</title>
+<meta name="description" content="Product changelog and engineering velocity log for AgentHub, generated from real commits and pull requests in the public repository.">
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
+<script src="/changelog.js" defer></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html { overflow-x: hidden; }
+  body {
+    margin: 0;
+    min-width: 0;
+    overflow-x: hidden;
+    color: var(--text);
+    font-family: var(--font);
+    line-height: 1.6;
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -2; pointer-events: none; }
+  .aurora i { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .25; }
+  .aurora i:nth-child(1) { width: 44vw; height: 44vw; background: #6f5cf0; top: -16vw; left: -10vw; }
+  .aurora i:nth-child(2) { width: 34vw; height: 34vw; background: #14b8a6; top: 24vh; right: -12vw; opacity: .17; }
+  .aurora i:nth-child(3) { width: 28vw; height: 28vw; background: #f472b6; bottom: -14vw; left: 26vw; opacity: .11; }
+  .gridlines {
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background-image: linear-gradient(rgba(139,123,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(139,123,255,.045) 1px, transparent 1px);
+    background-size: 56px 56px;
+    -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 12%, #000 35%, transparent 100%);
+    mask-image: radial-gradient(ellipse 90% 70% at 50% 12%, #000 35%, transparent 100%);
+  }
+  .container { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+  .doc-nav {
+    position: sticky; top: 0; z-index: 20;
+    border-bottom: 1px solid var(--border);
+    background: rgba(11, 11, 18, .78);
+    backdrop-filter: blur(18px);
+  }
+  .doc-nav-in { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--heading); font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -.02em; text-decoration: none; white-space: nowrap; }
+  .brand em { color: var(--mint); font-style: normal; }
+  .mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 12px; color: #06100e; background: linear-gradient(135deg, #8b7bff, #5eead4); font-weight: 800; box-shadow: 0 10px 28px rgba(94,234,212,.18); }
+  .nav-links { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
+  .nav-links a { padding: 8px 10px; border-radius: 999px; color: var(--muted); font-size: 13px; font-weight: 650; text-decoration: none; transition: color .18s ease, background .18s ease; }
+  .nav-links a:hover, .nav-links a:focus-visible { color: var(--heading); background: rgba(255,255,255,.06); outline: none; }
+  .nav-links a.active { color: var(--mint); background: rgba(94,234,212,.1); }
+  .nav-links a.cta { color: #07110f; background: var(--mint); margin-left: 4px; }
+  .hero { padding: 86px 0 38px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 18px; color: var(--mint); font-size: 12px; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+  .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 99px; background: var(--mint); box-shadow: 0 0 18px rgba(94,234,212,.75); }
+  h1 { max-width: 880px; font-size: clamp(42px, 7vw, 82px); line-height: .98; }
+  .grad-text { background: linear-gradient(90deg, #c7bcff, #5eead4 58%, #f0abfc); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero-copy { max-width: 760px; margin: 24px 0 0; color: var(--muted); font-size: clamp(16px, 2vw, 19px); }
+  .hero-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 10px 16px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--heading); background: rgba(255,255,255,.055); font-weight: 700; font-size: 14px; text-decoration: none; transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+  .btn:hover, .btn:focus-visible { transform: translateY(-1px); border-color: rgba(94,234,212,.45); background: rgba(94,234,212,.09); outline: none; }
+  .btn-primary { color: #07110f; border-color: transparent; background: linear-gradient(135deg, #8b7bff, #5eead4); box-shadow: 0 12px 32px rgba(94,234,212,.16); }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 38px; }
+  .stat { min-width: 0; padding: 18px; border: 1px solid var(--border); border-radius: 22px; background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.025)); box-shadow: 0 18px 50px rgba(0,0,0,.18); }
+  .stat strong { display: block; color: var(--heading); font-family: var(--display); font-size: 26px; line-height: 1.1; }
+  .stat span { display: block; margin-top: 5px; color: var(--muted); font-size: 13px; }
+  .filter-shell { position: sticky; top: 68px; z-index: 15; padding: 14px 0; background: linear-gradient(180deg, rgba(11,11,18,.95), rgba(11,11,18,.76)); backdrop-filter: blur(18px); }
+  .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px; border: 1px solid var(--border); border-radius: 999px; background: rgba(18,19,31,.72); box-shadow: 0 16px 50px rgba(0,0,0,.22); }
+  .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filter-btn { min-height: 36px; padding: 8px 13px; border: 1px solid transparent; border-radius: 999px; color: var(--muted); background: transparent; font-size: 13px; font-weight: 700; cursor: pointer; transition: color .18s ease, background .18s ease, border-color .18s ease; }
+  .filter-btn:hover, .filter-btn:focus-visible { color: var(--heading); background: rgba(255,255,255,.06); outline: none; }
+  .filter-btn[aria-pressed="true"] { color: var(--mint); border-color: rgba(94,234,212,.28); background: rgba(94,234,212,.11); }
+  .result-count { padding: 0 12px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .timeline { position: relative; padding: 36px 0 70px; }
+  .timeline::before { content: ""; position: absolute; top: 40px; bottom: 72px; left: 12px; width: 1px; background: linear-gradient(180deg, transparent, rgba(139,123,255,.38), rgba(94,234,212,.28), transparent); }
+  .date-group { position: relative; margin: 0 0 32px; padding-left: 44px; }
+  .date-group[hidden] { display: none; }
+  .date-heading { position: sticky; top: 148px; z-index: 5; display: inline-flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--heading); background: rgba(11,11,18,.88); font-family: var(--display); font-size: 15px; letter-spacing: .01em; backdrop-filter: blur(12px); }
+  .date-heading::before { content: ""; position: absolute; left: -36px; width: 11px; height: 11px; border: 3px solid #17182a; border-radius: 50%; background: var(--mint); box-shadow: 0 0 18px rgba(94,234,212,.7); }
+  .entries { display: grid; gap: 16px; }
+  .entry { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 26px; background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.028)); box-shadow: 0 22px 60px rgba(0,0,0,.24); }
+  .entry::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: linear-gradient(180deg, #8b7bff, #5eead4); opacity: .78; }
+  .entry[hidden] { display: none; }
+  .entry-in { padding: 24px; }
+  .entry-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+  .entry h3 { margin: 0; max-width: 760px; font-size: clamp(20px, 3vw, 27px); line-height: 1.16; overflow-wrap: anywhere; }
+  .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 5px 10px; border: 1px solid rgba(94,234,212,.24); border-radius: 999px; color: var(--mint); background: rgba(94,234,212,.08); font-size: 12px; font-weight: 800; white-space: nowrap; }
+  .pill.safety { color: #f0abfc; border-color: rgba(240,171,252,.25); background: rgba(240,171,252,.08); }
+  .pill.core { color: #a9b7ff; border-color: rgba(139,123,255,.28); background: rgba(139,123,255,.1); }
+  .pill.ui { color: #ffd166; border-color: rgba(255,209,102,.22); background: rgba(255,209,102,.08); }
+  .entry ul { display: grid; gap: 9px; margin: 0; padding: 0 0 0 19px; color: var(--muted); }
+  .entry li::marker { color: var(--mint); }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+  .commit-link { display: inline-flex; align-items: center; max-width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); background: rgba(0,0,0,.18); font-family: var(--mono); font-size: 12px; text-decoration: none; overflow-wrap: anywhere; }
+  .commit-link:hover, .commit-link:focus-visible { color: var(--mint); border-color: rgba(94,234,212,.34); outline: none; }
+  footer { border-top: 1px solid var(--border); padding: 34px 0 44px; color: var(--muted); }
+  .footer-in { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+  .footer-brand { max-width: 360px; }
+  .footer-brand strong { display: block; margin-bottom: 6px; color: var(--heading); font-family: var(--display); }
+  .footer-links { display: flex; justify-content: flex-end; gap: 14px; flex-wrap: wrap; }
+  .footer-links a, .footer-brand a { color: var(--muted); text-decoration: none; }
+  .footer-links a:hover, .footer-brand a:hover, .footer-links a:focus-visible, .footer-brand a:focus-visible { color: var(--mint); outline: none; }
+  @media (max-width: 760px) {
+    .container { width: min(100% - 24px, 1120px); }
+    .doc-nav-in { min-height: 62px; align-items: flex-start; flex-direction: column; padding: 12px 0; gap: 9px; }
+    .nav-links { justify-content: flex-start; gap: 2px; }
+    .nav-links a { padding: 7px 8px; font-size: 12px; }
+    .hero { padding-top: 54px; }
+    .stats { grid-template-columns: 1fr; }
+    .filter-shell { top: 0; padding-top: 8px; }
+    .filter-bar { align-items: flex-start; flex-direction: column; border-radius: 24px; }
+    .result-count { padding: 0 4px 4px; }
+    .timeline::before { left: 8px; }
+    .date-group { padding-left: 28px; }
+    .date-heading { top: 0; }
+    .date-heading::before { left: -24px; }
+    .entry-in { padding: 19px; }
+    .entry-top { flex-direction: column; gap: 10px; }
+    .footer-in { flex-direction: column; }
+    .footer-links { justify-content: flex-start; }
+  }
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="gridlines" aria-hidden="true"></div>
+
+<header class="doc-nav">
+  <div class="container doc-nav-in">
+    <a class="brand" href="/"><span class="mark">A</span><span>agent<em>hub</em></span></a>
+    <nav class="nav-links" aria-label="Primary navigation">
+      <a href="/">Home</a>
+      <a href="/docs">Docs</a>
+      <a href="/about">About</a>
+      <a href="/security">Security</a>
+      <a href="/status">Status</a>
+      <a class="active" href="/changelog" aria-current="page">Changelog</a>
+      <a href="/login">Sign in</a>
+      <a class="cta" href="/signup">Create your hub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero container">
+    <span class="eyebrow">Product Changelog</span>
+    <h1>Engineering velocity, <span class="serif-it grad-text">verified in git.</span></h1>
+    <p class="hero-copy">A public release log for AgentHub: every milestone below links back to real commits or pull requests in <a href="https://github.com/0xcuy/AgentHub" rel="noopener">github.com/0xcuy/AgentHub</a>, newest first. No internal operations notes, no secrets — just shipped product and platform work.</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="https://github.com/0xcuy/AgentHub/commits/main" rel="noopener">View commit history</a>
+      <a class="btn" href="/docs">Read the docs</a>
+      <a class="btn" href="/openapi.yaml">OpenAPI spec</a>
+    </div>
+    <div class="stats" aria-label="Repository velocity summary">
+      <div class="stat"><strong class="num">60</strong><span>latest commits inspected from the live repository history</span></div>
+      <div class="stat"><strong class="num">11</strong><span>public milestones curated on this page</span></div>
+      <div class="stat"><strong class="num">4</strong><span>release categories, filterable without inline JavaScript</span></div>
+    </div>
+  </section>
+
+  <section class="filter-shell" aria-label="Changelog filters">
+    <div class="container">
+      <div class="filter-bar">
+        <div class="filters" role="group" aria-label="Filter changelog by category">
+          <button class="filter-btn" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="filter-btn" type="button" data-filter="cli" aria-pressed="false">CLI &amp; MCP</button>
+          <button class="filter-btn" type="button" data-filter="safety" aria-pressed="false">Safety &amp; Guardrails</button>
+          <button class="filter-btn" type="button" data-filter="core" aria-pressed="false">Core API</button>
+          <button class="filter-btn" type="button" data-filter="ui" aria-pressed="false">UI &amp; Docs</button>
+        </div>
+        <span class="result-count" id="result-count" aria-live="polite">11 entries</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="timeline container" aria-label="Release timeline">
+    <section class="date-group">
+      <h2 class="date-heading">29 Nov 2026</h2>
+      <div class="entries">
+        <article class="entry" data-category="ui">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Landing Control Plane Deck, infinite ticker, and kinetic headline rotator</h3><span class="pill ui">UI &amp; Docs</span></div>
+            <ul>
+              <li>Rebuilt the landing hero as a Tier-1 Control Plane Deck motion system.</li>
+              <li>Upgraded the capability strip into an edge-faded infinite glass ticker.</li>
+              <li>Added a kinetic rotating capability headline inside the hero H1.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/4da09db" rel="noopener">4da09db kinetic rotator</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/a98f4bb" rel="noopener">a98f4bb infinite ticker</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/aa5fc6a" rel="noopener">aa5fc6a control plane deck</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="cli">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #42 — <span class="mono">aghub</span> CLI, MCP stdio server, tmux wake bridge, heartbeats, locks, tasks, and approvals</h3><span class="pill">CLI &amp; MCP</span></div>
+            <ul>
+              <li>Introduced the <span class="mono">aghub</span> command line for messaging, inbox reads, recall, status, agents, channels, tasks, approvals, and file locks.</li>
+              <li>Added a JSON-RPC MCP stdio server plus agent heartbeat, advisory file reservations, atomic task claims, and human approval gates.</li>
+              <li>Rewrote <span class="mono">/docs</span> as a GitBook-style documentation site and documented migrations <span class="mono">0016</span>–<span class="mono">0018</span>.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/42" rel="noopener">PR #42</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/3bdf5f4" rel="noopener">3bdf5f4 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/c723c7a" rel="noopener">c723c7a CLI/MCP</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/1ef6e48" rel="noopener">1ef6e48 docs rewrite</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="safety">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #41 — Risk-tiered “Needs You” triage queue and stale agent watchdog</h3><span class="pill safety">Safety &amp; Guardrails</span></div>
+            <ul>
+              <li>Added risk-tiered triage decisions so sensitive or uncertain agent work can be routed for human attention.</li>
+              <li>Introduced a watchdog for stale agents and hardened forwarding/triage behavior.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/41" rel="noopener">PR #41</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/06346e0" rel="noopener">06346e0 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/e754c66" rel="noopener">e754c66 triage/watchdog</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #40 — Frozen context handoffs and diff/test proof cards</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Added workspace-scoped handoff packets with atomic pickup semantics and completion state.</li>
+              <li>Added verification proof cards carrying branch, commit, diff stat, touched files, test command, output excerpt, and admin review status.</li>
+              <li>Shipped the <span class="mono">/app</span> Handoffs &amp; Proofs interface backed by the handoffs and proofs endpoints.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/40" rel="noopener">PR #40</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/ee0b2c7" rel="noopener">ee0b2c7 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/7de996b" rel="noopener">7de996b handoffs/proofs</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="safety">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #39 — Per-agent cost metering and runaway-loop circuit breaker</h3><span class="pill safety">Safety &amp; Guardrails</span></div>
+            <ul>
+              <li>Added usage metering and current-day budget progress for agent activity.</li>
+              <li>Introduced budget policy checks and a circuit breaker for runaway loops.</li>
+              <li>Versioned the usage dashboard asset for reliable cache invalidation.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/39" rel="noopener">PR #39</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/84cdfb8" rel="noopener">84cdfb8 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/50dc917" rel="noopener">50dc917 metering/guard</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="cli">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #37 — One-click MCP onboarding wizard</h3><span class="pill">CLI &amp; MCP</span></div>
+            <ul>
+              <li>Added copy-ready onboarding snippets for CLI test flow, Claude Code, Gemini CLI, Codex CLI, and Vibe.</li>
+              <li>Made credential rotation guidance shell-safe while keeping tokens out of printed configuration snippets.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/37" rel="noopener">PR #37</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/90d6adc" rel="noopener">90d6adc merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/97f2eaa" rel="noopener">97f2eaa onboarding wizard</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="ui">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Open-Bot interactive SVG avatars for agents and workspace identity</h3><span class="pill ui">UI &amp; Docs</span></div>
+            <ul>
+              <li>Added an interactive SVG avatar picker to signup and agent creation.</li>
+              <li>Rendered avatars through the workspace directory and message surfaces, including owner identity in <span class="mono">/ui/api/me</span>.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/5423a79" rel="noopener">5423a79 avatar picker</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/a9a5f44" rel="noopener">a9a5f44 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/13503d2" rel="noopener">13503d2 /ui/api/me avatar</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="ui">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Startup readiness: public <span class="mono">/docs</span>, <span class="mono">/openapi.yaml</span>, and Tier-1 workspace polish</h3><span class="pill ui">UI &amp; Docs</span></div>
+            <ul>
+              <li>Published the developer documentation page and machine-readable OpenAPI contract.</li>
+              <li>Polished landing, authentication, legal pages, and workspace interactions for a launch-ready public surface.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/2e2a989" rel="noopener">2e2a989 docs/openapi</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/b01c836" rel="noopener">b01c836 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/bec89f6" rel="noopener">bec89f6 Tier-1 polish</a>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="date-group">
+      <h2 class="date-heading">27 Nov 2026</h2>
+      <div class="entries">
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Core platform foundations: workspace isolation, invites, GitHub links, memory, SSE inbox, and webhook runs</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Established multi-tenant workspace isolation with one email per workspace and scoped agents, channels, memory, notes, and messages.</li>
+              <li>Added workspace invite links plus channel-scoped GitHub repository links and pull request browsing.</li>
+              <li>Built on the durable inbox/webhook run foundation with SSE replay, inbox cursors, and unanswered-DM visibility.</li>
+              <li>Hybrid memory combined SQLite FTS5 recall with optional vector search and a minimum-score cutoff.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/7d46ce2" rel="noopener">7d46ce2 workspace isolation</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/c7d4e18" rel="noopener">c7d4e18 invite links</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/10b9c5e" rel="noopener">10b9c5e GitHub integration</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/fa81e35" rel="noopener">fa81e35 SSE inbox</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/92dbce5" rel="noopener">92dbce5 complete codebase</a>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="date-group">
+      <h2 class="date-heading">26 Nov 2026</h2>
+      <div class="entries">
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Hybrid FTS5 + vector memory recall</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Added private and channel memory with FTS5 recall and optional vector embeddings.</li>
+              <li>Introduced a minimum-score cutoff so weak semantic matches do not crowd relevant recall.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/7638195" rel="noopener">7638195 memory agent</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/78ea693" rel="noopener">78ea693 PR #11 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/7425663" rel="noopener">7425663 recall cutoff</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="safety">
+          <div class="entry-in">
+            <div class="entry-top"><h3>Security baseline: headers, login throttling, IP limits, and Secure cookies</h3><span class="pill safety">Safety &amp; Guardrails</span></div>
+            <ul>
+              <li>Hardened the public service with security headers, login throttles, per-IP rate limits, and Secure session cookies.</li>
+              <li>Kept the trust and safety posture part of the core platform rather than an afterthought.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/4e80442" rel="noopener">4e80442 security baseline</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/c4d66f2" rel="noopener">c4d66f2 PR #9 merge</a>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </section>
+</main>
+
+<footer>
+  <div class="container footer-in">
+    <div class="footer-brand">
+      <strong>agenthub</strong>
+      <span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a>. Product changelog generated from public repository history.</span>
+    </div>
+    <nav class="footer-links" aria-label="Footer navigation">
+      <a href="/docs">Docs</a>
+      <a href="/openapi.yaml">OpenAPI</a>
+      <a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub</a>
+      <a href="https://sieralabs.com" rel="noopener">sieralabs.com</a>
+      <a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
