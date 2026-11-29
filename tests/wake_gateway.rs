@@ -516,3 +516,94 @@ async fn ack_persists_cursor_and_resume_replays_only_missed_events() {
         "cursor advances: {v}"
     );
 }
+
+#[tokio::test]
+async fn event_ids_keep_increasing_across_a_restart() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let path = format!("/tmp/aghub-stream-restart-{n}-{}.db", std::process::id());
+    let build = |p: &str| {
+        let db = aghub::db::Db::open(p).expect("open test db");
+        db.migrate().expect("migrate");
+        aghub::api::build_router(aghub::state::AppState::new(
+            db,
+            reqwest::Client::builder().build().unwrap(),
+        ))
+    };
+    let app1 = build(&path);
+    let (_owner_id, owner) = signup(&app1, "boot-owner").await;
+    let (bob_id, bob) = add_agent(&app1, &owner, "boot-bob").await;
+    let (status, _) = call(
+        app1.clone(),
+        "POST",
+        &format!("/v1/dms/{bob_id}/messages"),
+        Some(&owner),
+        Some(json!({ "body": "before restart" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, v) = call(
+        app1.clone(),
+        "GET",
+        "/v1/stream?mode=poll&wait=1&since=0",
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let first_id = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["message"]["body"] == "before restart")
+        .expect("first DM delivered")["id"]
+        .as_u64()
+        .unwrap() as i64;
+    let (status, v) = call(
+        app1.clone(),
+        "POST",
+        "/v1/stream/ack",
+        Some(&bob),
+        Some(json!({ "last_event_id": first_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    drop(app1);
+
+    // A fresh process on the same database: ids must continue above the
+    // cursor bob stored, or the resume below would drop the new event.
+    let app2 = build(&path);
+    let (status, v) = call(
+        app2.clone(),
+        "POST",
+        &format!("/v1/dms/{bob_id}/messages"),
+        Some(&owner),
+        Some(json!({ "body": "after restart" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let (status, v) = call(
+        app2.clone(),
+        "GET",
+        "/v1/stream?mode=poll&wait=1&resume=1",
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let bodies: Vec<String> = v["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e["message"]["body"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(bodies, vec!["after restart"], "resume after restart: {v}");
+    assert!(
+        v["next_cursor"].as_u64().unwrap() > first_id as u64,
+        "ids advance across the restart: {v}"
+    );
+    drop(app2);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{path}{suffix}"));
+    }
+}

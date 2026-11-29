@@ -253,6 +253,63 @@ fn head_signature(key: &[u8], workspace_id: i64, seq: i64, hash: &str) -> String
     hmac_hex(key, &json!(["head", workspace_id, seq, hash]).to_string())
 }
 
+fn ledger_integrity_error(workspace_id: i64, reason: &str) -> ApiError {
+    tracing::error!(workspace_id, reason, "audit ledger failed its integrity check; refusing to append");
+    ApiError::with_code(
+        StatusCode::CONFLICT,
+        "ledger_integrity",
+        "audit ledger failed its integrity check; audited actions are blocked until it is investigated",
+    )
+}
+
+/// Walk the whole workspace chain before an append: every entry must be
+/// gap-free, hash-linked and signed with the workspace key, and the last entry
+/// must match the signed head checkpoint. Checking only the tail would let an
+/// edited or deleted entry in the middle of the history be sealed over by the
+/// next append. Returns the verified `(seq, entry_hash)` tail, or `None` for a
+/// workspace that has no entries and no checkpoint at all.
+fn verified_tail(
+    c: &Connection,
+    ws_key: &[u8],
+    workspace_id: i64,
+) -> Result<Option<(i64, String)>, ApiError> {
+    let rows = ledger_rows(c, workspace_id)?;
+    let head: Option<(i64, String, String)> = c
+        .query_row(
+            "SELECT head_seq, head_hash, head_sig FROM ledger_heads WHERE workspace_id=?1",
+            [workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let mut prev = zero_hash();
+    let mut checked = 0i64;
+    let mut tail: Option<(i64, String)> = None;
+    for (_, seq, kind, actor, target_type, target_id, payload, prev_hash, entry_hash, signature, created) in rows {
+        let input = canonical_hash_input(workspace_id, seq, &prev, created, &kind, actor, target_type.as_deref(), target_id.as_deref(), &payload);
+        let expect = hex(&Sha256::digest(input.as_bytes()));
+        if seq != checked + 1 || prev_hash != prev || expect != entry_hash || hmac_hex(ws_key, &entry_hash) != signature {
+            return Err(ledger_integrity_error(workspace_id, "entry_mismatch"));
+        }
+        checked = seq;
+        prev = entry_hash.clone();
+        tail = Some((seq, entry_hash));
+    }
+    match (tail, head) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(ledger_integrity_error(workspace_id, "entries_missing")),
+        (Some(_), None) => Err(ledger_integrity_error(workspace_id, "head_checkpoint_missing")),
+        (Some((seq, hash)), Some((head_seq, head_hash, head_sig))) => {
+            if head_signature(ws_key, workspace_id, head_seq, &head_hash) != head_sig {
+                return Err(ledger_integrity_error(workspace_id, "head_checkpoint_invalid"));
+            }
+            if head_seq != seq || head_hash != hash {
+                return Err(ledger_integrity_error(workspace_id, "head_checkpoint_mismatch"));
+            }
+            Ok(Some((seq, hash)))
+        }
+    }
+}
+
 /// Append one event to the workspace hash chain on the caller's connection.
 /// Callers run this inside the same transaction as the audited mutation, so
 /// the action and its audit entry commit (or roll back) together. The signed
@@ -268,40 +325,33 @@ pub fn append_ledger_event_conn(
     target_id: Option<&str>,
     payload: Value,
 ) -> Result<(i64, String), ApiError> {
+    append_ledger_event_chained(c, key, workspace_id, event_type, actor_agent_id, target_type, target_id, payload, false)
+}
+
+/// `allow_new_chain` is only set where a workspace legitimately starts its
+/// ledger: the workspace-creation transaction and the documented startup
+/// genesis backfill. Anywhere else an empty ledger with no signed checkpoint
+/// can only mean the history was erased, so the append is refused until an
+/// operator investigates instead of silently re-signing a fresh chain.
+#[allow(clippy::too_many_arguments)]
+fn append_ledger_event_chained(
+    c: &Connection,
+    key: &LedgerKey,
+    workspace_id: i64,
+    event_type: &str,
+    actor_agent_id: Option<i64>,
+    target_type: Option<&str>,
+    target_id: Option<&str>,
+    payload: Value,
+    allow_new_chain: bool,
+) -> Result<(i64, String), ApiError> {
     let ws_key = key.workspace_key(workspace_id);
     let payload_json = payload.to_string();
-    let last: Option<(i64, String)> = c
-        .query_row(
-            "SELECT seq, entry_hash FROM audit_ledger WHERE workspace_id = ?1 ORDER BY seq DESC LIMIT 1",
-            [workspace_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    // Never re-sign over a ledger whose tail no longer matches its signed
-    // checkpoint, or a new checkpoint would hide the deleted entries.
-    let head: Option<(i64, String, String)> = c
-        .query_row(
-            "SELECT head_seq, head_hash, head_sig FROM ledger_heads WHERE workspace_id=?1",
-            [workspace_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let consistent = match (&last, &head) {
-        (None, None) => true,
-        (Some((s, h)), Some((hs, hh, sig))) => {
-            s == hs && h == hh && head_signature(&ws_key, workspace_id, *hs, hh) == *sig
-        }
-        _ => false,
+    let (seq, prev_hash) = match verified_tail(c, &ws_key, workspace_id)? {
+        Some((seq, hash)) => (seq + 1, hash),
+        None if allow_new_chain => (1, zero_hash()),
+        None => return Err(ledger_integrity_error(workspace_id, "ledger_missing")),
     };
-    if !consistent {
-        tracing::error!(workspace_id, "ledger head checkpoint mismatch; refusing to append");
-        return Err(ApiError::with_code(
-            StatusCode::CONFLICT,
-            "ledger_integrity",
-            "audit ledger failed its integrity check; audited actions are blocked until it is investigated",
-        ));
-    }
-    let (seq, prev_hash) = last.map(|(s, h)| (s + 1, h)).unwrap_or_else(|| (1, zero_hash()));
     let created_at = now_unix();
     let input = canonical_hash_input(
         workspace_id, seq, &prev_hash, created_at, event_type, actor_agent_id, target_type, target_id, &payload_json,
@@ -323,7 +373,7 @@ pub fn append_ledger_event_conn(
 /// transaction. Its signed checkpoint is what makes a fully erased ledger
 /// distinguishable from one that was never written.
 pub fn append_genesis(c: &Connection, key: &LedgerKey, workspace_id: i64) -> Result<(i64, String), ApiError> {
-    append_ledger_event_conn(c, key, workspace_id, "workspace.created", None, Some("workspace"), Some(&workspace_id.to_string()), json!({"workspace_id":workspace_id}))
+    append_ledger_event_chained(c, key, workspace_id, "workspace.created", None, Some("workspace"), Some(&workspace_id.to_string()), json!({"workspace_id":workspace_id}), true)
 }
 
 fn write_head(c: &Connection, ws_key: &[u8], workspace_id: i64, seq: i64, hash: &str) -> rusqlite::Result<()> {
@@ -441,10 +491,12 @@ pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
                 new_prev = h;
             }
             if sealed == rows.len() {
+                // An empty chain has nothing to reseal; the genesis backfill
+                // below records it instead of appending over a missing ledger.
                 if sealed > 0 {
                     write_head(&tx, &ws_key, ws, sealed as i64, &new_prev)?;
+                    append_ledger_event_conn(&tx, &key, ws, "ledger.resealed", None, None, None, json!({"legacy_entries": sealed}))?;
                 }
-                append_ledger_event_conn(&tx, &key, ws, "ledger.resealed", None, None, None, json!({"legacy_entries": sealed}))?;
             } else {
                 tracing::warn!(workspace_id = ws, broken_at = sealed + 1, "legacy ledger chain is broken; leaving entries after the break unsealed");
             }

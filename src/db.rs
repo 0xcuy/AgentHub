@@ -70,6 +70,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0027_ledger_heads",
         include_str!("../migrations/0027_ledger_heads.sql"),
     ),
+    (
+        "0028_event_bus_seq",
+        include_str!("../migrations/0028_event_bus_seq.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
