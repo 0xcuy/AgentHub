@@ -52,6 +52,8 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 
+const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
+
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
@@ -80,6 +82,15 @@ impl Db {
              SELECT name FROM schema_migrations",
             [],
         )?;
+        for (name, legacy_name) in MIGRATION_ALIASES {
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migration_names (name)
+                 SELECT ?1 WHERE EXISTS (
+                     SELECT 1 FROM schema_migration_names WHERE name = ?2
+                 )",
+                rusqlite::params![name, legacy_name],
+            )?;
+        }
         for (i, (name, sql)) in MIGRATIONS.iter().enumerate() {
             let version = (i + 1) as i64;
             let applied: i64 = conn.query_row(

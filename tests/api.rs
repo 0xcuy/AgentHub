@@ -2849,6 +2849,54 @@ async fn migration_slot_collision_applies_missing_usage_and_skips_triage() {
     let _ = std::fs::remove_file(&db_path);
 }
 
+/// A migration renamed during a historical rebase must keep its identity;
+/// otherwise an existing DB reruns CREATE TABLE and startup fails.
+#[tokio::test]
+async fn migration_rename_alias_does_not_rerun_waitlist() {
+    let db_path = format!(
+        "/tmp/aghub-migration-rename-{}-{}.db",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    );
+    let db = aghub::db::Db::open(&db_path).expect("open rename fixture db");
+
+    db.with(|c| {
+        c.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )?;
+        c.execute_batch(include_str!("../migrations/0009_waitlist.sql"))?;
+        c.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (9, '0008_waitlist')",
+            [],
+        )?;
+        c.execute(
+            "INSERT INTO waitlist (email, created_at) VALUES ('existing@example.com', '2026-01-01T00:00:00Z')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.migrate().expect("renamed migration must not be rerun");
+    db.migrate().expect("renamed migration repair must be idempotent");
+
+    let (waitlist_rows, current_name_recorded): (i64, i64) = db
+        .with(|c| {
+            Ok((
+                c.query_row("SELECT COUNT(*) FROM waitlist", [], |r| r.get(0))?,
+                c.query_row(
+                    "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0009_waitlist'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(waitlist_rows, 1, "existing waitlist rows survive");
+    assert_eq!(current_name_recorded, 1);
+    let _ = std::fs::remove_file(&db_path);
+}
+
 /// Migration backfill: a pre-migration fixture DB (agents, #general, messages,
 /// memories, one linked repo) keeps every row inside legacy workspace 1.
 #[tokio::test]
