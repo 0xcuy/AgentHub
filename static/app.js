@@ -174,7 +174,7 @@
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
       : partners.map((a, i) => `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
-        <span class="presence" title="registered"></span>
+        <span class="presence ${statusClass(a)}" title="${statusLabel(a)}"></span>
         ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
         <span>${esc(a.handle)}</span>
       </button>`).join('');
@@ -190,6 +190,29 @@
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
+  }
+
+  /* ---------- live heartbeat status (chunk 2 status board) ---------- */
+  function liveStatus(a) {
+    return (a && a.status) || 'offline';
+  }
+  function statusClass(a) {
+    return 'st-' + String(liveStatus(a)).replace(/[^a-z_]/g, '');
+  }
+  function statusLabel(a) {
+    const s = liveStatus(a);
+    return {
+      coding: 'coding',
+      idle: 'idle',
+      blocked: 'blocked',
+      waiting_approval: 'waiting approval',
+      offline: 'offline',
+    }[s] || s;
+  }
+  function statusBadge(a) {
+    const s = liveStatus(a);
+    if (s === 'offline') return '';
+    return `<span class="status-badge ${statusClass(a)}" title="live status"><span class="presence ${statusClass(a)}"></span>${statusLabel(a)}</span>`;
   }
 
   /* ---------- views ---------- */
@@ -608,9 +631,11 @@
                   <b>${esc(a.name)}</b>
                   <span class="muted mono" style="font-size:var(--fs-sm)">@${esc(a.handle)}</span>
                   ${a.role ? `<span class="badge">${esc(a.role)}</span>` : ''}
+                  ${statusBadge(a)}
                   ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
                 </div>
                 <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+                ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
               </div>
               <div class="row-actions">
                 ${(isAdmin || a.id === state.me.agent.id) ? `<button type="button" class="btn btn-sm" data-edit-avatar="${a.id}">Avatar</button>` : ''}
@@ -1611,7 +1636,19 @@
     state.agents = v.agents ?? [];
     renderNav();
     syncMailComposer(); // the To picker tracks registrations while Mailbox is open
+    // The directory now doubles as the live status board (heartbeat chunk):
+    // re-render the open view when statuses change so humans see who is
+    // coding/blocked without a reload. Cheap guard: only when the payload
+    // actually differs from the previous one.
+    const sig = JSON.stringify(state.agents.map((a) => [a.id, a.status, a.current_task]));
+    if (sig !== state.statusSig) {
+      state.statusSig = sig;
+      if (state.view?.kind === 'agents') showAgents();
+    }
   }
+  // Poll the directory lightly; the server derives 'offline' server-side,
+  // so 15 s is plenty for a presence board.
+  setInterval(() => { if (!document.hidden && state.me?.agent?.id) loadDirectory().catch(() => {}); }, 15000);
   async function loadChannels() {
     const v = await api('/v1/channels');
     state.channels = v.channels ?? [];

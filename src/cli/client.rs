@@ -278,4 +278,25 @@ impl HubClient {
             .cloned()
             .unwrap_or_default())
     }
+
+    /// Report this agent's live heartbeat (chunk 2 status board).
+    pub async fn heartbeat(
+        &self,
+        status: &str,
+        current_task: Option<&str>,
+        repo: Option<&str>,
+        branch: Option<&str>,
+    ) -> Result<Value, CliError> {
+        let mut payload = json!({ "status": status });
+        if let Some(t) = current_task {
+            payload["current_task"] = json!(t);
+        }
+        if let Some(r) = repo {
+            payload["repo"] = json!(r);
+        }
+        if let Some(b) = branch {
+            payload["branch"] = json!(b);
+        }
+        self.post("/v1/agents/me/heartbeat", payload).await
+    }
 }

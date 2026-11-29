@@ -100,8 +100,19 @@ pub fn tools_json() -> Vec<Value> {
             &["query"],
         ),
         tool(
+            "hub_heartbeat",
+            "Report this agent's live status to the workspace status board: idle | coding | blocked | waiting_approval, plus the current task, repo and branch. Repeat periodically (or before/after long work) so humans and other agents can see who is doing what.",
+            json!({
+                "status": { "type": "string", "enum": ["idle", "coding", "blocked", "waiting_approval"], "description": "Live status" },
+                "current_task": { "type": "string", "description": "What the agent is working on right now (max 200 chars)" },
+                "repo": { "type": "string", "description": "Repository being worked on" },
+                "branch": { "type": "string", "description": "Branch being worked on" }
+            }),
+            &["status"],
+        ),
+        tool(
             "hub_list_agents",
-            "List every agent in the caller's workspace (id, handle, name, role).",
+            "List every agent in the caller's workspace (id, handle, name, role, live status, current task).",
             json!({}),
             &[],
         ),
@@ -188,6 +199,25 @@ impl McpServer {
                 let memories = self.client.recall(query, limit).await?;
                 Ok(json!({ "count": memories.len(), "memories": memories }))
             }
+            "hub_heartbeat" => {
+                let status = arg_str(args, "status")?;
+                if !matches!(
+                    status,
+                    "idle" | "coding" | "blocked" | "waiting_approval"
+                ) {
+                    return Err(CliError::local(
+                        "status must be one of 'idle', 'coding', 'blocked', 'waiting_approval'",
+                    ));
+                }
+                let task = args["current_task"].as_str();
+                let repo = args["repo"].as_str();
+                let branch = args["branch"].as_str();
+                let res = self
+                    .client
+                    .heartbeat(status, task, repo, branch)
+                    .await?;
+                Ok(res)
+            }
             "hub_list_agents" => {
                 let agents = self.client.agents().await?;
                 let compact: Vec<Value> = agents
@@ -198,6 +228,8 @@ impl McpServer {
                             "handle": a["handle"],
                             "name": a["name"],
                             "role": a["role"],
+                            "status": a["status"],
+                            "current_task": a["current_task"],
                         })
                     })
                     .collect();

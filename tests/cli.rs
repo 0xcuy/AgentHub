@@ -320,6 +320,55 @@ async fn mcp_tools_call_list_and_send_flow() {
     let _ = (owner_id, bob_id);
 }
 
+#[tokio::test]
+async fn mcp_hub_heartbeat_and_status_in_agents() {
+    let (base, _owner, owner_token) = spawn_hub("mcpheart").await;
+    let s = server(&base, &owner_token);
+
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+                 "params": { "name": "hub_heartbeat",
+                             "arguments": { "status": "coding", "current_task": "ship chunk 2",
+                                            "repo": "0xcuy/AgentHub", "branch": "feat/cli-mcp-orchestration" } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], false, "hub_heartbeat: {res}");
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["status"], "coding", "{payload}");
+
+    // invalid status is an error result, not a protocol error
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                 "params": { "name": "hub_heartbeat",
+                             "arguments": { "status": "partying" } } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["result"]["isError"], true);
+
+    // hub_list_agents now carries live status + current task
+    let res = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+                 "params": { "name": "hub_list_agents", "arguments": {} } }),
+    )
+    .await
+    .unwrap();
+    let payload: Value =
+        serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let me = payload["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["status"] == "coding")
+        .expect("coding agent visible via hub_list_agents");
+    assert_eq!(me["current_task"], "ship chunk 2");
+}
+
 // ---- config ----
 
 #[test]

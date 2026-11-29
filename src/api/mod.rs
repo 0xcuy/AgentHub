@@ -50,6 +50,7 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/agents/me",
             get(agents::me).patch(agents::update_me),
         )
+        .route("/v1/agents/me/heartbeat", post(agents::heartbeat))
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))
@@ -197,10 +198,15 @@ pub fn require_agent_stream(
     agent_by_token(state, &token)
 }
 
+/// Same column order as `agents::AGENT_COLS`; kept local because api/mod.rs
+/// must not reach into the agents module's private items.
+const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, \
+heartbeat_status, current_task, repo, branch, last_seen_at";
+
 fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
     state.db.try_with(|c| {
         c.query_row(
-            "SELECT id, handle, name, webhook_url, role, created_at, workspace_id, avatar FROM agents WHERE token = ?1",
+            &format!("SELECT {AGENT_COLS} FROM agents WHERE token = ?1"),
             [token],
             |r| {
                 Ok(Agent {
@@ -212,6 +218,11 @@ fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
                     created_at: r.get(5)?,
                     workspace_id: r.get(6)?,
                     avatar: r.get(7)?,
+                    heartbeat_status: r.get(8)?,
+                    current_task: r.get(9)?,
+                    repo: r.get(10)?,
+                    branch: r.get(11)?,
+                    last_seen_at: r.get(12)?,
                 })
             },
         )

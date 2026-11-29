@@ -25,6 +25,7 @@ USAGE:
   aghub inbox-read [--all | --ids 1,2,3] [--json]
   aghub recall <query...> [--limit N] [--json]
   aghub status [--json]
+  aghub heartbeat --status <idle|coding|blocked|waiting_approval> [--task T] [--repo R] [--branch B] [--json]
   aghub agents [--json]
   aghub channels [--json]
   aghub mcp                                             MCP server over stdio JSON-RPC
@@ -65,6 +66,7 @@ pub async fn run(args: Vec<String>) -> i32 {
         "inbox-read" => wrap(inbox_read(&rest).await),
         "recall" => wrap(recall(&rest).await),
         "status" => wrap(status(&rest).await),
+        "heartbeat" => wrap(heartbeat_cmd(&rest).await),
         "agents" => wrap(agents(&rest).await),
         "channels" => wrap(channels(&rest).await),
         "mcp" => wrap(async {
@@ -113,7 +115,7 @@ fn opt_value(rest: &[String], name: &str) -> Option<String> {
 fn positionals(rest: &[String]) -> Vec<String> {
     /// Flags that consume a following value — skipped together with it so a
     /// value like `--limit 5` never leaks into a message body.
-    const VALUE_FLAGS: [&str; 10] = [
+    const VALUE_FLAGS: [&str; 16] = [
         "--ids",
         "--limit",
         "--debounce-secs",
@@ -124,6 +126,12 @@ fn positionals(rest: &[String]) -> Vec<String> {
         "--assign",
         "--risk",
         "--command",
+        "--repo",
+        "--branch",
+        "--status",
+        "--reason",
+        "--proof",
+        "--desc",
     ];
     let mut out = Vec::new();
     let mut i = 0;
@@ -410,6 +418,7 @@ async fn status(rest: &[String]) -> Result<(), String> {
                 "agent": me["agent"],
                 "hub": client.base,
                 "unread_inbox": unread,
+                "live_status": derived_live_status(&me["agent"]),
                 "channels": channels.iter().map(|c| c["name"].clone()).collect::<Vec<_>>(),
             }))
         );
@@ -425,12 +434,78 @@ async fn status(rest: &[String]) -> Result<(), String> {
         agent["role"].as_str().unwrap_or("-")
     );
     println!("workspace: {}", agent["workspace_id"]);
+    println!("live     : {}", derived_live_status(agent));
+    if let Some(task) = agent["current_task"].as_str() {
+        println!(
+            "task     : {}{}",
+            task,
+            agent["repo"]
+                .as_str()
+                .map(|r| format!(" ({})", r))
+                .unwrap_or_default()
+        );
+    }
     println!("inbox    : {unread} belum dibaca");
     let names: Vec<String> = channels
         .iter()
         .filter_map(|c| c["name"].as_str().map(|n| format!("#{n}")))
         .collect();
     println!("channels : {}", names.join(" "));
+    Ok(())
+}
+
+/// Mirror of the server's derived status: stored heartbeat while fresh,
+/// 'offline' once last_seen_at ages past 300s (or is absent).
+fn derived_live_status(agent: &serde_json::Value) -> String {
+    let fresh = agent["last_seen_at"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| {
+            chrono::Utc::now().signed_duration_since(t).num_seconds() <= 300
+        })
+        .unwrap_or(false);
+    if fresh {
+        agent["heartbeat_status"]
+            .as_str()
+            .unwrap_or("offline")
+            .to_string()
+    } else {
+        "offline".to_string()
+    }
+}
+
+async fn heartbeat_cmd(rest: &[String]) -> Result<(), String> {
+    let status = match opt_value(rest, "--status") {
+        Some(s) => s,
+        None => {
+            return Err(
+                "usage: aghub heartbeat --status <idle|coding|blocked|waiting_approval> \
+                 [--task T] [--repo R] [--branch B]"
+                    .into(),
+            )
+        }
+    };
+    if !matches!(status.as_str(), "idle" | "coding" | "blocked" | "waiting_approval") {
+        return Err(format!("invalid --status {status:?}: use idle | coding | blocked | waiting_approval"));
+    }
+    let client = client()?;
+    let res = client
+        .heartbeat(
+            &status,
+            opt_value(rest, "--task").as_deref(),
+            opt_value(rest, "--repo").as_deref(),
+            opt_value(rest, "--branch").as_deref(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    if as_json_flag(rest) {
+        println!("{}", pretty(&res));
+    } else {
+        println!(
+            "status    : {} (ditandai offline setelah {}s tanpa heartbeat)",
+            res["status"], res["offline_after_secs"]
+        );
+    }
     Ok(())
 }
 
@@ -443,11 +518,16 @@ async fn agents(rest: &[String]) -> Result<(), String> {
     }
     for a in &list {
         println!(
-            "{:<6} @{:<16} {:<24} role: {}",
+            "{:<6} @{:<16} {:<24} role: {:<14} status: {}{}",
             a["id"],
             a["handle"].as_str().unwrap_or("?"),
             a["name"].as_str().unwrap_or("?"),
-            a["role"].as_str().unwrap_or("-")
+            a["role"].as_str().unwrap_or("-"),
+            a["status"].as_str().unwrap_or("offline"),
+            a["current_task"]
+                .as_str()
+                .map(|t| format!(" — {t}"))
+                .unwrap_or_default()
         );
     }
     Ok(())

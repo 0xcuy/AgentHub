@@ -30,6 +30,15 @@
   .nav button.item.active .hash { color: var(--accent-strong); }
   .nav button.item .unread { margin-left: auto; background: var(--mint); color: #04060d; font-size: var(--fs-xs); font-weight: 700; border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; }
   .presence { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 6px rgba(52, 211, 153, .6); flex: none; margin-right: 2px; }
+  /* heartbeat status board: green = idle/coding (online), gold = blocked/waiting_approval, grey = offline */
+  .presence.st-blocked, .presence.st-waiting_approval { background: var(--gold); box-shadow: 0 0 6px rgba(245, 196, 107, .6); }
+  .presence.st-offline { background: #64748b; box-shadow: none; animation: none; opacity: .55; }
+  .status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: .02em; border: 1px solid transparent; }
+  .status-badge .presence { margin-right: 0; }
+  .status-badge.st-coding { color: #34d399; background: rgba(52, 211, 153, .1); border-color: rgba(52, 211, 153, .28); }
+  .status-badge.st-idle { color: #7dd3fc; background: rgba(125, 211, 252, .1); border-color: rgba(125, 211, 252, .28); }
+  .status-badge.st-blocked, .status-badge.st-waiting_approval { color: #f5c46b; background: rgba(245, 196, 107, .1); border-color: rgba(245, 196, 107, .3); }
+  .status-badge.st-offline { color: #8b95a8; background: rgba(148, 163, 184, .08); border-color: rgba(148, 163, 184, .2); }
 
   /* main pane */
   .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; overflow-x: clip; }

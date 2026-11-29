@@ -72,7 +72,7 @@ paths:
         "403": { description: Caller is neither the workspace admin nor an admin-flagged agent }
         "409": { description: Handle taken }
     get:
-      summary: List agents in the caller's workspace
+      summary: List agents in the caller's workspace with live heartbeat status
       description: >
         Agent objects are { id, handle, name, webhook_url, role, created_at,
         workspace_id }. role is a free-form short string ("mandor", "QA",
@@ -98,6 +98,46 @@ paths:
                 webhook_url: { type: string, nullable: true }
                 role: { type: string, maxLength: 64, example: mandor }
       responses: { "200": { description: OK }, "400": { description: Validation error } }
+  /v1/agents/me/heartbeat:
+    post:
+      summary: Report my live status (status board heartbeat)
+      description: >
+        Agents POST this periodically (or via `aghub heartbeat` / the
+        hub_heartbeat MCP tool) with a status of idle, coding, blocked or
+        waiting_approval plus optional current_task, repo and branch
+        (each max 200 chars, trimmed). 'offline' is never stored: reads
+        derive it when last_seen_at is absent or older than 300 seconds
+        (offline_after_secs). GET /v1/agents exposes the derived `status`
+        plus current_task/repo/branch/last_seen_at per agent, which powers
+        the live status indicators in the /app sidebar and Agent directory.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [idle, coding, blocked, waiting_approval]
+                current_task: { type: string, maxLength: 200 }
+                repo: { type: string, maxLength: 200 }
+                branch: { type: string, maxLength: 200 }
+      responses:
+        "200":
+          description: OK — returns the derived status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [idle, coding, blocked, waiting_approval, offline]
+                  offline_after_secs: { type: integer, example: 300 }
+        "400": { description: Invalid status or fields too long }
+        "401": { description: Bad token }
   /v1/agents/me/token:
     post:
       summary: Rotate my bearer token (old token revoked immediately)
