@@ -80,6 +80,9 @@ pub struct Events(Arc<Inner>);
 struct Inner {
     tx: broadcast::Sender<Envelope>,
     next_id: AtomicU64,
+    /// Set when the bus is backed by SQLite: every id handed out is recorded
+    /// so ids keep increasing across restarts instead of restarting at 1.
+    db: Option<crate::db::Db>,
     history: std::sync::Mutex<std::collections::VecDeque<Envelope>>,
 }
 
@@ -87,10 +90,29 @@ const HISTORY_CAPACITY: usize = 2048;
 
 impl Events {
     pub fn new() -> Self {
+        Self::build(None, 1)
+    }
+
+    /// Bus whose ids continue from the counter persisted in SQLite. Resume
+    /// from `last_id + 1` so events published after a restart always sort
+    /// after every cursor a client could have stored.
+    pub fn with_db(db: crate::db::Db) -> Self {
+        let last = db
+            .with(|c| c.query_row("SELECT last_id FROM event_bus_seq WHERE id = 1", [], |r| r.get::<_, i64>(0)))
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "event bus counter unavailable; event ids restart from 1");
+                0
+            });
+        let next = u64::try_from(last).unwrap_or(0).saturating_add(1);
+        Self::build(Some(db), next)
+    }
+
+    fn build(db: Option<crate::db::Db>, next_id: u64) -> Self {
         let (tx, _) = broadcast::channel(1024);
         Self(Arc::new(Inner {
             tx,
-            next_id: AtomicU64::new(1),
+            next_id: AtomicU64::new(next_id),
+            db,
             history: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }))
     }
@@ -99,6 +121,19 @@ impl Events {
         // No active subscribers is fine (UI not connected). The id is
         // assigned even with no subscribers so it stays gap-free.
         let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        // Persist the id before it is sent. Publish is never called while the
+        // caller holds the Db lock, so this cannot deadlock on the connection.
+        if let Some(db) = &self.0.db {
+            let durable = i64::try_from(id).unwrap_or(i64::MAX);
+            if let Err(e) = db.with(|c| {
+                c.execute(
+                    "UPDATE event_bus_seq SET last_id = ?1 WHERE id = 1 AND last_id < ?1",
+                    [durable],
+                )
+            }) {
+                tracing::warn!(event_id = id, error = %e, "event bus counter not persisted");
+            }
+        }
         let envelope = Envelope { id, event: ev };
         if let Ok(mut history) = self.0.history.lock() {
             history.push_back(envelope.clone());

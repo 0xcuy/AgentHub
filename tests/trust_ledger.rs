@@ -290,3 +290,36 @@ async fn foreign_key_matches_no_checkpoints(){
  let other=aghub::api::ledger::LedgerKey::load(&db,false).unwrap();let _=std::fs::remove_file(format!("{db}.ledger.key"));
  let (ok,_)=st.db.with(|c|other.checkpoint_matches(c)).unwrap();assert_eq!(ok,0);
 }
+
+#[tokio::test]
+async fn erased_ledger_blocks_audited_actions_instead_of_resealing(){
+ let (st,app)=app("erase");let(_id,tok)=signup(&app,"ownererase").await;
+ let ws=st.db.with(|c|c.query_row("SELECT workspace_id FROM agents WHERE handle='ownererase'",[],|r|r.get::<_,i64>(0))).unwrap();
+ let(s,v)=call(app.clone(),"POST","/v1/agents/me/token",Some(&tok),None).await;assert_eq!(s,StatusCode::OK);
+ let tok=v["token"].as_str().expect("rotated token").to_string();
+ // Deleting every entry and the signed checkpoint leaves the workspace with
+ // the exact state of a brand-new one; the next audited action must not
+ // silently re-genesis a chain over the erased history.
+ st.db.with(|c|c.execute("DELETE FROM audit_ledger WHERE workspace_id=?1",[ws])).unwrap();
+ st.db.with(|c|c.execute("DELETE FROM ledger_heads WHERE workspace_id=?1",[ws])).unwrap();
+ let(s,v)=call(app.clone(),"POST","/v1/agents/me/token",Some(&tok),None).await;
+ assert_eq!(s,StatusCode::CONFLICT,"{v}");assert_eq!(v["error"]["code"],"ledger_integrity");
+ let rows:i64=st.db.with(|c|c.query_row("SELECT COUNT(*) FROM audit_ledger WHERE workspace_id=?1",[ws],|r|r.get(0))).unwrap();
+ assert_eq!(rows,0,"erased ledger must stay empty, not be re-signed: {rows}");
+ let(s,v)=call(app,"GET","/v1/ledger/verify",Some(&tok),None).await;assert_eq!(s,StatusCode::OK,"{v}");assert_eq!(v["valid"],false,"{v}");
+}
+
+#[tokio::test]
+async fn append_refuses_when_a_middle_entry_was_edited(){
+ let (st,app)=app("midedit");let(_id,tok)=signup(&app,"ownermid").await;
+ let ws=st.db.with(|c|c.query_row("SELECT workspace_id FROM agents WHERE handle='ownermid'",[],|r|r.get::<_,i64>(0))).unwrap();
+ for i in 0..3{aghub::api::ledger::append_ledger_event(&st,ws,"test.event",None,None,None,json!({"i":i})).unwrap();}
+ // An edited entry before the tail leaves the tail and its signed checkpoint
+ // intact, so only verifying the whole chain can catch it.
+ st.db.with(|c|c.execute("UPDATE audit_ledger SET payload_json=json_set(payload_json,'$.i',99) WHERE workspace_id=?1 AND seq=2",[ws])).unwrap();
+ let err=aghub::api::ledger::append_ledger_event(&st,ws,"test.event",None,None,None,json!({})).unwrap_err();
+ assert_eq!(err.code,"ledger_integrity");
+ let(s,v)=call(app.clone(),"POST","/v1/agents/me/token",Some(&tok),None).await;
+ assert_eq!(s,StatusCode::CONFLICT,"{v}");assert_eq!(v["error"]["code"],"ledger_integrity");
+ let(s,v)=call(app,"GET","/v1/ledger/verify",Some(&tok),None).await;assert_eq!(s,StatusCode::OK,"{v}");assert_eq!(v["valid"],false,"{v}");
+}

@@ -159,9 +159,9 @@ impl AppState {
         let github_max_repos = github_max_repos_from_env();
         tracing::info!(provider = github.name(), enabled = github.enabled(), "github integration");
         Self {
+            events: crate::events::Events::with_db(db.clone()),
             db,
             http,
-            events: crate::events::Events::new(),
             limiter: crate::ratelimit::RateLimiter::from_env(),
             ip_limiter: crate::ratelimit::RateLimiter::new(
                 crate::ratelimit::IP_RATE_LIMIT,
