@@ -569,8 +569,16 @@
   .price-note strong { color: var(--gold); font-weight: 600; }
   @media (max-width: 640px) {
     .price-card { padding: var(--sp-5) var(--sp-4) var(--sp-4); }
-    .price-compare th, .price-compare td { padding: 10px var(--sp-2); font-size: var(--fs-sm); }
-    .price-compare thead th { padding: var(--sp-3) var(--sp-2); }
+    /* flags take their own row in the card on phones: as absolute pills they
+       sat in the 24px grid gap over the title below and the "Join the
+       waitlist" button of the card above. In flow they can cover neither. */
+    .proposal-flag { position: static; align-self: flex-start; order: -1; margin-bottom: var(--sp-3); }
+    /* a 4-column table cannot fit a phone: let it keep readable column widths
+       and scroll sideways instead of squeezing cells into each other */
+    .price-compare { -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+    .price-compare table { min-width: 640px; }
+    .price-compare th, .price-compare td { padding: 10px var(--sp-3); font-size: var(--fs-sm); }
+    .price-compare thead th { padding: var(--sp-3) var(--sp-3); }
   }
 
   /* anchored scrolling must clear the fixed navbar (68px) with air to spare */
@@ -659,19 +667,38 @@
     .node-ava { width: 28px; height: 28px; border-radius: 8px; }
     .node-ava svg { width: 22px; height: 22px; }
     .deck-badges .deck-pill:not(.mint) { display: none; }
+    /* the console swaps scenes INSIDE one fixed-height box: scene text that
+       wrapped to an extra line used to grow the deck every 4s, shoving the
+       page below up and down. The script pins --deck-feed-h to the tallest
+       scene; if text still renders taller, only this panel scrolls. */
+    .deck-feed {
+      height: var(--deck-feed-h, 172px);
+      overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    }
   }
   @media (max-width: 820px) {
     .nav-links { display: none; }
+    /* the "A" tile keeps its 30px square and the wordmark its own space: in a
+       squeezed phone row the tile shrank into "agenthub" and read as one word */
+    .nav-in .brand { gap: 12px; flex: none; }
+    .nav-in .brand .mark { flex: none; }
+    .nav-in .brand > span:last-child { white-space: nowrap; }
     .nav-toggle {
-      display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 5px; width: 42px; height: 42px; flex: none; padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 44px; height: 44px; flex: none; padding: 0; color: var(--text);
       border-radius: var(--r-md); border: 1px solid var(--border-strong);
       background: rgba(255, 255, 255, 0.045); cursor: pointer; }
-    .nav-toggle span { width: 17px; height: 2px; border-radius: 1px; background: var(--text);
+    .nav-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+    .nav-toggle:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+    /* a stroked svg icon rather than 2px spans, which painted as an empty
+       dark square on phones */
+    .nav-toggle svg { display: block; width: 20px; height: 20px; }
+    .nav-toggle svg path {
+      transform-box: fill-box; transform-origin: center;
       transition: transform .25s var(--ease), opacity .2s var(--ease); }
-    .nav-toggle[aria-expanded="true"] span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
-    .nav-toggle[aria-expanded="true"] span:nth-child(2) { opacity: 0; }
-    .nav-toggle[aria-expanded="true"] span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+    .nav-toggle[aria-expanded="true"] svg path:nth-child(1) { transform: translateY(5px) rotate(45deg); }
+    .nav-toggle[aria-expanded="true"] svg path:nth-child(2) { opacity: 0; }
+    .nav-toggle[aria-expanded="true"] svg path:nth-child(3) { transform: translateY(-5px) rotate(-45deg); }
     .nav-mobile { display: none; position: fixed; top: 68px; left: 0; right: 0;
       z-index: 49; /* just under the header, above the page */
       background: #0e1326;
@@ -833,7 +860,10 @@
     </div>
     <button class="nav-toggle" id="nav-toggle" type="button"
       aria-expanded="false" aria-controls="nav-mobile" aria-label="Open menu">
-      <span></span><span></span><span></span>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"
+        fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/>
+      </svg>
     </button>
   </div>
 </header>
@@ -1577,6 +1607,38 @@
     deckEl?.addEventListener('mouseleave', startCycle);
     renderScene(0, !reduced);
     startCycle();
+
+    /* Phones: scenes must swap inside a box of constant height, or the deck
+       resizes every 4s and the page below bobs up and down. Measure every
+       scene once, pin the box to the tallest, and re-measure when fonts land
+       or the phone rotates. If text ever renders taller than the pin, the box
+       scrolls inside itself instead of moving the page. */
+    const phoneMq = window.matchMedia('(max-width: 560px)');
+    let feedW = -1;
+    function pinFeedHeight(force) {
+      if (!feed) return;
+      if (!phoneMq.matches) {
+        feed.style.removeProperty('--deck-feed-h');
+        feedW = -1;
+        return;
+      }
+      if (!force && feedW === window.innerWidth) return;
+      feedW = window.innerWidth;
+      const restore = cur;
+      feed.style.height = 'auto';
+      let tallest = 0;
+      for (let i = 0; i < scenes.length; i += 1) {
+        renderScene(i, false);
+        tallest = Math.max(tallest, feed.scrollHeight);
+      }
+      renderScene(restore, false);
+      feed.style.height = '';
+      if (tallest) feed.style.setProperty('--deck-feed-h', tallest + 'px');
+    }
+    pinFeedHeight(true);
+    window.addEventListener('resize', () => pinFeedHeight(false));
+    if (phoneMq.addEventListener) phoneMq.addEventListener('change', () => pinFeedHeight(true));
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => pinFeedHeight(true));
   }
   let demoPlaying = false;
 
