@@ -60,7 +60,7 @@ impl Default for ListenOptions {
 
 /// Parse `aghub listen` arguments. `--run` is required.
 pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
-    const USAGE: &str = "usage: aghub listen --run \"<cmd>\" [--events dm,task,approval] [--once] [--cursor-file P] [--max-concurrent N] [--poll-fallback] [--debounce-secs N] [--json]";
+    const USAGE: &str = "usage: aghub listen --run \"<cmd>\" [--events dm,task,approval] [--once] [--cursor-file P] [--max-concurrent N] [--poll-fallback] [--debounce-secs N (default 20)] [--json]";
     let run = super::opt_value(rest, "--run").ok_or(USAGE)?;
     if run.trim().is_empty() {
         return Err("--run must not be empty".into());
@@ -306,7 +306,10 @@ async fn listen_sse_once(
     );
     let mut stream = res.bytes_stream();
     let mut buf = String::new();
-    let mut last_ev: Option<Value> = None;
+    // Events inside a debounce window are held here and executed in order
+    // once the window closes — never dropped — so the cursor only ever
+    // advances past events that actually ran.
+    let mut pending: Vec<Value> = Vec::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -319,14 +322,17 @@ async fn listen_sse_once(
                             let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
                             if !should_trigger_for(&ev, seen, self_id) { continue }
                             if opts.debounce.is_zero() || deb.admit(Instant::now()) {
-                                last_ev = None;
                                 match fire(opts, &ev, cursor, client).await {
                                     Ok(true) => return ListenStop::Once,
                                     Ok(false) => {}
                                     Err(e) => return ListenStop::Auth(e),
                                 }
                             } else {
-                                last_ev = Some(ev);
+                                eprintln!(
+                                    "[aghub listen] debounce: deferring event {} ({}) for the end of the window",
+                                    ev["id"], ev["type"].as_str().unwrap_or("?")
+                                );
+                                pending.push(ev);
                             }
                         }
                     }
@@ -336,7 +342,7 @@ async fn listen_sse_once(
             }
             _ = ticker.tick() => {
                 if !opts.debounce.is_zero() && deb.poll_trailing(Instant::now()).is_some() {
-                    if let Some(ev) = last_ev.take() {
+                    for ev in pending.drain(..) {
                         match fire(opts, &ev, cursor, client).await {
                             Ok(true) => return ListenStop::Once,
                             Ok(false) => {}

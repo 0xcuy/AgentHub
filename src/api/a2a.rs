@@ -690,6 +690,72 @@ fn pattern_matches(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+/// Collapse whitespace runs (spaces, tabs, newlines) into single spaces and
+/// lowercase, so "rm  -rf" or "rm\t-rf" still match the "rm -rf" rule.
+fn normalize_ws(s: &str) -> String {
+    s.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Match a built-in rule as whole words on the whitespace-normalized text:
+/// the pattern must start at a word start and end at a word end, so
+/// "myrm -rfx" never matches "rm -rf".
+fn builtin_rule_matches(pattern: &str, text: &str) -> bool {
+    let pat = normalize_ws(pattern);
+    if pat.is_empty() {
+        return false;
+    }
+    let hay = normalize_ws(text);
+    let mut from = 0usize;
+    while let Some(pos) = hay[from..].find(&pat) {
+        let abs = from + pos;
+        let end = abs + pat.len();
+        let before_ok = hay[..abs]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !is_word_char(c));
+        let after_ok = hay[end..]
+            .chars()
+            .next()
+            .map_or(true, |c| !is_word_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// `systemctl` on its own gates any sentence that merely mentions the tool,
+/// including clearly benign discussion. A real invocation always carries a
+/// subcommand, so gate on "systemctl <subcommand>" instead.
+const SYSTEMCTL_SUBCOMMANDS: [&str; 12] = [
+    "start",
+    "stop",
+    "restart",
+    "reload",
+    "enable",
+    "disable",
+    "mask",
+    "unmask",
+    "kill",
+    "status",
+    "is-active",
+    "daemon-reload",
+];
+
+fn systemctl_gate(text: &str) -> bool {
+    SYSTEMCTL_SUBCOMMANDS
+        .iter()
+        .any(|sub| builtin_rule_matches(&format!("systemctl {sub}"), text))
+}
+
 fn require_human_match(
     c: &Connection,
     workspace_id: i64,
@@ -714,11 +780,13 @@ fn require_human_match(
         ("git push --force", "high"),
         ("git push -f", "high"),
         ("drop table", "high"),
-        ("systemctl", "high"),
     ] {
-        if pattern_matches(pattern, text) {
+        if builtin_rule_matches(pattern, text) {
             return Ok(Some((pattern.to_string(), risk.to_string())));
         }
+    }
+    if systemctl_gate(text) {
+        return Ok(Some(("systemctl".to_string(), "high".to_string())));
     }
     Ok(None)
 }
@@ -1510,6 +1578,7 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
         };
         let terminal = matches!(row.state.as_str(), "completed" | "failed");
         let mut canceled_now = false;
+        let mut closed_triage: Option<TriageItem> = None;
         if !terminal && row.state != "canceled" {
             row.state = "canceled".to_string();
             row.updated_at = now_unix();
@@ -1528,17 +1597,49 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
                     params![now_iso(), dm_id],
                 )?;
             }
+            // A gated task holds a pending triage item in the admin queue.
+            // Cancellation must close it too, otherwise the item stays
+            // pending forever and a later approval silently does nothing.
+            if let Some(triage_id) = row.triage_item_id {
+                let changed = tx.execute(
+                    "UPDATE triage_items
+                     SET status = 'rejected', decided_by_agent_id = ?1,
+                         decision_note = 'A2A task canceled', decided_at = ?2
+                     WHERE id = ?3 AND workspace_id = ?4 AND status = 'pending'",
+                    params![caller.id, now_iso(), triage_id, row.workspace_id],
+                )?;
+                if changed > 0 {
+                    let item = triage_item_by_id(&tx, row.workspace_id, triage_id)?;
+                    super::ledger::append_ledger_event_conn(
+                        &tx,
+                        &state.ledger_key,
+                        row.workspace_id,
+                        "triage.decided",
+                        Some(caller.id),
+                        Some("triage"),
+                        Some(&item.id.to_string()),
+                        serde_json::to_value(&item).unwrap_or_default(),
+                    )?;
+                    closed_triage = Some(item);
+                }
+            }
             update_a2a_state(&tx, &row)?;
         }
         let task = task_json(&tx, &row)?;
         tx.commit()?;
-        Ok((row, events, sync_changed, task, terminal, canceled_now))
+        Ok((row, events, sync_changed, task, terminal, canceled_now, closed_triage))
     });
-    let (row, events, sync_changed, task, terminal, canceled_now) = match outcome {
+    let (row, events, sync_changed, task, terminal, canceled_now, closed_triage) = match outcome {
         Ok(v) => v,
         Err(e) => return rpc_internal(id, "cancel A2A task", &e),
     };
     publish_sync_events(state, caller.workspace_id, events);
+    if let Some(item) = closed_triage {
+        state.events.publish(LiveEvent::TriageDecision {
+            workspace_id: caller.workspace_id,
+            item,
+        });
+    }
     if sync_changed {
         spawn_push_notification(state.clone(), row.id.clone(), task.clone());
     }

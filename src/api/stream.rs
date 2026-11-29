@@ -80,9 +80,26 @@ fn type_allowed(types: &Option<HashSet<String>>, ev: &Value) -> bool {
     }
 }
 
+/// `@handle` counts as a mention only when the handle ends at a word
+/// boundary: `@qa1botx` must not mention `@qa1bot`. Handle characters are
+/// lowercase letters, digits, `-` and `_` (see `valid_handle`), so any other
+/// character terminates the handle.
 fn mentions_handle(body: &str, handle: &str) -> bool {
+    let hay = body.to_ascii_lowercase();
     let needle = format!("@{}", handle.to_ascii_lowercase());
-    body.to_ascii_lowercase().contains(&needle)
+    let mut from = 0usize;
+    while let Some(pos) = hay[from..].find(&needle) {
+        let end = from + pos + needle.len();
+        let boundary_ok = hay[end..]
+            .chars()
+            .next()
+            .map_or(true, |c| !(c.is_alphanumeric() || c == '-' || c == '_'));
+        if boundary_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 /// Project one bus event onto the wake wire format for this agent. This is
@@ -247,17 +264,21 @@ pub async fn stream(
         since = cursor_for_agent(&state, &agent).max(0) as u64;
     }
     let admin = is_workspace_admin(&state, &agent)?;
+    // Validate the mode before any branching: `?wait=` must never turn an
+    // invalid mode into a silent 200 poll response.
     let mode = q.mode.as_deref().or(q.transport.as_deref()).unwrap_or("sse");
-    if mode == "poll" || q.wait.is_some() || q.wait_secs.is_some() {
+    if !matches!(mode, "sse" | "poll") {
+        return Err(ApiError::bad_request("mode must be sse or poll"));
+    }
+    // `wait` only applies to long-poll; an SSE client that passes it still
+    // gets its event stream.
+    if mode == "poll" {
         let wait = q
             .wait
             .or(q.wait_secs)
             .unwrap_or(DEFAULT_POLL_WAIT_SECS)
             .clamp(1, MAX_POLL_WAIT_SECS);
         return Ok(poll(state, agent, admin, types, since, wait).await);
-    }
-    if mode != "sse" {
-        return Err(ApiError::bad_request("mode must be sse or poll"));
     }
     Ok(sse(state, agent, admin, types, since)?.into_response())
 }

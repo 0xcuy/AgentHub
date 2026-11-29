@@ -46,8 +46,8 @@ USAGE:
   aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
   aghub listen --run '<cmd>' [--events dm,task,approval] [--once] [--cursor-file P]
-                                                        [--max-concurrent N] [--poll-fallback] [--debounce-secs N] [--json]
-                                                        Run <cmd> per /v1/stream wake event
+                                                        [--max-concurrent N] [--poll-fallback] [--debounce-secs N (default 20)] [--json]
+                                                        Run <cmd> per /v1/stream wake event; bursts inside the debounce window run in order once it closes
   aghub version | help
 
 CONFIG:
