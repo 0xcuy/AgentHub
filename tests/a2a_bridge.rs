@@ -1,0 +1,602 @@
+//! Integration tests for the Agent2Agent bridge (migration 0025).
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tower::util::Oneshot;
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+type RouterT = axum::Router;
+
+fn test_app(name: &str) -> RouterT {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let db = aghub::db::Db::open(&format!(
+        "/tmp/aghub-a2a-test-{}-{}-{}.db",
+        name,
+        n,
+        std::process::id()
+    ))
+    .expect("open test db");
+    db.migrate().expect("migrate");
+    let state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+    aghub::api::build_router(state)
+}
+
+async fn call(
+    router: &RouterT,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        req = req.header("Authorization", format!("Bearer {t}"));
+    }
+    let req = req
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, v)
+}
+
+async fn signup(router: &RouterT, handle: &str) -> (i64, String) {
+    let (status, v) = call(
+        router,
+        "POST",
+        "/ui/signup",
+        None,
+        Some(json!({
+            "email": format!("{handle}@example.com"),
+            "password": "password123",
+            "handle": handle,
+            "name": handle,
+            "webhook_url": null,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "signup {handle}: {v}");
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["agent"]["token"].as_str().unwrap().to_string(),
+    )
+}
+
+async fn add_agent(router: &RouterT, owner_token: &str, handle: &str) -> (i64, String) {
+    let (status, v) = call(
+        router,
+        "POST",
+        "/v1/agents",
+        Some(owner_token),
+        Some(json!({ "name": handle, "handle": handle, "webhook_url": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "agent create {handle}: {v}");
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn rpc(method: &str, params: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("test-{method}"),
+        "method": method,
+        "params": params,
+    })
+}
+
+fn send_message(text: &str) -> Value {
+    rpc(
+        "message/send",
+        json!({
+            "message": {
+                "role": "user",
+                "parts": [{ "kind": "text", "text": text }],
+            }
+        }),
+    )
+}
+
+async fn create_a2a_task(router: &RouterT, caller: &str, target_handle: &str, text: &str) -> Value {
+    let (status, v) = call(
+        router,
+        "POST",
+        &format!("/v1/a2a/agents/{target_handle}"),
+        Some(caller),
+        Some(send_message(text)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A2A RPC HTTP status: {v}");
+    assert!(v.get("error").is_none(), "A2A send error: {v}");
+    v["result"].clone()
+}
+
+#[tokio::test]
+async fn gateway_card_public_and_agent_card_workspace_scoped() {
+    let app = test_app("cards");
+    let (_owner_id, owner) = signup(&app, "a2a-owner").await;
+    let (target_id, target) = add_agent(&app, &owner, "a2a-target").await;
+    let (_outsider_id, outsider) = signup(&app, "a2a-outside").await;
+
+    let (status, card) = call(&app, "GET", "/.well-known/agent.json", None, None).await;
+    assert_eq!(status, StatusCode::OK, "gateway card: {card}");
+    assert_eq!(card["name"], "SIERA AgentHub A2A Gateway");
+    assert_eq!(card["capabilities"]["pushNotifications"], true);
+    assert_eq!(card["authentication"]["schemes"][0], "Bearer");
+    assert!(card["url"].as_str().unwrap().ends_with("/v1/a2a/rpc"));
+    assert!(
+        !card.to_string().contains("a2a-target"),
+        "public card leaked tenant data"
+    );
+
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/v1/a2a/agents/a2a-target/agent.json",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "card must be opt-in before discovery"
+    );
+
+    let (status, v) = call(
+        &app,
+        "PUT",
+        &format!("/v1/a2a/agents/{target_id}/card"),
+        Some(&target),
+        Some(json!({
+            "description": "Rust systems and protocol implementation agent",
+            "discoverable": true,
+            "skills": [
+                { "id": "rust-systems", "name": "Rust systems", "description": "Builds Rust protocol infrastructure" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "card update: {v}");
+    assert_eq!(v["config"]["discoverable"], true);
+
+    let (status, card) = call(
+        &app,
+        "GET",
+        "/v1/a2a/agents/a2a-target/agent.json",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "discoverable card: {card}");
+    assert_eq!(card["name"], "a2a-target");
+    assert!(card["url"]
+        .as_str()
+        .unwrap()
+        .ends_with("/v1/a2a/agents/a2a-target"));
+    assert_eq!(card["skills"][0]["id"], "rust-systems");
+
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/v1/a2a/agents/a2a-target/agent.json",
+        Some(&outsider),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "cross-workspace card must be hidden"
+    );
+}
+
+#[tokio::test]
+async fn message_send_creates_dm_task_and_syncs_completion() {
+    let app = test_app("sendSync");
+    let (_owner_id, owner) = signup(&app, "a2a-sync-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-caller").await;
+    let (target_id, target) = add_agent(&app, &owner, "a2a-worker").await;
+
+    let task = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-worker",
+        "Review the protocol bridge implementation",
+    )
+    .await;
+    assert_eq!(task["status"]["state"], "submitted");
+    assert!(task["id"].as_str().unwrap().len() >= 32);
+    assert!(task["contextId"].as_str().unwrap().len() >= 32);
+    assert_eq!(
+        task["history"][0]["parts"][0]["text"],
+        "Review the protocol bridge implementation"
+    );
+    let hub_task_id = task["metadata"]["hubTaskId"].as_i64().unwrap();
+    let dm_id = task["metadata"]["dmMessageId"].as_i64().unwrap();
+    assert!(hub_task_id > 0);
+    assert!(dm_id > 0);
+
+    let (status, dms) = call(
+        &app,
+        "GET",
+        &format!(
+            "/v1/dms/{}/messages",
+            task["metadata"]["callerAgentId"].as_i64().unwrap()
+        ),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "target can read DM: {dms}");
+    assert_eq!(
+        dms["messages"][0]["body"],
+        "Review the protocol bridge implementation"
+    );
+
+    let (status, tasks) = call(&app, "GET", "/v1/tasks", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tasks["tasks"][0]["id"], hub_task_id);
+    assert_eq!(tasks["tasks"][0]["assigned_to"], target_id);
+    assert_eq!(tasks["tasks"][0]["status"], "open");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{hub_task_id}/claim"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "claim: {v}");
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{hub_task_id}/complete"),
+        Some(&target),
+        Some(json!({ "proof_summary": "A2A bridge reviewed and tests passed" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete: {v}");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({ "id": task["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tasks/get HTTP: {v}");
+    assert!(v.get("error").is_none(), "tasks/get error: {v}");
+    assert_eq!(v["result"]["status"]["state"], "completed");
+    assert_eq!(
+        v["result"]["artifacts"][0]["parts"][0]["text"],
+        "A2A bridge reviewed and tests passed"
+    );
+}
+
+#[tokio::test]
+async fn high_risk_message_is_gated_then_approval_dispatches() {
+    let app = test_app("riskGate");
+    let (_owner_id, owner) = signup(&app, "a2a-risk-owner").await;
+    let (caller_id, caller) = add_agent(&app, &owner, "a2a-risk-caller").await;
+    let (_target_id, target) = add_agent(&app, &owner, "a2a-risk-worker").await;
+
+    let task = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-risk-worker",
+        "Please run rm -rf /tmp/a2a-danger after review",
+    )
+    .await;
+    assert_eq!(task["status"]["state"], "input-required");
+    let triage_id = task["metadata"]["triageItemId"].as_i64().unwrap();
+    assert!(triage_id > 0);
+    assert!(
+        task["metadata"]["hubTaskId"].is_null(),
+        "gated task must not dispatch early"
+    );
+
+    let (status, dms) = call(
+        &app,
+        "GET",
+        &format!("/v1/dms/{caller_id}/messages"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dms["messages"].as_array().unwrap().len(),
+        0,
+        "risky DM sent before approval"
+    );
+
+    let (status, queue) = call(
+        &app,
+        "GET",
+        "/v1/triage/queue?status=pending",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == triage_id));
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/triage/{triage_id}/decide"),
+        Some(&owner),
+        Some(json!({ "status": "approved", "decision_note": "approved for isolated /tmp path" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "triage approve: {v}");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({ "id": task["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["result"]["status"]["state"], "submitted",
+        "approval did not dispatch: {v}"
+    );
+    assert!(v["result"]["metadata"]["hubTaskId"].is_i64());
+    assert!(v["result"]["metadata"]["dmMessageId"].is_i64());
+
+    let (status, dms) = call(
+        &app,
+        "GET",
+        &format!("/v1/dms/{caller_id}/messages"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dms["messages"].as_array().unwrap().len(),
+        1,
+        "approved task did not create DM"
+    );
+
+    // A rejected approval becomes a failed A2A task instead of dispatching.
+    let rejected = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-risk-worker",
+        "Please systemctl restart production",
+    )
+    .await;
+    let rejected_triage = rejected["metadata"]["triageItemId"].as_i64().unwrap();
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/triage/{rejected_triage}/decide"),
+        Some(&owner),
+        Some(json!({ "status": "rejected", "decision_note": "too risky" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({ "id": rejected["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["result"]["status"]["state"], "failed");
+}
+
+#[tokio::test]
+async fn circuit_open_rejects_message_send_with_structured_error() {
+    let app = test_app("circuit");
+    let (_owner_id, owner) = signup(&app, "a2a-circuit-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-circuit-caller").await;
+    let (target_id, target) = add_agent(&app, &owner, "a2a-circuit-worker").await;
+
+    let (status, v) = call(
+        &app,
+        "PUT",
+        &format!("/v1/agents/{target_id}/budget"),
+        Some(&owner),
+        Some(json!({ "daily_budget_usd": 0.0, "max_repeated_errors": 3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "set budget: {v}");
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/usage/report",
+        Some(&target),
+        Some(json!({ "model": "test-model", "input_tokens": 1, "output_tokens": 1, "cost_usd": 0.01 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "usage report: {v}");
+    assert_eq!(v["circuit_state"], "open");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/agents/a2a-circuit-worker",
+        Some(&caller),
+        Some(send_message("safe ordinary question")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32010, "expected circuit error: {v}");
+    assert_eq!(v["error"]["message"], "circuit_breaker_open");
+    assert_eq!(v["error"]["data"]["code"], "circuit_breaker_open");
+    assert_eq!(v["error"]["data"]["circuit_owner"], "target");
+}
+
+#[tokio::test]
+async fn push_config_rejects_ssrf_and_never_leaks_token() {
+    let app = test_app("pushcfg");
+    let old_flag = std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS").ok();
+    std::env::remove_var("AGHUB_ALLOW_PRIVATE_WEBHOOKS");
+    let (_owner_id, owner) = signup(&app, "a2a-push-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-push-caller").await;
+    let (_target_id, _target) = add_agent(&app, &owner, "a2a-push-worker").await;
+    let task = create_a2a_task(&app, &caller, "a2a-push-worker", "safe push config test").await;
+
+    for bad in [
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:8080/hook",
+    ] {
+        let (status, v) = call(
+            &app,
+            "POST",
+            "/v1/a2a/rpc",
+            Some(&caller),
+            Some(rpc(
+                "tasks/pushNotificationConfig/set",
+                json!({
+                    "id": task["id"],
+                    "pushNotificationConfig": { "url": bad, "token": "secret-hook-token" }
+                }),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["error"]["code"], -32011, "SSRF URL accepted {bad}: {v}");
+        assert_eq!(v["error"]["data"]["code"], "invalid_webhook_url");
+    }
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc(
+            "tasks/pushNotificationConfig/set",
+            json!({
+                "id": task["id"],
+                "pushNotificationConfig": { "url": "https://8.8.8.8/a2a-push", "token": "secret-hook-token" }
+            }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(v.get("error").is_none(), "valid push config rejected: {v}");
+    assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
+    assert!(!v.to_string().contains("secret-hook-token"));
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc(
+            "tasks/pushNotificationConfig/get",
+            json!({ "id": task["id"] }),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["url"],
+        "https://8.8.8.8/a2a-push"
+    );
+    assert_eq!(v["result"]["pushNotificationConfig"]["hasToken"], true);
+    assert_eq!(v["result"]["pushNotificationConfig"]["tokenMasked"], true);
+    assert!(
+        !v.to_string().contains("secret-hook-token"),
+        "token leaked in get: {v}"
+    );
+
+    if let Some(value) = old_flag {
+        std::env::set_var("AGHUB_ALLOW_PRIVATE_WEBHOOKS", value);
+    }
+}
+
+#[tokio::test]
+async fn cancel_and_standard_json_rpc_errors() {
+    let app = test_app("rpcErrors");
+    let (_owner_id, owner) = signup(&app, "a2a-error-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-error-caller").await;
+    let (_target_id, _target) = add_agent(&app, &owner, "a2a-error-worker").await;
+    let task = create_a2a_task(&app, &caller, "a2a-error-worker", "safe cancel test").await;
+    let hub_task_id = task["metadata"]["hubTaskId"].as_i64().unwrap();
+    let (_outsider_id, outsider) = add_agent(&app, &owner, "a2a-error-outsider").await;
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&outsider),
+        Some(rpc("tasks/get", json!({ "id": task["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32004, "outsider response: {v}");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/cancel", json!({ "id": task["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["result"]["status"]["state"], "canceled",
+        "cancel failed: {v}"
+    );
+
+    let (status, tasks) = call(&app, "GET", "/v1/tasks", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let hub = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == hub_task_id)
+        .unwrap();
+    assert_eq!(hub["status"], "blocked");
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("unknown/method", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32601);
+
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32602);
+}

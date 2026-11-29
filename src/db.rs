@@ -50,6 +50,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0021_triage_watchdog",
         include_str!("../migrations/0021_triage_watchdog.sql"),
     ),
+    (
+        "0025_a2a_bridge",
+        include_str!("../migrations/0025_a2a_bridge.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
