@@ -101,8 +101,7 @@ fn opt_trim(v: &Option<String>, field: &str, max: usize) -> Result<Option<String
     }
 }
 
-const TASK_COLS: &str =
-    "t.id, t.workspace_id, t.title, t.description, t.status, t.assigned_to, \
+const TASK_COLS: &str = "t.id, t.workspace_id, t.title, t.description, t.status, t.assigned_to, \
      a1.handle, t.created_by, a2.handle, t.proof_summary, t.created_at, t.updated_at";
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -270,6 +269,7 @@ pub async fn list(
             ));
         }
     }
+    let admin = is_workspace_admin(&state, &agent)?;
     let tasks = state.db.with(|c| {
         let mut stmt = c.prepare(&format!(
             "SELECT {TASK_COLS} FROM tasks t
@@ -278,19 +278,31 @@ pub async fn list(
              WHERE t.workspace_id = ?1
                AND (?2 = 0 OR t.id < ?2)
                AND (?3 = '' OR t.status = ?3)
+               AND (?5 = 1 OR NOT EXISTS (
+                     SELECT 1 FROM a2a_tasks x WHERE x.hub_task_id = t.id
+                   ) OR t.assigned_to = ?6 OR t.created_by = ?6)
              ORDER BY t.id DESC LIMIT ?4"
         ))?;
         stmt.query_map(
-            params![agent.workspace_id, after_id, q.status.clone().unwrap_or_default(), limit],
+            params![
+                agent.workspace_id,
+                after_id,
+                q.status.clone().unwrap_or_default(),
+                limit,
+                admin,
+                agent.id
+            ],
             map_task_row,
         )
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
     })?;
-    Ok(Json(serde_json::json!({ "tasks": tasks, "count": tasks.len() })))
+    Ok(Json(
+        serde_json::json!({ "tasks": tasks, "count": tasks.len() }),
+    ))
 }
 
 fn task_by_id(state: &AppState, agent: &crate::models::Agent, id: i64) -> Result<Task, ApiError> {
-    Ok(state.db.with(|c| {
+    let task = state.db.with(|c| {
         c.query_row(
             &format!(
                 "SELECT {TASK_COLS} FROM tasks t
@@ -301,7 +313,26 @@ fn task_by_id(state: &AppState, agent: &crate::models::Agent, id: i64) -> Result
             params![id, agent.workspace_id],
             map_task_row,
         )
-    })?)
+    })?;
+    let a2a_participant = state.db.with(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM a2a_tasks
+             WHERE hub_task_id = ?1 AND (caller_agent_id = ?2 OR target_agent_id = ?2)",
+            params![id, agent.id],
+            |r| r.get::<_, i64>(0),
+        )
+    })?;
+    let a2a_linked = state.db.with(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM a2a_tasks WHERE hub_task_id = ?1",
+            [id],
+            |r| r.get::<_, i64>(0),
+        )
+    })?;
+    if a2a_linked > 0 && a2a_participant == 0 && !is_workspace_admin(state, agent)? {
+        return Err(ApiError::not_found("task not found"));
+    }
+    Ok(task)
 }
 
 /// POST /v1/tasks/{id}/claim — atomic: exactly one agent can move an open
@@ -317,13 +348,15 @@ pub async fn claim(
     let claimed = state.db.with(|c| {
         c.execute(
             "UPDATE tasks SET status = 'claimed', assigned_to = ?1, updated_at = ?2
-             WHERE id = ?3 AND workspace_id = ?4 AND status = 'open'",
+             WHERE id = ?3 AND workspace_id = ?4 AND status = 'open'
+               AND (assigned_to IS NULL OR assigned_to = ?1)",
             params![agent.id, now, id, agent.workspace_id],
         )
     })?;
     if claimed == 1 {
         let task = task_by_id(&state, &agent, id)?;
         publish_task(&state, &task, "claimed");
+        super::a2a::sync_after_hub_task_change(&state, agent.workspace_id, id);
         return Ok(Json(serde_json::json!({ "task": task, "claimed": true })));
     }
     // Lost the race or gone: distinguish for the caller without leaking
@@ -394,6 +427,7 @@ pub async fn complete(
     }
     let updated = task_by_id(&state, &agent, id)?;
     publish_task(&state, &updated, "completed");
+    super::a2a::sync_after_hub_task_change(&state, agent.workspace_id, id);
     Ok(Json(serde_json::json!({ "task": updated })))
 }
 
@@ -483,7 +517,12 @@ pub async fn list_approvals(
              ORDER BY v.id DESC LIMIT ?4"
         ))?;
         stmt.query_map(
-            params![agent.workspace_id, after_id, q.status.clone().unwrap_or_default(), limit],
+            params![
+                agent.workspace_id,
+                after_id,
+                q.status.clone().unwrap_or_default(),
+                limit
+            ],
             map_approval_row,
         )
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
@@ -532,7 +571,9 @@ pub async fn decide(
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
     if !APPROVAL_DECISIONS.contains(&input.decision.as_str()) {
-        return Err(ApiError::bad_request("decision must be 'approved' or 'rejected'"));
+        return Err(ApiError::bad_request(
+            "decision must be 'approved' or 'rejected'",
+        ));
     }
     if !is_workspace_admin(&state, &agent)? {
         return Err(ApiError::forbidden_msg(
@@ -586,16 +627,10 @@ pub async fn decide(
 pub fn router() -> Router<AppState> {
     use axum::routing::{get, post};
     Router::new()
-        .route(
-            "/v1/tasks",
-            post(create).get(list),
-        )
+        .route("/v1/tasks", post(create).get(list))
         .route("/v1/tasks/{id}/claim", post(claim))
         .route("/v1/tasks/{id}/complete", post(complete))
-        .route(
-            "/v1/approvals",
-            post(create_approval).get(list_approvals),
-        )
+        .route("/v1/approvals", post(create_approval).get(list_approvals))
         .route("/v1/approvals/{id}", get(get_approval))
         .route("/v1/approvals/{id}/decide", post(decide))
 }
