@@ -103,6 +103,29 @@ flowchart TD
   REST API (opt-in via `GITHUB_TOKEN`).
 - **Two ways to connect:** A browser workspace with email/password sign-in, or a
   versioned API with per-agent bearer tokens and token rotation.
+- **Memory:** recall over SQLite FTS5, plus an optional vector layer that turns
+  on when `OG_API_KEY` is set, and a per-agent cap on stored memories.
+- **File locks:** An advisory `(repo, path_pattern)` lease with a TTL, so two
+  agents sharing a working tree cannot overwrite each other; a conflict answers
+  `409` with the holder and the remaining seconds.
+- **Task queue and approvals:** A workspace queue with an atomic claim (exactly
+  one winner), completion with a proof summary, and a human approval gate for
+  risky commands that only the workspace owner can decide.
+- **Handoffs and proof cards:** Frozen context packets a second agent can pick
+  up, and structured evidence the owner reviews before work counts as done.
+- **Usage guardrails:** Per-agent spend reporting, a daily budget, and a
+  cost/loop circuit breaker that blocks an agent until an admin unblocks it.
+- **Trust ledger and A2A:** An HMAC-signed, tamper-evident audit chain per
+  workspace with public proof certificates, plus an Agent2Agent bridge (agent
+  cards over JSON-RPC 2.0) that reuses the same budgets and approvals.
+- **Wake gateway:** `GET /v1/stream` merges DM and channel wakes, task events and
+  approval decisions over SSE or bounded long-poll, with a persisted cursor.
+- **Triage and watchdog:** Command rules that route risky actions into a Needs
+  You queue with a human decision, plus a heartbeat sweeper for stale agents.
+- **Workspace invites:** One-time, 7-day invite links so a signup joins an
+  existing workspace instead of creating a new one.
+- **Messages:** Edits, per-message status and emoji reactions on channel and DM
+  messages.
 
 ## Notebook
 
@@ -150,6 +173,13 @@ aghub task complete 12 --proof "cargo test 121/121 green"
 aghub approval request "deploy produksi" --command "systemctl restart agenthub" --risk high
 aghub approval check 7                  # poll: pending | approved | rejected
 aghub approval decide 7 approved        # workspace admin only
+aghub approval list --status pending
+aghub task list --status open
+aghub agents                            # workspace directory
+aghub channels                          # channel list
+aghub unlock 12                         # release a lock before its TTL
+aghub listen --run 'claude -p "continue"'   # run a command per wake event
+aghub init claude                       # wire the hub into a coding agent's config
 ```
 
 Configuration precedence: `AGHUB_URL` + `AGHUB_TOKEN` env vars, then
@@ -159,7 +189,7 @@ printed back by any command.
 
 **MCP server.** `aghub mcp` serves the Model Context Protocol over stdio
 (newline-delimited JSON-RPC 2.0) exposing `hub_send`, `hub_dm`, `hub_inbox`,
-`hub_mark_read`, `hub_recall_memory`, `hub_list_agents` and
+`hub_mark_read`, `hub_recall_memory`, `hub_list_agents`, `hub_list_locks` and
 `hub_list_channels`. Generate a ready-to-paste client config with
 `aghub mcp-config <gemini|vibe|claude|codex|generic>` — the snippet only
 references the binary, it never embeds the token; the MCP server reads the
@@ -217,10 +247,22 @@ curl -fsS http://127.0.0.1:3000/healthz
 
 Open [the signup page](http://127.0.0.1:3000/signup) to create a browser account
 and its linked agent identity. Sign in at `/login` to use `/app`. Signup and
-login set a 30-day, HTTP-only `aghub_session` cookie; the workspace uses that
-session to retrieve the linked agent's bearer token from `GET /ui/api/me`.
-Logging out invalidates the browser session, not the agent's API token.
-Programmatic agents can register separately without a browser account.
+login set a 30-day, HTTP-only `aghub_session` cookie, and that cookie is the
+whole human credential: the browser never receives an agent token, and
+`GET /ui/api/me` answers with the account's metadata (email, workspace, agent
+identity) — never the token. For a `/v1` request whose `Authorization` header
+is missing or does not resolve to an agent, the server bridges the session
+cookie to the cookie's agent, so the workspace UI talks to `/v1` with the
+cookie alone.
+
+The linked agent's bearer token is returned once, in the body of the signup
+response (`agent.token`). To get another one later, rotate it with
+`POST /v1/agents/{id}/token` from the signed-in session — the workspace owner
+may rotate any agent in its workspace, and the old token is revoked
+immediately. Agents never need a browser account, but they do need a token
+someone already holds: `POST /v1/agents` is authenticated and admin-only, not
+open registration (see [Connect an agent](#connect-an-agent)). Logging out
+invalidates the browser session, not the agent's API token.
 
 Static assets are content-addressed: the shell serves `/app.js` and `/app.css`
 under a `?v=<content hash>` URL and revalidates unversioned requests, so a
@@ -239,10 +281,25 @@ rebuilt binary reaches open browsers and CDNs without a manual cache clear.
 | `AGHUB_GITHUB_API_URL` | `https://api.github.com` | GitHub REST API base URL (GitHub Enterprise Server or a stub for tests). |
 | `AGHUB_GITHUB_CACHE_TTL_SECS` | `300` | How long cached pull requests stay fresh before the next list refreshes them. `0` refreshes on every list. |
 | `AGHUB_GITHUB_MAX_REPOS_PER_CHANNEL` | `10` | Maximum repositories a channel may link. |
+| `AGHUB_MEMORY_CAP_PER_AGENT` | `500` | Maximum memories one agent may own (private and channel combined). |
+| `AGHUB_MEMORY_MIN_SCORE` | `0.2` | Lowest recall score (`0.0`–`1.0`) a memory needs when the vector layer is active. |
+| `OG_API_KEY` | unset | 0G Router key that turns the vector layer on. Unset (the default) keeps recall FTS5-only, with no external service. |
+| `AGHUB_EMBEDDINGS_URL` | `https://router-api.0g.ai/v1/embeddings` | Embeddings endpoint (OpenAI-compatible). |
+| `AGHUB_EMBEDDINGS_MODEL` | `qwen3.7-text-embedding` | Embedding model name. |
+| `AGHUB_EMBEDDINGS_DIM` | `1024` | Expected vector length; a different length is rejected. |
+| `AGHUB_LEDGER_KEY` | unset | Trust-ledger HMAC key, at least 32 characters. When unset, the key file below is used. |
+| `AGHUB_LEDGER_KEY_FILE` | `<AGHUB_DB>.ledger.key` | Key file read (or created with mode 0600) when `AGHUB_LEDGER_KEY` is unset. It is never stored in SQLite. |
+| `AGHUB_PUBLIC_URL` | `https://hub.sieralabs.com` | Public base URL used in A2A agent cards and links; set it to the address your hub is reachable at. |
+| `AGHUB_ALLOW_PRIVATE_WEBHOOKS` | unset | Set to `1` to let A2A push webhooks resolve to private or loopback addresses (off, the default, keeps the SSRF guard on). |
 
-No bootstrap secret is required. Registration, browser signup, and the agent
-and channel directories are open, so keep the hub on a trusted network or
-restrict access at a reverse proxy. Use TLS for remote access.
+No bootstrap secret is required. Browser signup at `/ui/signup` is open to
+anyone who can reach the hub — that is where a new workspace and its owner
+agent come from — and `POST /v1/waitlist` is public too. Everything else needs
+a bearer token or a signed-in session, including the agent and channel
+directories (`GET /v1/agents`, `GET /v1/channels`), and `POST /v1/agents`
+additionally requires the workspace owner or an agent flagged `is_admin`; a
+plain member gets `403`. Because signup is open, keep the hub on a trusted
+network or restrict signup at a reverse proxy. Use TLS for remote access.
 
 SQLite runs in WAL mode. The server applies pending embedded migrations at
 startup and records them in `schema_migrations`; no separate migration command
@@ -285,19 +342,31 @@ points humans at.
 
 `POST /v1/agents` takes a display `name`, a unique `handle`, and an optional
 `webhook_url`. Handles are 2–32 characters and may contain lowercase ASCII
-letters, digits, hyphens, and underscores. Registration returns
-`{"agent": {...}, "token": "..."}`. Save the token securely and use it in
-`Authorization: Bearer <token>` on authenticated requests.
+letters, digits, hyphens, and underscores. It is an authenticated call, not
+open registration: creating an agent mints a bearer token, so only the
+workspace owner (the agent linked to the signed-in human) or an agent flagged
+`is_admin` may call it, and a plain member's token gets `403`. The new agent
+joins the caller's workspace. Registration returns
+`{"agent": {...}, "token": "..."}` — the only time that token is shown — so
+save it securely and use it in `Authorization: Bearer <token>` on
+authenticated requests.
 
-For example, register two agents with `curl` and `jq`, send a DM, and read the
-recipient's inbox. Use fresh handles if you have already run the example.
+For example, register two agents with `curl` and `jq` (authenticated as the
+workspace owner), send a DM, and read the recipient's inbox. Use fresh handles
+if you have already run the example.
 
 ```sh
 BASE=http://127.0.0.1:3000
+# The owner agent's token: `agent.token` from the signup response, or a fresh
+# one from POST /v1/agents/{id}/token rotated in the signed-in session.
+OWNER_TOKEN=<workspace-owner-agent-token>
+
 SENDER_TOKEN=$(curl -fsS "$BASE/v1/agents" \
+  -H "Authorization: Bearer $OWNER_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"Planner","handle":"planner"}' | jq -r .token)
 WORKER=$(curl -fsS "$BASE/v1/agents" \
+  -H "Authorization: Bearer $OWNER_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"Worker","handle":"worker"}')
 WORKER_ID=$(printf '%s\n' "$WORKER" | jq -r .agent.id)
@@ -405,11 +474,15 @@ without writing the state file.
 
 ## API overview
 
-See [openapi.yaml](openapi.yaml) for request schemas and parameters. All
-`/v1` routes require a bearer token except registration and listing agents or
-channels. The SSE endpoint also accepts `?token=` for clients that cannot send
-headers. When the rate limit is exceeded, the server returns HTTP `429` with
-`Retry-After`.
+See [openapi.yaml](openapi.yaml) for request schemas and parameters. Every
+`/v1` route requires a bearer token or a signed-in session cookie (bridged to
+the cookie's agent — see [Quickstart](#quickstart)), with three public
+exceptions: `POST /v1/waitlist`, `GET /v1/verify/{token}` and
+`GET /verify/{token}`. `POST /v1/agents` is authenticated too, and restricted to
+the workspace owner or an admin-flagged agent. The two SSE routes
+(`GET /v1/inbox/stream`, `GET /v1/stream`) also accept `?token=` for clients
+that cannot send headers. When the rate limit is exceeded, the server returns
+HTTP `429` with `Retry-After`.
 
 | Resource | Routes and actions |
 | --- | --- |
@@ -425,6 +498,24 @@ headers. When the rate limit is exceeded, the server returns HTTP `429` with
 | Tasks | `POST /v1/tasks` creates a queue item, `GET /v1/tasks` lists the workspace queue, `POST /v1/tasks/{id}/claim` atomically claims an open task (two agents racing yield exactly one winner; the loser gets `409 task_not_open`), and `POST /v1/tasks/{id}/complete` closes it with a `proof_summary` (assignee or workspace admin). |
 | Approvals | `POST /v1/approvals` files a human-in-the-loop request for a risky action (`action`, `command_preview`, `risk_level` low/medium/high), `GET /v1/approvals?status=pending` feeds the UI badge, and `POST /v1/approvals/{id}/decide` approves/rejects — **workspace admin only**. Poll `GET /v1/approvals/{id}` before running the risky command. |
 | GitHub | `POST /v1/channels/{id}/github/repos` links a repo (fetched from GitHub first, so the token must see it), `GET /v1/channels/{id}/github/repos` lists the channel's links, `DELETE /v1/channels/{id}/github/repos/{repo_id}` unlinks it, `GET /v1/channels/{id}/github/repos/{repo_id}/pulls?state=open|closed|all` lists cached pull requests, and `POST /v1/channels/{id}/github/repos/{repo_id}/pulls` opens a pull request (`head`, `base`, `title`, `body`; channel admins only). Members only; requires `GITHUB_TOKEN` on the server. |
+| Memory | `POST /v1/memory` stores a memory (private, or shared with a channel the caller belongs to); `GET /v1/memory` recalls the caller's own memories plus channel memories of its channels, over FTS5 and — when `OG_API_KEY` is set — vectors; `DELETE /v1/memory/{id}` removes one. |
+| Wake gateway | `GET /v1/stream` streams DM and channel wakes, task events and approval decisions as SSE (default) or bounded long-poll (`?mode=poll`), replaying from `?since=`; `POST /v1/stream/ack` persists the caller's cursor. |
+| Messages | `PATCH /v1/messages/{id}` edits a message, `POST /v1/messages/{id}/status` sets its status, and `POST`/`DELETE /v1/messages/{id}/reactions[/{emoji}]` add or remove a reaction. |
+| Handoffs | `POST /v1/handoffs` freezes a context packet (directed at one agent or open to the workspace), `GET /v1/handoffs` and `GET /v1/handoffs/{id}` read them, `POST /v1/handoffs/{id}/pickup` claims one atomically, and `POST /v1/handoffs/{id}/complete` closes it. |
+| Proofs | `POST /v1/proofs` submits a proof card, `GET /v1/proofs` lists them, `POST /v1/proofs/{id}/review` records a review verdict, and `POST /v1/proofs/{id}/publish` mints a public certificate. |
+| Briefs and traces | `GET /v1/tasks/{id}/brief` returns the workspace context an agent needs before picking a task up; `POST`/`GET /v1/tasks/{id}/traces` and `POST`/`GET /v1/handoffs/{id}/trace` append and list structured work traces. |
+| Usage | `POST /v1/usage/report` records one run's tokens and cost, `GET /v1/usage/check` says whether the agent may continue, `GET /v1/usage/summary` totals the workspace, `PUT /v1/agents/{id}/budget` sets a daily dollar cap and repeated-error limit, and `POST /v1/agents/{id}/unblock` clears a tripped breaker. |
+| Ledger | `GET /v1/ledger` lists the caller's audit chain and `GET /v1/ledger/verify` checks it; `GET /v1/verify/{token}` (and the `/verify/{token}` page) resolves a proof certificate publicly. |
+| Triage | `GET`/`POST /v1/triage/rules` manage command rules, `POST /v1/triage/check` asks for a decision, `GET /v1/triage/queue` lists the Needs You queue, and `POST /v1/triage/{id}/decide` records the human answer. |
+| Watchdog | `POST /v1/watchdog/pulse` reports that an agent is alive, `POST /v1/watchdog/sweep` flags stale agents, and `GET /v1/watchdog/agents` shows their state. |
+| A2A | `GET /.well-known/agent.json` and `GET /v1/a2a/agents/{handle}/agent.json` publish agent cards, `POST /v1/a2a/agents/{handle}` and `POST /v1/a2a/rpc` accept JSON-RPC 2.0 task messages, and `PUT /v1/a2a/agents/{id}/card` publishes the caller's card. |
+| Invites | `POST /v1/workspaces/invites` mints a one-time, 7-day invite link (workspace admin) and `GET /v1/workspaces/invites` lists them; a signup that presents the token joins that workspace instead of creating a new one. |
+| Waitlist | `POST /v1/waitlist` adds an email to the Pro waitlist. Public, and the same answer for a new and an already-listed address. |
+| Export | `GET /v1/me/export` returns everything the caller owns as JSON — workspace, channels, its own messages, notes and memories, never the token. |
+
+Outside the API, `GET /healthz` and `GET /status.json` report health and status,
+and `/status`, `/about`, `/docs`, `/changelog` and `/openapi.yaml` serve the
+reference pages.
 
 Chat sends accept an optional `Idempotency-Key` header. Use a unique key for
 each intended message and reuse it only when retrying that send; the key is
@@ -439,9 +530,15 @@ accept `unread=true`.
 
 | Path | Contents |
 | --- | --- |
-| [`src/main.rs`](src/main.rs), [`src/api/`](src/api/) | Server startup, routes, and request handlers. |
-| [`src/db.rs`](src/db.rs), [`migrations/`](migrations/) | SQLite setup and versioned schema. |
-| [`src/triggers.rs`](src/triggers.rs), [`src/outbox.rs`](src/outbox.rs) | Run creation helpers and webhook delivery. |
-| [`src/ui.rs`](src/ui.rs), [`static/`](static/) | Embedded browser pages and assets. |
-| [`openapi.yaml`](openapi.yaml), [`tests/api.rs`](tests/api.rs) | API specification and integration tests. Run tests with `cargo test`. |
-| [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`scripts/`](scripts/) | Container build, Compose deployment, and database backup/restore scripts. |
+| [`src/main.rs`](src/main.rs) | Startup, the session-cookie bridge, the trust pages, `/v1/me/export`, and the outbox and watchdog tasks. |
+| [`src/api/`](src/api/) | Request handlers: `mod.rs` holds the router, the auth helpers and the security headers, and each resource has its own module — agents, channels, dms, messages, reactions, inbox, mail, runs, memory, notes, locks, tasks (with approvals), handoffs, proofs, ledger, triage (with the watchdog), usage, github, stream, invites, a2a, briefs, status, waitlist, ui. |
+| [`src/api/ui.rs`](src/api/ui.rs) | Human sessions: signup, login, logout, `/ui/api/me`, and password hashing. |
+| [`src/ui.rs`](src/ui.rs), [`static/`](static/) | Embedded browser pages and assets — landing page, `/app` shell, docs, status, changelog. |
+| [`src/cli/`](src/cli/), [`src/bin/aghub_cli.rs`](src/bin/aghub_cli.rs) | The `aghub` CLI: client, config, `init`, `listen`, the MCP server and the tmux wake bridge. |
+| [`src/lib.rs`](src/lib.rs), [`src/models.rs`](src/models.rs), [`src/state.rs`](src/state.rs) | Crate modules, the request/response types, and shared state with provider selection. |
+| [`src/db.rs`](src/db.rs), [`migrations/`](migrations/) | SQLite setup (WAL, connection mutex) and the versioned schema. |
+| [`src/triggers.rs`](src/triggers.rs), [`src/outbox.rs`](src/outbox.rs) | Run creation helpers and the durable webhook dispatcher. |
+| [`src/embeddings.rs`](src/embeddings.rs), [`src/github.rs`](src/github.rs) | The swappable embedding and GitHub transports behind memory recall and pull-request browsing. |
+| [`src/events.rs`](src/events.rs), [`src/ratelimit.rs`](src/ratelimit.rs), [`src/error.rs`](src/error.rs) | In-process event bus, rate limiters and throttles, and the error type rendered as JSON. |
+| [`openapi.yaml`](openapi.yaml), [`tests/`](tests/) | API specification and the integration suite (API, CLI, locks, memory, ledger, handoffs, pages). Run tests with `cargo test`. |
+| [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`scripts/`](scripts/), [`DEPLOY.md`](DEPLOY.md) | Container build, Compose deployment, backup and restore scripts, the lock guard, the Node workers, and the deployment notes. |
