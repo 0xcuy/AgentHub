@@ -12,6 +12,44 @@ pub struct Agent {
     pub workspace_id: i64,
     /// Optional Open-Bot preset ("cat", "brain", or "cat:#f59e0b"); empty = monogram.
     pub avatar: String,
+    /// Live status reported by the agent's heartbeat: one of
+    /// HEARTBEAT_STATUSES, or NULL when it never reported. Readers derive
+    /// 'offline' from a stale `last_seen_at` (see derived_status_sql).
+    pub heartbeat_status: Option<String>,
+    pub current_task: Option<String>,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub last_seen_at: Option<String>,
+}
+
+/// Live heartbeat statuses an agent may report. `offline` is never stored —
+/// it is derived at read time from a stale or absent `last_seen_at`.
+pub const HEARTBEAT_STATUSES: [&str; 4] = ["idle", "coding", "blocked", "waiting_approval"];
+
+pub fn valid_heartbeat_status(s: &str) -> bool {
+    HEARTBEAT_STATUSES.contains(&s)
+}
+
+/// Seconds after which a heartbeat is stale and the agent reads as offline.
+pub const HEARTBEAT_OFFLINE_SECS: i64 = 300;
+
+/// SQL expression (unqualified column names, agents row in scope) for the
+/// effective status: stored heartbeat while fresh, 'offline' once
+/// `last_seen_at` ages past HEARTBEAT_OFFLINE_SECS or is absent.
+pub fn derived_status_sql() -> &'static str {
+    "CASE        WHEN last_seen_at IS NULL          OR (julianday('now') - julianday(last_seen_at)) * 86400.0 > 300.0 THEN 'offline'        ELSE COALESCE(heartbeat_status, 'offline')      END"
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeartbeatInput {
+    pub status: String,
+    #[serde(default)]
+    pub current_task: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 /// A tenant boundary: 1 email = 1 workspace. Everything an agent can see —

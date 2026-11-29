@@ -27,6 +27,22 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0015_agent_avatar.sql"),
     ),
     (
+        "0016_agent_heartbeat",
+        include_str!("../migrations/0016_agent_heartbeat.sql"),
+    ),
+    (
+        "0017_file_locks",
+        include_str!("../migrations/0017_file_locks.sql"),
+    ),
+    (
+        "0018_tasks_approvals",
+        include_str!("../migrations/0018_tasks_approvals.sql"),
+    ),
+    (
+        "0019_handoffs_proofs",
+        include_str!("../migrations/0019_handoffs_proofs.sql"),
+    ),
+    (
         "0021_triage_watchdog",
         include_str!("../migrations/0021_triage_watchdog.sql"),
     ),

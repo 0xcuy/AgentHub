@@ -2,14 +2,18 @@ pub mod agents;
 pub mod channels;
 pub mod dms;
 pub mod github;
+pub mod handoffs;
 pub mod inbox;
 pub mod invites;
+pub mod locks;
 pub mod mail;
 pub mod memory;
 pub mod messages;
 pub mod notes;
+pub mod proofs;
 pub mod reactions;
 pub mod runs;
+pub mod tasks;
 pub mod triage;
 pub mod ui;
 pub mod waitlist;
@@ -24,18 +28,21 @@ use axum::{Json, Router};
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .merge(crate::api::tasks::router())
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))
         .route("/app", get(crate::ui::app_page))
         .route("/static/app.css", get(crate::ui::stylesheet))
         .route("/static/app.js", get(crate::ui::script))
+        .route("/static/handoffs.js", get(crate::ui::handoffs_script))
         .route("/static/triage.js", get(crate::ui::triage_script))
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
-        .route("/triage.js", get(crate::ui::triage_script))
         .route("/avatars.js", get(crate::ui::avatars_script))
+        .route("/triage.js", get(crate::ui::triage_script))
+        .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/ui/signup", post(ui::signup))
@@ -53,6 +60,12 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/agents/me",
             get(agents::me).patch(agents::update_me),
         )
+        .route("/v1/agents/me/heartbeat", post(agents::heartbeat))
+        .route(
+            "/v1/locks",
+            post(locks::acquire).get(locks::list),
+        )
+        .route("/v1/locks/{id}", delete(locks::release))
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))
@@ -94,6 +107,12 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/notes/{id}",
             get(notes::get_note).patch(notes::update).delete(notes::remove),
         )
+        .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
+        .route("/v1/handoffs/{id}", get(handoffs::get_one))
+        .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
+        .route("/v1/handoffs/{id}/complete", post(handoffs::complete))
+        .route("/v1/proofs", post(proofs::create).get(proofs::list))
+        .route("/v1/proofs/{id}/review", post(proofs::review))
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get))
         .route("/v1/runs/{id}/complete", post(runs::complete))
@@ -211,10 +230,15 @@ pub fn require_agent_stream(
     agent_by_token(state, &token)
 }
 
+/// Same column order as `agents::AGENT_COLS`; kept local because api/mod.rs
+/// must not reach into the agents module's private items.
+const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, \
+heartbeat_status, current_task, repo, branch, last_seen_at";
+
 fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
     state.db.try_with(|c| {
         c.query_row(
-            "SELECT id, handle, name, webhook_url, role, created_at, workspace_id, avatar FROM agents WHERE token = ?1",
+            &format!("SELECT {AGENT_COLS} FROM agents WHERE token = ?1"),
             [token],
             |r| {
                 Ok(Agent {
@@ -226,6 +250,11 @@ fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
                     created_at: r.get(5)?,
                     workspace_id: r.get(6)?,
                     avatar: r.get(7)?,
+                    heartbeat_status: r.get(8)?,
+                    current_task: r.get(9)?,
+                    repo: r.get(10)?,
+                    branch: r.get(11)?,
+                    last_seen_at: r.get(12)?,
                 })
             },
         )
