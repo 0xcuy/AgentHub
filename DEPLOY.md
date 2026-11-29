@@ -50,11 +50,15 @@ the output off-host (it contains everything: agents, messages, tokens).
 The trust-ledger signing key is kept outside SQLite, in
 `/data/aghub.db.ledger.key` (mode 0600), unless you set `AGHUB_LEDGER_KEY` or
 `AGHUB_LEDGER_KEY_FILE`. `backup.sh` saves it as `<dump>.ledger.key`, and
-`restore.sh` installs it at the path the server reads (the configured
-`AGHUB_LEDGER_KEY_FILE`, else the default; the old key is kept as
-`<path>.pre-restore`), or set `LEDGER_KEY=<path>`. Both scripts need an image
-that has `aghub check-ledger-key`; `restore.sh` exits without changing anything
-if the image is older (rebuild it first). `restore.sh` stages
+`restore.sh` keeps the server's current key when it already matches the
+backup; otherwise it installs the sidecar (or `LEDGER_KEY=<path>`) at the path
+the server reads (`AGHUB_LEDGER_KEY_FILE`, else the default), keeping the old
+key as `<path>.pre-restore`. That path must be a regular file on the `/data`
+volume; for a bind-mounted key or one outside `/data`, put the backup's key at
+the source yourself and rerun. Both scripts need an image that has
+`aghub check-ledger-key`: `restore.sh` exits without changing anything on an
+older image, and `backup.sh` fails (writing no dump) if the database has a
+ledger but the image can't report its key. Rebuild first. `restore.sh` stages
 the dump and checks the key against its signed checkpoints first
 (`aghub check-ledger-key`); if no matching key is available it aborts and
 leaves the live database untouched. Store the key
