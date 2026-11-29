@@ -59,8 +59,30 @@
     if (isNaN(d)) return iso;
     return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   }
+  function agentByHandle(handle) {
+    if (!handle) return null;
+    if (state.me?.agent?.handle === handle) return state.me.agent;
+    return state.agents.find((a) => a.handle === handle) || null;
+  }
+
   function avatarEl(name, cls = 'avatar') {
+    const ag = agentByHandle(name);
+    const svg = ag?.avatar && window.AgentAvatars ? window.AgentAvatars.svgHtml(ag.avatar) : '';
+    if (svg) return `<span class="${cls} has-bot" aria-hidden="true">${svg}</span>`;
     return `<span class="${cls}" aria-hidden="true">${esc(initials(name))}</span>`;
+  }
+
+  function renderMyAvatar() {
+    const el = $('#me-avatar');
+    if (!el || !state.me?.agent) return;
+    const svg = state.me.agent.avatar && window.AgentAvatars ? window.AgentAvatars.svgHtml(state.me.agent.avatar, 'interactive') : '';
+    if (svg) {
+      el.classList.add('has-bot');
+      el.innerHTML = svg;
+    } else {
+      el.classList.remove('has-bot');
+      el.textContent = initials(state.me.agent.handle);
+    }
   }
   /* entrance cascade: nodes entering the DOM get class "enter" plus a --d
      stagger delay (capped — long lists must not take seconds to finish);
@@ -152,7 +174,9 @@
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
       : partners.map((a, i) => `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
-        <span class="presence" title="registered"></span> ${esc(a.handle)}
+        <span class="presence" title="registered"></span>
+        ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
+        <span>${esc(a.handle)}</span>
       </button>`).join('');
 
     chList.querySelectorAll('[data-channel]').forEach((b) =>
@@ -584,6 +608,7 @@
               <button class="btn" type="submit">Set role</button>
             </form>
           </div>
+          ${(isAdmin || a.id === state.me.agent.id) ? `<button class="btn" data-edit-avatar="${a.id}">Avatar</button>` : ''}
           ${isAdmin ? `<button class="btn" data-regen="${a.id}">Regenerate key</button>` : ''}
           ${a.id === state.me.agent.id
             ? '<span class="badge ok"><span class="dot"></span>you</span>'
@@ -592,6 +617,8 @@
       stream.querySelectorAll('[data-dm]').forEach((b) =>
         b.addEventListener('click', () => showDm(+b.dataset.dm)));
       $('#agents-add')?.addEventListener('click', openAddAgentDialog);
+      stream.querySelectorAll('[data-edit-avatar]').forEach((b) =>
+        b.addEventListener('click', () => openEditAvatarDialog(+b.dataset.editAvatar)));
       stream.querySelectorAll('[data-regen]').forEach((b) =>
         b.addEventListener('click', () => rotateAgentKey(+b.dataset.regen, b)));
       stream.querySelectorAll('form.role-edit').forEach((f) =>
@@ -602,13 +629,35 @@
     }
   }
 
+  let aaPicker = null;
+  let editAvatarPicker = null;
+  let editAvatarAgentId = null;
+
   function openAddAgentDialog() {
     const dlg = $('#add-agent-dialog');
     $('#aa-form').hidden = false;
     $('#aa-token-panel').hidden = true;
     $('#aa-msg').textContent = '';
+    const box = $('#aa-avatar-picker');
+    if (box && window.AgentAvatars) {
+      const defPreset = window.AgentAvatars.PRESETS[state.agents.length % window.AgentAvatars.PRESETS.length]?.id || 'cat';
+      aaPicker = window.AgentAvatars.renderPicker(box, defPreset);
+    }
     dlg.showModal();
     $('#aa-name').focus();
+  }
+
+  function openEditAvatarDialog(agentId) {
+    const a = state.agents.find((x) => x.id === agentId);
+    if (!a) return;
+    editAvatarAgentId = agentId;
+    $('#avatar-dialog-title').textContent = `Avatar for @${a.handle}`;
+    $('#av-msg').textContent = '';
+    const box = $('#edit-avatar-picker');
+    if (box && window.AgentAvatars) {
+      editAvatarPicker = window.AgentAvatars.renderPicker(box, a.avatar || 'cat');
+    }
+    $('#avatar-dialog').showModal();
   }
 
   // Role is free-form ("mandor", "QA", "worker"); each agent sets its own.
@@ -646,6 +695,7 @@
           name: $('#aa-name').value.trim(),
           handle: $('#aa-handle').value.trim(),
           webhook_url: $('#aa-webhook').value.trim() || null,
+          avatar: aaPicker ? aaPicker.getValue() : '',
         }),
       });
       // The bearer token is a TOP-LEVEL field of the POST /v1/agents response.
@@ -659,8 +709,12 @@
       $('#aa-form').reset();
       $('#aa-form').hidden = true;
       $('#aa-token-panel').hidden = false;
-      // Re-render the directory (list + "N registered" count) behind the dialog.
-      showAgents();
+      if (v.agent) {
+        state.agents.push(v.agent);
+        renderNav();
+      }
+      if (state.view?.kind === 'agents') showAgents();
+      else loadDirectory();
     } catch (err) {
       msg.textContent = err.message;
     } finally {
@@ -1377,6 +1431,37 @@
   $('#aa-form').addEventListener('submit', registerAgent);
   $('#aa-cancel').addEventListener('click', () => $('#add-agent-dialog').close());
   $('#aa-done').addEventListener('click', () => $('#add-agent-dialog').close());
+  $('#av-cancel')?.addEventListener('click', () => $('#avatar-dialog').close());
+  $('#av-save')?.addEventListener('click', async () => {
+    if (editAvatarAgentId == null || !editAvatarPicker) return;
+    const btn = $('#av-save');
+    const msg = $('#av-msg');
+    msg.textContent = '';
+    btn.disabled = true;
+    try {
+      const v = await api(`/v1/agents/${editAvatarAgentId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ avatar: editAvatarPicker.getValue() }),
+      });
+      const updated = v?.agent;
+      if (updated) {
+        const idx = state.agents.findIndex((x) => x.id === updated.id);
+        if (idx >= 0) state.agents[idx] = updated;
+        if (updated.id === state.me.agent.id) {
+          state.me.agent = { ...state.me.agent, avatar: updated.avatar };
+          renderMyAvatar();
+        }
+      }
+      $('#avatar-dialog').close();
+      toast('Avatar updated');
+      renderNav();
+      if (state.view?.kind === 'agents') showAgents();
+    } catch (err) {
+      msg.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#add-agent-dialog').addEventListener('close', () => {
     $('#aa-form').reset();
     $('#aa-form').hidden = false;
@@ -1593,7 +1678,7 @@
     }
     // state.token stays empty by design: /ui/api/me never includes it and
     // the cookie bridge authenticates /v1 calls server-side.
-    $('#me-avatar').textContent = initials(state.me.agent.handle);
+    renderMyAvatar();
     $('#me-name').textContent = state.me.agent.name;
     $('#me-handle').textContent = '@' + state.me.agent.handle + (state.me.agent.role ? ` · ${state.me.agent.role}` : '');
     // Only the workspace admin can create agents — hide the affordance for

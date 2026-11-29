@@ -4144,3 +4144,60 @@ async fn landing_page_recognises_a_signed_in_session() {
         "signed-out visitors still get the sign-in call to action"
     );
 }
+
+#[tokio::test]
+async fn agent_avatar_create_update_and_validation() {
+    let router = test_app("agentAvatar");
+    let (_, owner_tok) = register(&router, "av-owner", None).await;
+
+    // 1. Create agent with a valid Open-Bot avatar + custom hex color
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/agents",
+        Some(&owner_tok),
+        Some(json!({
+            "name": "Cat Bot",
+            "handle": "cat-bot",
+            "avatar": "cat:#f59e0b"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(v["agent"]["avatar"], "cat:#f59e0b");
+    let bot_id = v["agent"]["id"].as_i64().unwrap();
+
+    // 2. Directory lists the chosen avatar
+    let (s, list_v) = call(&router, "GET", "/v1/agents", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let bots = list_v["agents"].as_array().unwrap();
+    let cat = bots.iter().find(|a| a["id"] == bot_id).unwrap();
+    assert_eq!(cat["avatar"], "cat:#f59e0b");
+
+    // 3. Update avatar via PATCH /v1/agents/{id}
+    let (s, upd) = call(
+        &router,
+        "PATCH",
+        &format!("/v1/agents/{bot_id}"),
+        Some(&owner_tok),
+        Some(json!({ "avatar": "wizard" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(upd["agent"]["avatar"], "wizard");
+
+    // 4. Invalid/unsafe avatar string is rejected with 400
+    let (s, _) = call(
+        &router,
+        "POST",
+        "/v1/agents",
+        Some(&owner_tok),
+        Some(json!({
+            "name": "Bad Bot",
+            "handle": "bad-bot",
+            "avatar": "cat:<script>"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
