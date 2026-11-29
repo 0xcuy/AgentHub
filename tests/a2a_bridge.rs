@@ -209,6 +209,7 @@ async fn message_send_creates_dm_task_and_syncs_completion() {
     let (_owner_id, owner) = signup(&app, "a2a-sync-owner").await;
     let (_caller_id, caller) = add_agent(&app, &owner, "a2a-caller").await;
     let (target_id, target) = add_agent(&app, &owner, "a2a-worker").await;
+    let (_outsider_id, outsider) = add_agent(&app, &owner, "a2a-outsider").await;
 
     let task = create_a2a_task(
         &app,
@@ -251,6 +252,37 @@ async fn message_send_creates_dm_task_and_syncs_completion() {
     assert_eq!(tasks["tasks"][0]["id"], hub_task_id);
     assert_eq!(tasks["tasks"][0]["assigned_to"], target_id);
     assert_eq!(tasks["tasks"][0]["status"], "open");
+    assert!(
+        !tasks["tasks"][0]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Review the protocol bridge implementation"),
+        "A2A task description leaks private request text"
+    );
+
+    let (status, outsider_tasks) = call(&app, "GET", "/v1/tasks", Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !outsider_tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == hub_task_id),
+        "A2A-linked task visible to nonparticipant"
+    );
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{hub_task_id}/claim"),
+        Some(&outsider),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "outsider must not steal targeted assignment"
+    );
 
     let (status, v) = call(
         &app,
@@ -379,6 +411,39 @@ async fn high_risk_message_is_gated_then_approval_dispatches() {
         dms["messages"].as_array().unwrap().len(),
         1,
         "approved task did not create DM"
+    );
+    let hub_task_id = v["result"]["metadata"]["hubTaskId"].as_i64().unwrap();
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{hub_task_id}/claim"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{hub_task_id}/complete"),
+        Some(&target),
+        Some(json!({ "proof_summary": "approved work proof" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, completed) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({ "id": task["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["result"]["status"]["state"], "completed");
+    assert_eq!(
+        completed["result"]["artifacts"][0]["parts"][0]["text"],
+        "approved work proof"
     );
 
     // A rejected approval becomes a failed A2A task instead of dispatching.
@@ -577,6 +642,43 @@ async fn cancel_and_standard_json_rpc_errors() {
         .find(|t| t["id"] == hub_task_id)
         .unwrap();
     assert_eq!(hub["status"], "blocked");
+
+    let finished = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-error-worker",
+        "safe finish before cancel",
+    )
+    .await;
+    let finished_hub = finished["metadata"]["hubTaskId"].as_i64().unwrap();
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{finished_hub}/claim"),
+        Some(&_target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{finished_hub}/complete"),
+        Some(&_target),
+        Some(json!({ "proof_summary": "finished proof" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/cancel", json!({ "id": finished["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32002, "completed cancel: {v}");
 
     let (status, v) = call(
         &app,

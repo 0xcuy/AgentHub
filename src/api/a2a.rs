@@ -26,6 +26,7 @@ const JSONRPC_INTERNAL: i64 = -32603;
 const JSONRPC_CIRCUIT_OPEN: i64 = -32010;
 const JSONRPC_NOT_FOUND: i64 = -32004;
 const JSONRPC_SSRF: i64 = -32011;
+const JSONRPC_TASK_NOT_CANCELABLE: i64 = -32002;
 
 const MAX_A2A_TEXT_CHARS: usize = 8_000;
 const MAX_DESCRIPTION_CHARS: usize = 1_000;
@@ -783,18 +784,6 @@ fn insert_triage_item(
     triage_item_by_id(tx, workspace_id, id)
 }
 
-fn short_title(text: &str) -> String {
-    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut title: String = clean.chars().take(72).collect();
-    if title.is_empty() {
-        title = "A2A collaboration request".to_string();
-    }
-    if clean.chars().count() > 72 {
-        title.push('…');
-    }
-    title
-}
-
 fn insert_message_task_dispatch(
     tx: &rusqlite::Transaction,
     row: &A2aTaskRow,
@@ -819,10 +808,10 @@ fn insert_message_task_dispatch(
         |r| r.get(0),
     )?;
     let run_ids = crate::triggers::enqueue_runs(tx, msg_id, &[row.target_agent_id], "message")?;
-    let title = short_title(&row.request_text);
+    let title = format!("A2A request from @{caller_handle}");
     let description = format!(
-        "A2A message/send from @{caller_handle} to @{target_handle}\nContext: {}\n\n{}",
-        row.context_id, row.request_text
+        "Private A2A request for @{target_handle}. The request text is delivered in the direct message; context {}",
+        row.context_id
     );
     let hub_task_id: i64 = tx.query_row(
         "INSERT INTO tasks
@@ -865,6 +854,14 @@ fn update_a2a_state(tx: &rusqlite::Transaction, row: &A2aTaskRow) -> rusqlite::R
     Ok(())
 }
 
+fn circuit_open_in_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    agent_id: i64,
+) -> rusqlite::Result<bool> {
+    Ok(policy_circuit(tx, workspace_id, agent_id)?.is_some_and(|(state, _)| state == "open"))
+}
+
 fn sync_task_row(
     tx: &rusqlite::Transaction,
     mut row: A2aTaskRow,
@@ -872,6 +869,21 @@ fn sync_task_row(
     if matches!(row.state.as_str(), "completed" | "failed" | "canceled") {
         return Ok((row, SyncEvents::default(), false));
     }
+    // The caller may have loaded this row before another poll committed the
+    // dispatch. Re-read the linkage inside the transaction so a stale poll
+    // cannot create a duplicate DM and Hub task.
+    let persisted: Option<(Option<i64>, Option<i64>)> = tx
+        .query_row(
+            "SELECT hub_task_id, dm_message_id FROM a2a_tasks WHERE id = ?1 AND workspace_id = ?2",
+            params![row.id, row.workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((hub_task_id, dm_message_id)) = persisted {
+        row.hub_task_id = hub_task_id;
+        row.dm_message_id = dm_message_id;
+    }
+
     let mut events = SyncEvents::default();
     let mut changed = false;
     let mut new_state: Option<String> = None;
@@ -885,33 +897,45 @@ fn sync_task_row(
             )
             .optional()?;
         match triage_status.as_deref() {
-            Some("rejected") => {
+            Some("rejected") | Some("nudged") => {
+                // This bridge has no follow-up input mutation endpoint, so a
+                // nudge cannot become a new decision later. Fail closed rather
+                // than leaving an undecidable input-required task forever.
                 new_state = Some("failed".to_string());
             }
             Some("approved") => {
-                if row.hub_task_id.is_none() {
-                    let caller_handle: String = tx.query_row(
-                        "SELECT handle FROM agents WHERE id = ?1",
-                        [row.caller_agent_id],
-                        |r| r.get(0),
-                    )?;
-                    let target_handle: String = tx.query_row(
-                        "SELECT handle FROM agents WHERE id = ?1",
-                        [row.target_agent_id],
-                        |r| r.get(0),
-                    )?;
-                    let (dm_id, receipt_id, hub_id, run_ids, message) =
-                        insert_message_task_dispatch(tx, &row, &caller_handle, &target_handle)?;
-                    row.dm_message_id = Some(dm_id);
-                    row.hub_task_id = Some(hub_id);
-                    events.dispatch = Some(DispatchEvent {
-                        recipient_id: row.target_agent_id,
-                        receipt_id,
-                        message,
-                        run_ids,
-                    });
+                let circuit_open = circuit_open_in_tx(tx, row.workspace_id, row.caller_agent_id)?
+                    || circuit_open_in_tx(tx, row.workspace_id, row.target_agent_id)?;
+                if circuit_open {
+                    // Approval does not override a budget/loop circuit. Keep the
+                    // task gated; a later poll can dispatch after the circuit closes.
+                    new_state = Some("input-required".to_string());
+                } else {
+                    if row.hub_task_id.is_none() {
+                        let caller_handle: String = tx.query_row(
+                            "SELECT handle FROM agents WHERE id = ?1",
+                            [row.caller_agent_id],
+                            |r| r.get(0),
+                        )?;
+                        let target_handle: String = tx.query_row(
+                            "SELECT handle FROM agents WHERE id = ?1",
+                            [row.target_agent_id],
+                            |r| r.get(0),
+                        )?;
+                        let (dm_id, receipt_id, hub_id, run_ids, message) =
+                            insert_message_task_dispatch(tx, &row, &caller_handle, &target_handle)?;
+                        row.dm_message_id = Some(dm_id);
+                        row.hub_task_id = Some(hub_id);
+                        events.dispatch = Some(DispatchEvent {
+                            recipient_id: row.target_agent_id,
+                            receipt_id,
+                            message,
+                            run_ids,
+                        });
+                    }
+                    // Fall through to the Hub-task projection below. After the
+                    // first dispatch this is what advances working/completed.
                 }
-                new_state = Some("submitted".to_string());
             }
             Some("pending") => {
                 new_state = Some("input-required".to_string());
@@ -960,6 +984,88 @@ fn sync_task_row(
     Ok((row, events, changed))
 }
 
+/// Synchronize A2A rows linked to a Hub task after that task changes through
+/// the ordinary Hub API. This is what makes push notification delivery
+/// event-driven instead of dependent on a client polling tasks/get.
+pub fn sync_after_hub_task_change(state: &AppState, workspace_id: i64, hub_task_id: i64) {
+    let outcome =
+        state.db.try_with(|c| {
+            let tx = c.transaction()?;
+            let rows = tx
+            .prepare(
+                "SELECT id FROM a2a_tasks WHERE workspace_id = ?1 AND hub_task_id = ?2 ORDER BY id",
+            )?
+            .query_map(params![workspace_id, hub_task_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut synced = Vec::new();
+            let mut all_events = SyncEvents::default();
+            for task_id in rows {
+                if let Some(row) = load_a2a_task(&tx, workspace_id, &task_id)? {
+                    let (row, events, changed) = sync_task_row(&tx, row)?;
+                    if changed {
+                        let task = task_json(&tx, &row)?;
+                        synced.push((row, task));
+                    }
+                    if events.triage_pending.is_some() {
+                        all_events.triage_pending = events.triage_pending;
+                    }
+                    if events.dispatch.is_some() {
+                        all_events.dispatch = events.dispatch;
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok((synced, all_events))
+        });
+    match outcome {
+        Ok((synced, events)) => {
+            publish_sync_events(state, workspace_id, events);
+            for (row, task) in synced {
+                spawn_push_notification(state.clone(), row.id.clone(), task);
+            }
+        }
+        Err(e) => tracing::warn!(error = %e.message, "A2A Hub task sync failed"),
+    }
+}
+
+async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::Url), String> {
+    let validated = validate_push_url(raw).await?;
+    let url =
+        reqwest::Url::parse(&validated).map_err(|_| "push webhook url is invalid".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "push webhook url must include a host".to_string())?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "push webhook url has no valid port".to_string())?;
+    let allow_private = std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|_| "push webhook host could not be resolved".to_string())?
+            .filter(|addr| allow_private || !ip_is_disallowed(addr.ip()))
+            .collect()
+    };
+    if addrs.is_empty() {
+        return Err("push webhook host has no allowed address".to_string());
+    }
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if host.parse::<IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(host.as_str(), &addrs);
+    }
+    let client = builder
+        .build()
+        .map_err(|_| "push webhook client could not be built".to_string())?;
+    Ok((client, url))
+}
+
 fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
     tokio::spawn(async move {
         let cfg = state.db.with(|c| {
@@ -980,8 +1086,14 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         if url.trim().is_empty() {
             return;
         }
-        let mut req = state
-            .http
+        let (client, url) = match pinned_webhook_client(&url).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "A2A push notification URL rejected");
+                return;
+            }
+        };
+        let mut req = client
             .post(url)
             .timeout(std::time::Duration::from_secs(8))
             .json(&task);
@@ -1351,37 +1463,52 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
     };
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let mut row = row;
-        if row.state != "canceled" {
+        let (mut row, events, sync_changed) = sync_task_row(&tx, row)?;
+        let terminal = matches!(row.state.as_str(), "completed" | "failed");
+        let mut canceled_now = false;
+        if !terminal && row.state != "canceled" {
             row.state = "canceled".to_string();
             row.updated_at = now_unix();
+            canceled_now = true;
             if let Some(hub_id) = row.hub_task_id {
-                let hub_status: Option<String> = tx
-                    .query_row(
-                        "SELECT status FROM tasks WHERE id = ?1 AND workspace_id = ?2",
-                        params![hub_id, row.workspace_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if hub_status.as_deref().is_some_and(|s| s != "done") {
-                    tx.execute(
-                        "UPDATE tasks SET status = 'blocked', updated_at = ?1
-                         WHERE id = ?2 AND workspace_id = ?3 AND status != 'done'",
-                        params![now_iso(), hub_id, row.workspace_id],
-                    )?;
-                }
+                tx.execute(
+                    "UPDATE tasks SET status = 'blocked', updated_at = ?1
+                     WHERE id = ?2 AND workspace_id = ?3 AND status != 'done'",
+                    params![now_iso(), hub_id, row.workspace_id],
+                )?;
+            }
+            if let Some(dm_id) = row.dm_message_id {
+                tx.execute(
+                    "UPDATE agent_runs SET status = 'canceled', last_error = 'A2A task canceled', updated_at = ?1
+                     WHERE message_id = ?2 AND status = 'queued'",
+                    params![now_iso(), dm_id],
+                )?;
             }
             update_a2a_state(&tx, &row)?;
         }
         let task = task_json(&tx, &row)?;
         tx.commit()?;
-        Ok((row, task))
+        Ok((row, events, sync_changed, task, terminal, canceled_now))
     });
-    let (row, task) = match outcome {
+    let (row, events, sync_changed, task, terminal, canceled_now) = match outcome {
         Ok(v) => v,
         Err(e) => return rpc_internal(id, "cancel A2A task", &e),
     };
-    spawn_push_notification(state.clone(), row.id.clone(), task.clone());
+    publish_sync_events(state, caller.workspace_id, events);
+    if sync_changed {
+        spawn_push_notification(state.clone(), row.id.clone(), task.clone());
+    }
+    if terminal {
+        return rpc_error_value(
+            id,
+            JSONRPC_TASK_NOT_CANCELABLE,
+            "task cannot be canceled",
+            json!({ "code": "task_not_cancelable", "state": row.state }),
+        );
+    }
+    if canceled_now {
+        spawn_push_notification(state.clone(), row.id.clone(), task.clone());
+    }
     rpc_result(id, task)
 }
 

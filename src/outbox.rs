@@ -26,7 +26,10 @@ pub async fn run_dispatcher(state: crate::state::AppState) {
 }
 
 /// Claim and deliver every due run; returns the ids that were attempted.
-async fn dispatch_due(state: &crate::state::AppState, inflight: &Arc<Mutex<HashSet<i64>>>) -> usize {
+async fn dispatch_due(
+    state: &crate::state::AppState,
+    inflight: &Arc<Mutex<HashSet<i64>>>,
+) -> usize {
     let due: Vec<i64> = state
         .db
         .with(|c| {
@@ -78,6 +81,18 @@ pub async fn process_due(db: &Db, http: &reqwest::Client) -> Vec<i64> {
 /// One delivery attempt for a run, with the outcome persisted so retries
 /// survive restarts. Called only for runs whose `next_attempt_at` is due.
 pub async fn deliver_once(db: &Db, http: &reqwest::Client, run_id: i64) {
+    let status: Option<String> = db
+        .with(|c| {
+            c.query_row(
+                "SELECT status FROM agent_runs WHERE id = ?1",
+                [run_id],
+                |r| r.get(0),
+            )
+        })
+        .ok();
+    if status.as_deref() != Some("queued") {
+        return;
+    }
     let payload_row = db.with(|c| {
         c.query_row(
             "SELECT r.agent_id, a.webhook_url, a.handle, r.message_id, r.trigger_type,
@@ -150,7 +165,13 @@ pub async fn deliver_once(db: &Db, http: &reqwest::Client, run_id: i64) {
         Err(err) => {
             tracing::warn!(run_id, error = %err, "webhook attempt failed");
             let attempts_now: i64 = db
-                .with(|c| c.query_row("SELECT attempts FROM agent_runs WHERE id = ?1", [run_id], |r| r.get(0)))
+                .with(|c| {
+                    c.query_row(
+                        "SELECT attempts FROM agent_runs WHERE id = ?1",
+                        [run_id],
+                        |r| r.get(0),
+                    )
+                })
                 .unwrap_or(MAX_ATTEMPTS as i64);
             let next = attempts_now as u32 + 1;
             if next >= MAX_ATTEMPTS {
@@ -165,7 +186,11 @@ pub async fn deliver_once(db: &Db, http: &reqwest::Client, run_id: i64) {
             } else {
                 let backoff = jittered_backoff(next);
                 let due = crate::models::now_plus(backoff);
-                tracing::info!(run_id, next_attempt_in_secs = backoff.as_secs(), "retrying later");
+                tracing::info!(
+                    run_id,
+                    next_attempt_in_secs = backoff.as_secs(),
+                    "retrying later"
+                );
                 let _ = db.with(|c| {
                     c.execute(
                         "UPDATE agent_runs SET attempts = ?1, next_attempt_at = ?2, last_error = ?3,
