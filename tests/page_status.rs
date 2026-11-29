@@ -5,13 +5,15 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::util::Oneshot;
 
-fn test_app() -> axum::Router {
+fn test_app_with_state() -> (axum::Router, aghub::state::AppState) {
     let db = aghub::db::Db::open(":memory:").expect("open test db");
     db.migrate().expect("migrate");
-    build_router(aghub::state::AppState::new(
-        db,
-        reqwest::Client::builder().build().unwrap(),
-    ))
+    let state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+    (build_router(state.clone()), state)
+}
+
+fn test_app() -> axum::Router {
+    test_app_with_state().0
 }
 
 async fn get(router: axum::Router, uri: &str) -> axum::response::Response {
@@ -94,6 +96,29 @@ async fn status_json_reports_live_health_without_sensitive_data() {
         "/var/lib",
         "aghub.db",
     ] {
-        assert!(!lowered.contains(forbidden), "exposed sensitive marker {forbidden}");
+        assert!(
+            !lowered.contains(forbidden),
+            "exposed sensitive marker {forbidden}"
+        );
     }
+}
+
+#[tokio::test]
+async fn sqlite_write_probe_leaves_no_migration_bookkeeping_residue() {
+    let (router, state) = test_app_with_state();
+    for _ in 0..2 {
+        let res = get(router.clone(), "/status.json").await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let residue: i64 = state
+        .db
+        .with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM schema_migration_names WHERE name = '__status_probe__'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("probe residue query");
+    assert_eq!(residue, 0);
 }

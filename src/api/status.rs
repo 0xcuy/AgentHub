@@ -4,6 +4,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use rusqlite::TransactionBehavior;
 use serde_json::json;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -21,6 +22,20 @@ fn started_at() -> &'static (Instant, String) {
     STARTED_AT.get_or_init(|| (Instant::now(), Utc::now().to_rfc3339()))
 }
 
+/// Read the database as required by the public contract, then prove the WAL
+/// can still accept writes. The write is rolled back, so the probe does not
+/// mutate migration bookkeeping, but SQLite still has to acquire the write
+/// lock and append the frame that a full or read-only database cannot write.
+fn probe_sqlite(conn: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.query_row("SELECT 1", [], |_| Ok(()))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO schema_migration_names (name) VALUES ('__status_probe__')",
+        [],
+    )?;
+    tx.rollback()
+}
+
 pub async fn page() -> Response {
     (
         [
@@ -35,7 +50,10 @@ pub async fn page() -> Response {
 pub async fn script() -> Response {
     (
         [
-            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
             (header::CACHE_CONTROL, "no-cache"),
         ],
         STATUS_JS,
@@ -45,10 +63,7 @@ pub async fn script() -> Response {
 
 pub async fn json(State(state): State<AppState>) -> Response {
     let db_started = Instant::now();
-    let db_ok = state
-        .db
-        .with(|conn| conn.query_row("SELECT 1", [], |_| Ok(())))
-        .is_ok();
+    let db_ok = state.db.with(probe_sqlite).is_ok();
     let db_latency_ms = db_started.elapsed().as_secs_f64() * 1000.0;
     let started = started_at();
     let uptime_seconds = started.0.elapsed().as_secs();
