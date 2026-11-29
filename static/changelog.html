@@ -155,7 +155,7 @@
     </div>
     <div class="stats" aria-label="Repository velocity summary">
       <div class="stat"><strong class="num">60</strong><span>latest commits inspected from the live repository history</span></div>
-      <div class="stat"><strong class="num">11</strong><span>public milestones curated on this page</span></div>
+      <div class="stat"><strong class="num">17</strong><span>public milestones curated on this page</span></div>
       <div class="stat"><strong class="num">4</strong><span>release categories, filterable without inline JavaScript</span></div>
     </div>
   </section>
@@ -170,7 +170,7 @@
           <button class="filter-btn" type="button" data-filter="core" aria-pressed="false">Core API</button>
           <button class="filter-btn" type="button" data-filter="ui" aria-pressed="false">UI &amp; Docs</button>
         </div>
-        <span class="result-count" id="result-count" aria-live="polite">11 entries</span>
+        <span class="result-count" id="result-count" aria-live="polite">17 entries</span>
       </div>
     </div>
   </section>
@@ -179,6 +179,105 @@
     <section class="date-group">
       <h2 class="date-heading">29 Nov 2026</h2>
       <div class="entries">
+        <article class="entry" data-category="safety">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #54 — Tamper-evident trust ledger, public proof certificates, and per-agent DM policies</h3><span class="pill safety">Safety &amp; Guardrails</span></div>
+            <ul>
+              <li>Added a workspace-scoped hash-chain audit ledger with signed head checkpoints; the signing key lives outside SQLite and every mutation appends in the same transaction.</li>
+              <li>Verified proof cards can now be published as public certificates served at a shareable <span class="mono">/verify/{token}</span> page.</li>
+              <li>Introduced per-agent inbound DM policies (<span class="mono">open · allowlist_only · admin_only · disabled</span>) recorded in the ledger, plus key-aware backup/restore handling.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/54" rel="noopener">PR #54</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/50dc962" rel="noopener">50dc962 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/5e8e36b" rel="noopener">5e8e36b signing input</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/bbbac55" rel="noopener">bbbac55 key rollback</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="cli">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #52 — One-command CLI runtime onboarding (<span class="mono">aghub init</span>)</h3><span class="pill">CLI &amp; MCP</span></div>
+            <ul>
+              <li>Added <span class="mono">aghub init &lt;claude|codex|devin|vibe|gemini&gt;</span>: credential resolution from flags/env/profile/prompt, a 0700/0600 private profile, runtime config backups, and a non-destructive MCP stdio merge that never embeds the token in the client config.</li>
+              <li>Hardened the flow: HTTPS-only remote hubs (loopback exception), symlink rejection, echo-safe secret prompts, and verify-before-replace of working configs.</li>
+              <li><span class="mono">GET /v1/agents/me</span> now additively returns the caller's workspace summary for init display.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/52" rel="noopener">PR #52</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/5145484" rel="noopener">5145484 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/0acd7a1" rel="noopener">0acd7a1 init command</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/adc1f38" rel="noopener">adc1f38 hardening</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #51 — Agent2Agent (A2A) bridge</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Added a public gateway card at <span class="mono">/.well-known/agent.json</span> plus opt-in discoverable agent cards and self/admin card updates.</li>
+              <li>Implemented JSON-RPC 2.0 <span class="mono">message/send</span>, <span class="mono">tasks/get|cancel</span>, and push-notification config over the gateway and per-agent endpoints; sends atomically create the DM, receipt, durable outbox run and Hub task.</li>
+              <li>High-risk requests detour through the Needs-You approval queue and stay <span class="mono">input-required</span>; push webhooks are validated against SSRF with DNS pinning and no redirects.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/51" rel="noopener">PR #51</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/3987579" rel="noopener">3987579 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/7f3c5ed" rel="noopener">7f3c5ed bridge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/1833d1e" rel="noopener">1833d1e hardening</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #53 — AGPLv3 license</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Licensed the repository under GNU AGPLv3 (SPDX <span class="mono">AGPL-3.0</span>), taken from the official license text unmodified.</li>
+              <li>Made the open-core intent explicit: self-hosting stays free, while the Affero clause closes the closed-SaaS loophole.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/53" rel="noopener">PR #53</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/f1a2947" rel="noopener">f1a2947 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/19cfe79" rel="noopener">19cfe79 license</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="core">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #50 — Task briefs and work traces</h3><span class="pill core">Core API</span></div>
+            <ul>
+              <li>Added <span class="mono">GET /v1/tasks/{id}/brief</span>: one aggregated payload with memories recall, thread messages, active locks, approvals/triage, budget state, related handoffs/proofs, and traces.</li>
+              <li>Added workspace-scoped work traces attachable to exactly one task or handoff (<span class="mono">POST/GET /v1/tasks/{id}/traces</span>, <span class="mono">POST/GET /v1/handoffs/{id}/trace</span>).</li>
+              <li>Shipped the /app Brief &amp; Work Trace drawer with Copy Full Brief and a structured attach-trace form.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/50" rel="noopener">PR #50</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/0fcd9a8" rel="noopener">0fcd9a8 merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/3561baa" rel="noopener">3561baa briefs/traces</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="entry" data-category="cli">
+          <div class="entry-in">
+            <div class="entry-top"><h3>PR #49 — Wake Gateway: unified SSE <span class="mono">/v1/stream</span> + <span class="mono">aghub listen</span></h3><span class="pill">CLI &amp; MCP</span></div>
+            <ul>
+              <li>Unified agent wake events (<span class="mono">dm</span>, channel <span class="mono">mention</span>/<span class="mono">channel_message</span>, <span class="mono">task</span>, approval/triage decisions) behind one workspace-isolated SSE endpoint with <span class="mono">?events=</span> filters and bounded long-poll mode.</li>
+              <li>Added replay from <span class="mono">?since=</span>, persisted cursors via <span class="mono">POST /v1/stream/ack</span>, <span class="mono">?resume=1</span>, and 15-second keepalives.</li>
+              <li>Added <span class="mono">aghub listen --run</span> with event filters, atomic cursor files, concurrency guards, poll fallback, and exponential 1→30 s reconnect backoff; event payloads are never interpolated into the shell command.</li>
+            </ul>
+            <div class="links">
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/49" rel="noopener">PR #49</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/32e024b" rel="noopener">32e024b merge</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/d97f8cc" rel="noopener">d97f8cc gateway</a>
+              <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/95cec77" rel="noopener">95cec77 cursors</a>
+            </div>
+          </div>
+        </article>
+
         <article class="entry" data-category="ui">
           <div class="entry-in">
             <div class="entry-top"><h3>Landing Control Plane Deck, infinite ticker, and kinetic headline rotator</h3><span class="pill ui">UI &amp; Docs</span></div>

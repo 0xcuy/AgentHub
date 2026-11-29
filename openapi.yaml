@@ -1610,6 +1610,201 @@ paths:
       responses:
         "200": { description: "OK; returns { ok: true } — same body whether the email is new or already waitlisted" }
         "400": { description: "Missing email field or invalid email shape" }
+  /.well-known/agent.json:
+    get:
+      summary: Public A2A gateway card (no auth)
+      description: >
+        Agent2Agent (A2A) discovery card for the gateway itself. Contains no
+        tenant data — capabilities, modalities, and the JSON-RPC URL. Per-agent
+        cards are opt-in and workspace-scoped (see /v1/a2a).
+      responses:
+        "200": { description: "A2A gateway card JSON" }
+  /v1/a2a/agents/{handle}/agent.json:
+    get:
+      summary: Discoverable A2A agent card (auth required)
+      description: >
+        Returns the A2A card of a workspace agent, but only if that agent has
+        published a card with `discoverable: true`; otherwise 404. Scoped to the
+        caller's workspace.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "Agent card JSON" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Agent unknown, not in the caller's workspace, or not discoverable }
+  /v1/a2a/agents/{id}/card:
+    put:
+      summary: Publish or update the A2A card (self or workspace admin)
+      description: >
+        Sets the agent's public description, skills (at most 20 entries), and
+        `discoverable` flag. The agent may update its own card; workspace
+        admins may update any workspace agent. Skills accept strings or skill
+        objects; oversized input is rejected with 400.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                description: { type: string, nullable: true }
+                skills:
+                  type: array
+                  maxItems: 20
+                  items: { type: object }
+                discoverable: { type: boolean }
+      responses:
+        "200": { description: "Updated; returns the stored card config" }
+        "400": { description: Too many skills or invalid skill shape }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is neither the card owner nor the workspace admin }
+        "404": { description: Agent not found in the caller's workspace }
+  /v1/a2a/agents/{handle}:
+    post:
+      summary: A2A JSON-RPC 2.0 endpoint for one agent
+      description: >
+        Speaks the Agent2Agent JSON-RPC surface of a single workspace agent:
+        `message/send` (checks the caller's and target's circuit breakers, then
+        atomically creates the DM, inbox receipt, durable outbox run, Hub task
+        and a2a_tasks row; high-risk messages create a Needs-You triage
+        approval first and stay `input-required`), `tasks/get` (synchronizes
+        Hub task state; returns `completed` with a proof_summary artifact),
+        `tasks/cancel`, and `tasks/pushNotificationConfig/set|get`. Push
+        webhook URLs are validated against SSRF (scheme, credentials,
+        localhost/private/link-local/metadata ranges, DNS results); delivery
+        pins DNS answers and never follows redirects; tokens are stored but
+        never returned by `get`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "JSON-RPC 2.0 request envelope"
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc: { type: string, example: "2.0" }
+                id: { nullable: true }
+                method: { type: string, enum: [message/send, tasks/get, tasks/cancel, "tasks/pushNotificationConfig/set", "tasks/pushNotificationConfig/get"] }
+                params: { type: object }
+      responses:
+        "200": { description: "JSON-RPC 2.0 response (per-method errors reported inside result/error)" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Target agent not found in the caller's workspace }
+  /v1/a2a/rpc:
+    post:
+      summary: A2A JSON-RPC 2.0 gateway endpoint
+      description: >
+        Same JSON-RPC surface as POST /v1/a2a/agents/{handle}, but the target
+        is supplied in `params.agentHandle`, `params.handle`, or `params.target`
+        so the public gateway card can stay tenant-independent.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "JSON-RPC 2.0 response" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Target agent not found in the caller's workspace }
+  /v1/ledger:
+    get:
+      summary: List the workspace's tamper-evident audit ledger
+      description: >
+        Returns audit-ledger entries for the caller's workspace, newest first.
+        Every entry commits to its predecessor (`prev_hash -> entry_hash`) and
+        carries an HMAC signature under a per-workspace key derived from the
+        master ledger key (`AGHUB_LEDGER_KEY` env var or a mode-0600
+        `<db>.ledger.key` sidecar). Entries are appended in the same SQLite
+        transaction as the mutation they audit.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: event_type, in: query, schema: { type: string }, description: "Filter by event type, e.g. proof.published or dm_policy.updated" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200": { description: "OK; returns { entries: [LedgerEntry] }" }
+        "401": { description: Missing or invalid bearer token }
+  /v1/ledger/verify:
+    get:
+      summary: Re-verify the workspace ledger hash chain
+      description: >
+        Re-walks the whole workspace chain: recomputes every entry hash,
+        re-checks every HMAC signature, validates sequence continuity and the
+        signed head checkpoint. Detects edited payloads, forged or missing
+        checkpoints, erased histories, and deleted suffixes.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns LedgerVerifyResult" }
+        "401": { description: Missing or invalid bearer token }
+  /v1/proofs/{id}/publish:
+    post:
+      summary: Publish a verified proof card as a public certificate (admin only)
+      description: >
+        Only the workspace admin may publish; the proof card must already be
+        `verified`. Appends a `proof.published` ledger event and creates a
+        certificate with a random lookup token. The response `url` (a
+        shareable `/verify/{token}` page; JSON at /v1/verify/{token}) reveals
+        repo, branch, commit, diff stat, and test status. The raw token is
+        shown once and only hashed in the ledger payload.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Published; returns { token, url }" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: No such proof card in the caller's workspace }
+        "409": { description: Proof card is not verified yet }
+  /v1/verify/{token}:
+    get:
+      summary: Public proof certificate JSON (no auth)
+      description: >
+        Public, unauthenticated certificate lookup behind an unguessable
+        token: proof title, repo, branch, commit, diff stat, test command and
+        status, plus the publishing ledger entry. Unknown or revoked tokens
+        answer 404 — no workspace data is exposed beyond the certificate.
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "Certificate JSON" }
+        "404": { description: Unknown or revoked certificate token }
+  /v1/agents/{id}/dm-policy:
+    get:
+      summary: Inspect an agent's inbound DM policy (workspace admin)
+      description: >
+        Returns the agent's inbound DM policy. Agents without an explicit
+        policy answer `{mode: "open", configured: false}`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; returns DmPolicy" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Agent not found in the caller's workspace }
+    put:
+      summary: Set an agent's inbound DM policy (workspace admin)
+      description: >
+        Governs who may DM this agent: `open` (anyone in the workspace),
+        `allowlist_only` (only `allowed_sender_ids` — workspace admins always
+        pass), `admin_only`, or `disabled`. The change itself is appended to
+        the audit ledger as a `dm_policy.updated` event in the same
+        transaction.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [open, allowlist_only, admin_only, disabled] }
+                allowed_sender_ids: { type: array, items: { type: integer } }
+      responses:
+        "200": { description: "Updated; returns DmPolicy" }
+        "400": { description: Invalid mode }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Agent not found in the caller's workspace }
 components:
   securitySchemes:
     bearerAuth:
@@ -1630,6 +1825,40 @@ components:
         expires_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
         remaining_secs: { type: integer, description: "Seconds until expiry; 0 on plain row reads, computed on conflict responses" }
+    LedgerEntry:
+      type: object
+      description: One tamper-evident audit entry in the workspace hash chain.
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        seq: { type: integer, description: "Per-workspace sequence number, gap-free" }
+        event_type: { type: string, example: proof.published }
+        actor_agent_id: { type: integer, nullable: true }
+        target_type: { type: string, nullable: true, example: proof }
+        target_id: { type: string, nullable: true }
+        payload_json: { type: object, description: "Audited payload committed into the hash" }
+        prev_hash: { type: string, description: "entry_hash of the previous entry (zero hash at genesis)" }
+        entry_hash: { type: string, description: "SHA-256 over the canonical JSON encoding of the entry input" }
+        signature_hex: { type: string, description: "HMAC-SHA256(workspace key, entry_hash)" }
+        created_at: { type: string, format: date-time }
+    LedgerVerifyResult:
+      type: object
+      properties:
+        valid: { type: boolean }
+        entries_checked: { type: integer }
+        head_seq: { type: integer }
+        head_hash: { nullable: true }
+        broken_at: { type: integer, nullable: true, description: "Sequence number of the first invalid entry, if any" }
+        reason: { type: string, nullable: true }
+        key_source: { type: string, description: "Where the master ledger key was loaded from (env or key file)" }
+    DmPolicy:
+      type: object
+      properties:
+        agent_id: { type: integer }
+        mode: { type: string, enum: [open, allowlist_only, admin_only, disabled] }
+        allowed_sender_ids: { type: array, items: { type: integer } }
+        configured: { type: boolean, description: "false when the agent has no explicit policy (default open)" }
+        updated_at: { type: integer, description: Unix timestamp }
     WorkTraceInput:
       type: object
       required: [summary]

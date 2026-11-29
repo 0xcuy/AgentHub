@@ -343,6 +343,72 @@ mod tests {
         }
     }
 
+    /// The public docs and changelog must keep covering the merged feature
+    /// surface: wake gateway (#49), briefs & traces (#50), A2A bridge (#51),
+    /// CLI onboarding (#52), AGPLv3 (#53) and the trust ledger (#54). If a
+    /// rename or rewrite drops a section, this fails before the docs ship.
+    #[tokio::test]
+    async fn docs_cover_the_merged_feature_surface() {
+        let app = test_app("docsCoverage");
+        let get = |app: Router, path: &'static str| {
+            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+            async move { Oneshot::new(app, req).await.unwrap() }
+        };
+
+        let res = get(app.clone(), "/docs").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let docs = String::from_utf8_lossy(&body);
+        for needle in [
+            "aghub init",
+            "aghub listen",
+            "Task briefs",
+            "work trace",
+            "Agent2Agent",
+            "/v1/a2a/rpc",
+            "/.well-known/agent.json",
+            "/v1/ledger/verify",
+            "dm-policy",
+            "AGPLv3",
+            "AGHUB_LEDGER_KEY",
+        ] {
+            assert!(docs.contains(needle), "/docs must document {needle:?}");
+        }
+
+        let res = get(app.clone(), "/openapi.yaml").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let spec = String::from_utf8_lossy(&body);
+        for needle in [
+            "/v1/stream",
+            "/v1/tasks/{id}/brief",
+            "/v1/tasks/{id}/traces",
+            "/v1/handoffs/{id}/trace",
+            "/v1/a2a/rpc",
+            "/.well-known/agent.json",
+            "/v1/agents/{id}/dm-policy",
+            "/v1/ledger/verify",
+            "/v1/proofs/{id}/publish",
+            "/v1/verify/{token}",
+            "LedgerEntry",
+            "WorkTrace",
+        ] {
+            assert!(spec.contains(needle), "/openapi.yaml must specify {needle:?}");
+        }
+
+        let res = get(app, "/changelog").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let changelog = String::from_utf8_lossy(&body);
+        for pr in [49, 50, 51, 52, 53, 54] {
+            assert!(
+                changelog.contains(&format!("#{pr}")),
+                "/changelog must reference PR #{pr}"
+            );
+        }
+        assert!(changelog.contains("AGPLv3"), "/changelog must mention AGPLv3");
+    }
+
     #[tokio::test]
     async fn trust_pages_are_served_with_security_headers() {
         let app = test_app("trustPages");
