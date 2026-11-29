@@ -9,6 +9,14 @@ use std::net::IpAddr;
 
 pub const MAX_WEBHOOK_URL_CHARS: usize = 2_048;
 
+fn parse_host_ip(host: &str) -> Option<IpAddr> {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    literal.parse::<IpAddr>().ok()
+}
+
 pub fn ip_is_disallowed(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -67,7 +75,7 @@ pub fn validate_webhook_url_literal(raw: &str, allow_private: bool) -> Result<St
     if host == "localhost" || host.ends_with(".localhost") {
         return Err("webhook url must not target localhost".to_string());
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Some(ip) = parse_host_ip(&host) {
         if ip_is_disallowed(ip) {
             return Err(
                 "webhook url must not target a private, loopback, link-local or metadata IP"
@@ -91,7 +99,7 @@ pub async fn validate_webhook_url(raw: &str, allow_private: bool) -> Result<Stri
         .ok_or_else(|| "webhook url must include a host".to_string())?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if host.parse::<IpAddr>().is_ok() {
+    if parse_host_ip(&host).is_some() {
         return Ok(validated);
     }
     let port = url
@@ -125,18 +133,21 @@ pub async fn pinned_webhook_client(
 ) -> Result<(reqwest::Client, reqwest::Url), String> {
     let validated = validate_webhook_url(raw, allow_private).await?;
     let url = reqwest::Url::parse(&validated).map_err(|_| "webhook url is invalid".to_string())?;
-    let host = url
+    // Preserve the exact URL host for the resolver override. In particular,
+    // an absolute name ending in `.` is a different key inside reqwest's DNS
+    // resolver even though it names the same DNS host.
+    let original_host = url
         .host_str()
         .ok_or_else(|| "webhook url must include a host".to_string())?
-        .trim_end_matches('.')
         .to_ascii_lowercase();
+    let lookup_host = original_host.trim_end_matches('.').to_string();
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "webhook url has no valid port".to_string())?;
-    let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+    let addrs: Vec<std::net::SocketAddr> = if let Some(ip) = parse_host_ip(&lookup_host) {
         vec![std::net::SocketAddr::new(ip, port)]
     } else {
-        tokio::net::lookup_host((host.as_str(), port))
+        tokio::net::lookup_host((lookup_host.as_str(), port))
             .await
             .map_err(|_| "webhook host could not be resolved".to_string())?
             .filter(|addr| allow_private || !ip_is_disallowed(addr.ip()))
@@ -146,8 +157,11 @@ pub async fn pinned_webhook_client(
         return Err("webhook host has no allowed address".to_string());
     }
     let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(host.as_str(), &addrs);
+    if parse_host_ip(&lookup_host).is_none() {
+        builder = builder.resolve_to_addrs(original_host.as_str(), &addrs);
+        if lookup_host != original_host {
+            builder = builder.resolve_to_addrs(lookup_host.as_str(), &addrs);
+        }
     }
     let client = builder
         .build()
@@ -196,6 +210,8 @@ mod tests {
         }
         assert!(validate_webhook_url_literal("https://example.com/hook", false).is_ok());
         assert!(validate_webhook_url_literal("http://127.0.0.1/hook", true).is_ok());
+        assert!(parse_host_ip("[2001:4860:4860::8888]").is_some());
+        assert!(parse_host_ip("2001:4860:4860::8888").is_some());
     }
 }
 
