@@ -702,3 +702,26 @@ async fn cancel_and_standard_json_rpc_errors() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["error"]["code"], -32602);
 }
+
+#[tokio::test]
+async fn destructive_command_variants_are_gated() {
+    let app = test_app("riskVariants");
+    let (_owner_id, owner) = signup(&app, "a2a-variant-owner").await;
+    let (_caller_id, caller) = add_agent(&app, &owner, "a2a-variant-caller").await;
+    let (_target_id, _target) = add_agent(&app, &owner, "a2a-variant-worker").await;
+
+    for command in [
+        "rm -fr /tmp/a2a-danger",
+        "rm -r -f /tmp/a2a-danger",
+        "rm --recursive --force /tmp/a2a-danger",
+        "git push origin +main",
+        "git push --force-with-lease",
+    ] {
+        let task = create_a2a_task(&app, &caller, "a2a-variant-worker", command).await;
+        assert_eq!(
+            task["status"]["state"], "input-required",
+            "variant bypassed human review: {command}: {task}"
+        );
+        assert!(task["metadata"]["triageItemId"].as_i64().unwrap() > 0);
+    }
+}

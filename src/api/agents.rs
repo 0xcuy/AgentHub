@@ -68,11 +68,13 @@ pub fn can_create_agents(state: &AppState, caller: &Agent) -> Result<bool, ApiEr
     if is_workspace_admin(state, caller)? {
         return Ok(true);
     }
-    let flagged: i64 = state
-        .db
-        .with(|c| c.query_row("SELECT is_admin FROM agents WHERE id = ?1", [caller.id], |r| {
-            r.get(0)
-        }))?;
+    let flagged: i64 = state.db.with(|c| {
+        c.query_row(
+            "SELECT is_admin FROM agents WHERE id = ?1",
+            [caller.id],
+            |r| r.get(0),
+        )
+    })?;
     Ok(flagged != 0)
 }
 
@@ -105,6 +107,10 @@ pub async fn create(
     if !valid_avatar(avatar) {
         return Err(ApiError::bad_request("invalid avatar preset or color"));
     }
+    if let Some(url) = input.webhook_url.as_deref() {
+        crate::webhook_security::validate_webhook_url_literal(url, state.allow_private_webhooks)
+            .map_err(ApiError::bad_request)?;
+    }
     let token = gen_token();
     let now = now_iso();
     let agent = state
@@ -126,7 +132,10 @@ pub async fn create(
                 e.into()
             }
         })?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "agent": agent, "token": token }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "agent": agent, "token": token })),
+    ))
 }
 
 pub async fn list(
@@ -242,7 +251,9 @@ pub async fn me(
             },
         )
     })?;
-    Ok(Json(serde_json::json!({ "agent": agent, "workspace": workspace })))
+    Ok(Json(
+        serde_json::json!({ "agent": agent, "workspace": workspace }),
+    ))
 }
 
 pub async fn update_me(
@@ -253,9 +264,11 @@ pub async fn update_me(
     let agent = require_agent(&state, &headers)?;
     let (webhook_set, webhook_url) = match &input.webhook_url {
         Some(Some(url)) => {
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err(ApiError::bad_request("webhook_url must be an http(s) URL"));
-            }
+            crate::webhook_security::validate_webhook_url_literal(
+                url,
+                state.allow_private_webhooks,
+            )
+            .map_err(ApiError::bad_request)?;
             (true, Some(url.as_str()))
         }
         Some(None) => (true, None),
@@ -282,7 +295,13 @@ pub async fn update_me(
                  WHERE id = ?5
                  RETURNING {AGENT_COLS}"
             ),
-            params![webhook_set, webhook_url, input.role.as_deref(), avatar_clean, agent.id],
+            params![
+                webhook_set,
+                webhook_url,
+                input.role.as_deref(),
+                avatar_clean,
+                agent.id
+            ],
             map_agent_row,
         )
     })?;
@@ -364,11 +383,22 @@ pub async fn rotate_token(
             params![token, agent.id],
             map_agent_row,
         )?;
-        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, updated.workspace_id, "agent.token_rotated", Some(agent.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":true}))?;
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            updated.workspace_id,
+            "agent.token_rotated",
+            Some(agent.id),
+            Some("agent"),
+            Some(&updated.id.to_string()),
+            serde_json::json!({"agent_id":updated.id,"self":true}),
+        )?;
         tx.commit()?;
         Ok(updated)
     })?;
-    Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
+    Ok(Json(
+        serde_json::json!({ "agent": updated, "token": token }),
+    ))
 }
 
 /// POST /v1/agents/{id}/token — rotate another agent's token. Workspace
@@ -402,11 +432,22 @@ pub async fn rotate_agent_token(
             params![token, target],
             map_agent_row,
         )?;
-        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, updated.workspace_id, "agent.token_rotated", Some(caller.id), Some("agent"), Some(&updated.id.to_string()), serde_json::json!({"agent_id":updated.id,"self":false}))?;
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            updated.workspace_id,
+            "agent.token_rotated",
+            Some(caller.id),
+            Some("agent"),
+            Some(&updated.id.to_string()),
+            serde_json::json!({"agent_id":updated.id,"self":false}),
+        )?;
         tx.commit()?;
         Ok(updated)
     })?;
-    Ok(Json(serde_json::json!({ "agent": updated, "token": token })))
+    Ok(Json(
+        serde_json::json!({ "agent": updated, "token": token }),
+    ))
 }
 
 /// GET /v1/me/export — everything the caller owns, as JSON. Every query is

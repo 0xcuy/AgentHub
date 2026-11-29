@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
+use sha2::{Digest, Sha256};
 
 /// Per-IP limit for the unauthenticated POST endpoints (agent registration,
 /// signup, logout). Applies in addition to the bearer-token limiter.
@@ -31,18 +32,46 @@ pub struct RateLimiter {
 
 struct LimiterInner {
     map: std::sync::Mutex<HashMap<String, Window>>,
+    max_entries: usize,
 }
 
 struct Window {
     count: u64,
     reset_at: Instant,
+    touched: Instant,
+}
+
+const DEFAULT_MAX_ENTRIES: usize = 10_000;
+
+fn make_room(map: &mut HashMap<String, Window>, now: Instant, max_entries: usize) {
+    if map.len() < max_entries {
+        return;
+    }
+    map.retain(|_, w| now < w.reset_at);
+    while map.len() >= max_entries {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, w)| w.touched)
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(key) => {
+                map.remove(&key);
+            }
+            None => break,
+        }
+    }
 }
 
 impl RateLimiter {
     pub fn new(limit: usize, window: Duration) -> Self {
+        Self::with_max_entries(limit, window, DEFAULT_MAX_ENTRIES)
+    }
+
+    pub fn with_max_entries(limit: usize, window: Duration, max_entries: usize) -> Self {
         Self {
             inner: std::sync::Arc::new(LimiterInner {
                 map: std::sync::Mutex::new(HashMap::new()),
+                max_entries: max_entries.max(1),
             }),
             limit,
             window,
@@ -67,14 +96,19 @@ impl RateLimiter {
     pub fn check(&self, key: &str) -> Result<(), Duration> {
         let mut map = self.inner.map.lock().unwrap();
         let now = Instant::now();
+        if !map.contains_key(key) {
+            make_room(&mut map, now, self.inner.max_entries);
+        }
         let entry = map.entry(key.to_string()).or_insert_with(|| Window {
             count: 0,
             reset_at: now + self.window,
+            touched: now,
         });
         if now >= entry.reset_at {
             entry.count = 0;
             entry.reset_at = now + self.window;
         }
+        entry.touched = now;
         entry.count += 1;
         if entry.count > self.limit as u64 {
             Err(entry.reset_at - now)
@@ -92,14 +126,20 @@ pub struct LoginThrottle {
     inner: std::sync::Arc<std::sync::Mutex<HashMap<String, Window>>>,
     max_failures: usize,
     window: Duration,
+    max_entries: usize,
 }
 
 impl LoginThrottle {
     pub fn new(max_failures: usize, window: Duration) -> Self {
+        Self::with_max_entries(max_failures, window, DEFAULT_MAX_ENTRIES)
+    }
+
+    pub fn with_max_entries(max_failures: usize, window: Duration, max_entries: usize) -> Self {
         Self {
             inner: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             max_failures,
             window,
+            max_entries: max_entries.max(1),
         }
     }
 
@@ -120,14 +160,19 @@ impl LoginThrottle {
     pub fn record_failure(&self, ip: &str) {
         let mut map = self.inner.lock().unwrap();
         let now = Instant::now();
+        if !map.contains_key(ip) {
+            make_room(&mut map, now, self.max_entries);
+        }
         let entry = map.entry(ip.to_string()).or_insert(Window {
             count: 0,
             reset_at: now + self.window,
+            touched: now,
         });
         if now >= entry.reset_at {
             entry.count = 0;
             entry.reset_at = now + self.window;
         }
+        entry.touched = now;
         entry.count += 1;
     }
 
@@ -137,27 +182,44 @@ impl LoginThrottle {
     }
 }
 
-fn bearer_token(headers: &HeaderMap) -> &str {
-    headers
+fn rate_limit_key(headers: &HeaderMap) -> String {
+    let token = headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or("anonymous")
+        .unwrap_or("anonymous");
+    if token == "anonymous" {
+        return "anonymous".to_string();
+    }
+    // Hash attacker-controlled bearer strings before using them as map keys:
+    // the cap bounds entry count, while hashing bounds the memory each key can
+    // occupy and avoids retaining credential material in the limiter.
+    let digest = Sha256::digest(token.as_bytes());
+    format!("bearer:{digest:x}")
 }
 
-/// Client IP for per-IP rate limiting. Behind Traefik the socket peer is the
-/// proxy, so trust the first X-Forwarded-For entry (the client the proxy
-/// saw) and fall back to the socket address, then to "unknown" when neither
-/// is available (in-process tests).
-pub fn client_ip(headers: &HeaderMap, extensions: &Extensions) -> String {
-    if let Some(first) = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        return first.to_string();
+/// Client IP for per-IP rate limiting. X-Forwarded-For is caller-controlled
+/// unless the deployment deliberately puts a sanitizing reverse proxy in
+/// front, so it is only consulted when the operator enables
+/// `AGHUB_TRUST_FORWARDED_FOR=1`. Otherwise the socket peer is authoritative;
+/// in-process tests fall back to "unknown".
+pub fn client_ip(
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    trust_forwarded_for: bool,
+) -> String {
+    if trust_forwarded_for {
+        if let Some(first) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            if let Ok(ip) = first.parse::<std::net::IpAddr>() {
+                return ip.to_string();
+            }
+        }
     }
     extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -192,11 +254,11 @@ pub async fn middleware(
     // verified trusted-proxy boundary and would let clients mint unlimited
     // limiter entries while evading the quota.
     let key = if req.method() == Method::GET && req.uri().path() == "/status.json" {
-        "status-json"
+        "status-json".to_string()
     } else {
-        bearer_token(req.headers())
+        rate_limit_key(req.headers())
     };
-    match state.limiter.check(key) {
+    match state.limiter.check(&key) {
         Ok(()) => next.run(req).await,
         Err(retry_after) => rate_limited(retry_after),
     }
@@ -208,17 +270,17 @@ fn is_unauthenticated_post(method: &Method, path: &str) -> bool {
     method == Method::POST && matches!(path, "/v1/agents" | "/ui/signup" | "/ui/logout")
 }
 
-/// Per-IP limiter for unauthenticated POST endpoints. Keyed by client IP
-/// (X-Forwarded-For first entry, socket address fallback) so one host cannot
-/// mass-register agents or churn signups. /ui/login is handled separately by
-/// the login throttle, which counts failures only.
+/// Per-IP limiter for unauthenticated POST endpoints. Keyed by the socket
+/// peer unless trusted-proxy mode explicitly permits X-Forwarded-For, so one
+/// host cannot mass-register agents or churn signups. /ui/login is handled
+/// separately by the login throttle, which counts failures only.
 pub async fn unauth_post_middleware(
     State(state): State<crate::state::AppState>,
     req: Request,
     next: Next,
 ) -> Response {
     if is_unauthenticated_post(req.method(), req.uri().path()) {
-        let ip = client_ip(req.headers(), req.extensions());
+        let ip = client_ip(req.headers(), req.extensions(), state.trust_forwarded_for);
         if let Err(retry_after) = state.ip_limiter.check(&ip) {
             return rate_limited(retry_after);
         }
@@ -238,7 +300,7 @@ pub async fn login_throttle_middleware(
     if req.method() != Method::POST || req.uri().path() != "/ui/login" {
         return next.run(req).await;
     }
-    let ip = client_ip(req.headers(), req.extensions());
+    let ip = client_ip(req.headers(), req.extensions(), state.trust_forwarded_for);
     if let Some(retry_after) = state.login_throttle.blocked_for(&ip) {
         return rate_limited(retry_after);
     }
@@ -249,4 +311,54 @@ pub async fn login_throttle_middleware(
         state.login_throttle.reset(&ip);
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limiter_entries_are_bounded_and_expired_entries_are_evicted() {
+        let limiter = RateLimiter::with_max_entries(10, Duration::from_secs(60), 3);
+        for key in ["a", "b", "c", "d", "e"] {
+            limiter.check(key).unwrap();
+        }
+        assert!(limiter.inner.map.lock().unwrap().len() <= 3);
+    }
+
+    #[test]
+    fn login_throttle_entries_are_bounded() {
+        let throttle = LoginThrottle::with_max_entries(5, Duration::from_secs(60), 2);
+        throttle.record_failure("a");
+        throttle.record_failure("b");
+        throttle.record_failure("c");
+        assert!(throttle.inner.lock().unwrap().len() <= 2);
+    }
+
+    #[test]
+    fn forwarded_for_is_ignored_unless_explicitly_trusted() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "198.51.100.8".parse().unwrap());
+        let extensions = Extensions::new();
+        assert_eq!(client_ip(&headers, &extensions, false), "unknown");
+        assert_eq!(client_ip(&headers, &extensions, true), "198.51.100.8");
+    }
+
+    #[test]
+    fn bearer_keys_are_hashed_and_invalid_forwarded_values_are_not_keys() {
+        let mut headers = HeaderMap::new();
+        let long_token = "x".repeat(16_384);
+        headers.insert(
+            AUTHORIZATION,
+            format!("Bearer {long_token}").parse().unwrap(),
+        );
+        let key = rate_limit_key(&headers);
+        assert!(key.starts_with("bearer:"));
+        assert!(key.len() < 100, "attacker-controlled key was not bounded");
+        assert_eq!(key, rate_limit_key(&headers));
+
+        headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
+        let extensions = Extensions::new();
+        assert_eq!(client_ip(&headers, &extensions, true), "unknown");
+    }
 }

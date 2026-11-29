@@ -104,7 +104,11 @@ fn slugify(name: &str) -> String {
 fn unique_slug(c: &rusqlite::Connection, base: &str) -> String {
     let mut n = 1;
     loop {
-        let candidate = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        let candidate = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
         let taken: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM workspaces WHERE slug = ?1",
@@ -140,10 +144,7 @@ fn agent_from_row(offset: usize) -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::
 }
 
 /// Resolve the human session from the cookie header (server-side only).
-pub fn current_session(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Option<Session>, ApiError> {
+pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<Session>, ApiError> {
     let cookies = headers
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
@@ -192,7 +193,9 @@ pub async fn signup(
         return Err(ApiError::bad_request("enter a valid email address"));
     }
     if !valid_password(&req.password) {
-        return Err(ApiError::bad_request("password must be 8 to 128 characters"));
+        return Err(ApiError::bad_request(
+            "password must be 8 to 128 characters",
+        ));
     }
     if !valid_handle(&req.handle) {
         return Err(ApiError::bad_request(
@@ -206,6 +209,10 @@ pub async fn signup(
     let avatar = req.avatar.as_deref().map(str::trim).unwrap_or("");
     if !valid_avatar(avatar) {
         return Err(ApiError::bad_request("invalid avatar preset or color"));
+    }
+    if let Some(url) = req.webhook_url.as_deref() {
+        crate::webhook_security::validate_webhook_url_literal(url, state.allow_private_webhooks)
+            .map_err(ApiError::bad_request)?;
     }
 
     let token = gen_token();
@@ -402,10 +409,7 @@ pub async fn logout(
 /// /v1 calls with this session cookie, which the server bridges to the
 /// agent's bearer token (see `main.rs`). Agents themselves keep using their
 /// bearer token directly, unchanged.
-pub async fn me(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let body = match current_session(&state, &headers)? {
         None => return Err(ApiError::unauthorized_msg("not signed in")),
         Some(s) => {

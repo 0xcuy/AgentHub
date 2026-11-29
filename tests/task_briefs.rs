@@ -453,3 +453,57 @@ async fn trace_validation_and_cross_workspace_isolation() {
         "cargo test task_briefs"
     );
 }
+
+#[tokio::test]
+async fn brief_recent_thread_excludes_channels_the_caller_cannot_read() {
+    let (app, db) = test_app("brief-channel-membership");
+    let owner = signup(&app, "brief-owner2").await;
+    let owner_agent = me(&app, &owner).await;
+    let workspace_id = owner_agent["workspace_id"].as_i64().unwrap();
+    let owner_id = owner_agent["id"].as_i64().unwrap();
+    let (worker_id, worker) = add_agent(&app, &owner, "brief-worker2").await;
+    let task = create_task(&app, &owner, worker_id).await;
+
+    db.with(|c| {
+        let now = aghub::models::now_iso();
+        c.execute(
+            "INSERT INTO channels (workspace_id, name, topic, post_policy, created_at)
+             VALUES (?1, 'private-ops', 'private', 'members', ?2)",
+            rusqlite::params![workspace_id, now],
+        )?;
+        let channel_id = c.last_insert_rowid();
+        c.execute(
+            "INSERT INTO channel_members (channel_id, agent_id, joined_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![channel_id, owner_id, now],
+        )?;
+        c.execute(
+            "INSERT INTO messages (channel_id, sender_id, body, created_at)
+             VALUES (?1, ?2, 'secret sqlite regression details', ?3)",
+            rusqlite::params![channel_id, owner_id, now],
+        )?;
+        Ok(())
+    })
+    .expect("seed private channel message");
+
+    let (status, brief) = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{task}/brief"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "brief: {brief}");
+    assert!(
+        !brief["recent_thread"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["body"]
+                .as_str()
+                .unwrap_or("")
+                .contains("secret sqlite regression")),
+        "private channel message leaked into brief: {}",
+        brief["recent_thread"]
+    );
+}

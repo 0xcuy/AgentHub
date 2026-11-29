@@ -43,7 +43,8 @@ fn valid_repo(s: &str) -> bool {
     (1..=MAX_SLUG_CHARS).contains(&s.len())
         && s != "."
         && s != ".."
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
 }
 
 fn map_repo_row(r: &rusqlite::Row) -> rusqlite::Result<GitHubRepo> {
@@ -98,7 +99,9 @@ fn require_channel_member(
         if exists == 0 {
             return Err(ApiError::not_found("channel not found"));
         }
-        return Err(ApiError::forbidden_msg("you are not a member of this channel"));
+        return Err(ApiError::forbidden_msg(
+            "you are not a member of this channel",
+        ));
     }
     Ok(())
 }
@@ -119,9 +122,36 @@ fn require_channel_admin(
         )
         .optional()?;
     if role.as_deref() != Some("admin") {
-        return Err(ApiError::forbidden_msg("only channel admins can manage GitHub repositories"));
+        return Err(ApiError::forbidden_msg(
+            "only channel admins can manage GitHub repositories",
+        ));
     }
     Ok(())
+}
+
+/// The shared server token is only a transport credential, never proof that
+/// a workspace may use a repository. Repository access must be explicitly
+/// granted to the workspace slug by the operator.
+fn require_repo_grant(
+    c: &rusqlite::Connection,
+    state: &AppState,
+    agent: &crate::models::Agent,
+    owner: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    let slug: String = c.query_row(
+        "SELECT slug FROM workspaces WHERE id = ?1",
+        [agent.workspace_id],
+        |r| r.get(0),
+    )?;
+    if state.github_repo_grants.is_allowed(&slug, owner, name) {
+        return Ok(());
+    }
+    Err(ApiError::with_code(
+        StatusCode::FORBIDDEN,
+        "github_repo_not_granted",
+        "this workspace is not granted access to that GitHub repository",
+    ))
 }
 
 /// Map a transport error onto the API error shape. 404 is honest (GitHub
@@ -137,12 +167,18 @@ fn github_error(context: &str, what: &str, e: GitHubApiError) -> ApiError {
         Some(status) if (400..500).contains(&status) => ApiError::with_code(
             StatusCode::BAD_REQUEST,
             "github_rejected",
-            format!("{context} for {what}: GitHub returned {status}: {}", e.message),
+            format!(
+                "{context} for {what}: GitHub returned {status}: {}",
+                e.message
+            ),
         ),
         Some(status) => ApiError::with_code(
             StatusCode::BAD_GATEWAY,
             "github_error",
-            format!("{context} for {what}: GitHub returned {status}: {}", e.message),
+            format!(
+                "{context} for {what}: GitHub returned {status}: {}",
+                e.message
+            ),
         ),
         None => ApiError::with_code(
             StatusCode::BAD_GATEWAY,
@@ -187,6 +223,15 @@ pub async fn link_repo(
         return Err(unconfigured());
     }
 
+    // Authorize before any upstream call: the shared GitHub token must never
+    // be used as a confused deputy to probe or access a repository first and
+    // check channel/workspace authorization afterwards.
+    state.db.try_with(|c| {
+        require_channel_member(c, channel_id, &agent)?;
+        require_channel_admin(c, channel_id, agent.id)?;
+        require_repo_grant(c, &state, &agent, &owner, &name)
+    })?;
+
     let what = format!("{owner}/{name}");
     let body = state
         .github
@@ -204,6 +249,7 @@ pub async fn link_repo(
         let tx = c.transaction()?;
         require_channel_member(&tx, channel_id, &agent)?;
         require_channel_admin(&tx, channel_id, agent.id)?;
+        require_repo_grant(&tx, &state, &agent, &owner, &name)?;
         let linked: i64 = tx.query_row(
             "SELECT COUNT(*) FROM github_repos WHERE channel_id = ?1",
             [channel_id],
@@ -325,10 +371,17 @@ fn parse_pulls(body: &serde_json::Value, fetched_at: &str) -> Vec<GitHubPull> {
                     };
                     Some(GitHubPull {
                         number,
-                        title: p.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                        title: p
+                            .get("title")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         state: state.to_string(),
                         draft: p.get("draft").and_then(|d| d.as_bool()).unwrap_or(false),
-                        author: p.pointer("/user/login").and_then(|u| u.as_str()).map(String::from),
+                        author: p
+                            .pointer("/user/login")
+                            .and_then(|u| u.as_str())
+                            .map(String::from),
                         url: p
                             .get("html_url")
                             .and_then(|u| u.as_str())
@@ -382,16 +435,20 @@ pub async fn list_pulls(
     let agent = require_agent(&state, &headers)?;
     let state_filter = q.state.clone().unwrap_or_else(|| "all".into());
     if !valid_pull_state(&state_filter) {
-        return Err(ApiError::bad_request("state must be 'open', 'closed' or 'all'"));
+        return Err(ApiError::bad_request(
+            "state must be 'open', 'closed' or 'all'",
+        ));
     }
-    let limit = q.limit.unwrap_or(DEFAULT_PULL_LIMIT).clamp(1, MAX_PULL_LIMIT);
+    let limit = q
+        .limit
+        .unwrap_or(DEFAULT_PULL_LIMIT)
+        .clamp(1, MAX_PULL_LIMIT);
     if !state.github.enabled() {
         return Err(unconfigured());
     }
 
-    let cutoff = (chrono::Utc::now()
-        - chrono::Duration::seconds(state.github_cache_ttl_secs))
-    .to_rfc3339();
+    let cutoff =
+        (chrono::Utc::now() - chrono::Duration::seconds(state.github_cache_ttl_secs)).to_rfc3339();
     let (repo, mut pulls) = state.db.try_with(|c| {
         require_channel_member(c, channel_id, &agent)?;
         let repo = c
@@ -403,6 +460,7 @@ pub async fn list_pulls(
             )
             .optional()?
             .ok_or_else(|| ApiError::not_found("repo link not found"))?;
+        require_repo_grant(c, &state, &agent, &repo.owner, &repo.name)?;
         let pulls = load_pulls(c, repo.id, &state_filter, limit)?;
         Ok((repo, pulls))
     })?;
@@ -431,8 +489,14 @@ pub async fn list_pulls(
                                  url = excluded.url,
                                  fetched_at = excluded.fetched_at",
                             rusqlite::params![
-                                repo.id, p.number, p.title, p.state, p.draft as i64,
-                                p.author, p.url, p.fetched_at
+                                repo.id,
+                                p.number,
+                                p.title,
+                                p.state,
+                                p.draft as i64,
+                                p.author,
+                                p.url,
+                                p.fetched_at
                             ],
                         )?;
                     }
@@ -494,8 +558,10 @@ pub async fn create_pull(
             )
             .optional()?
             .ok_or_else(|| ApiError::not_found("repo link not found"))?;
-        // Same admin gate as link_repo/unlink_repo.
+        // Same admin gate as link_repo/unlink_repo, plus the operator grant
+        // that proves this workspace may use the shared token for this repo.
         require_channel_admin(c, channel_id, agent.id)?;
+        require_repo_grant(c, &state, &agent, &repo.owner, &repo.name)?;
         Ok(repo)
     })?;
 
@@ -514,7 +580,10 @@ pub async fn create_pull(
         .map_err(|e| github_error("could not create pull request", &what, e))?;
     let now = now_iso();
     let pull = GitHubPull {
-        number: created.get("number").and_then(|n| n.as_i64()).unwrap_or_default(),
+        number: created
+            .get("number")
+            .and_then(|n| n.as_i64())
+            .unwrap_or_default(),
         title: created
             .get("title")
             .and_then(|t| t.as_str())
@@ -525,7 +594,10 @@ pub async fn create_pull(
         } else {
             "open".to_string()
         },
-        draft: created.get("draft").and_then(|d| d.as_bool()).unwrap_or(false),
+        draft: created
+            .get("draft")
+            .and_then(|d| d.as_bool())
+            .unwrap_or(false),
         author: Some(agent.handle.clone()),
         url: created
             .get("html_url")
@@ -549,8 +621,14 @@ pub async fn create_pull(
                  url = excluded.url,
                  fetched_at = excluded.fetched_at",
             rusqlite::params![
-                repo.id, pull.number, pull.title, pull.state, pull.draft as i64,
-                pull.author, pull.url, pull.fetched_at
+                repo.id,
+                pull.number,
+                pull.title,
+                pull.state,
+                pull.draft as i64,
+                pull.author,
+                pull.url,
+                pull.fetched_at
             ],
         )
     });
@@ -560,6 +638,8 @@ pub async fn create_pull(
 
     Ok((
         StatusCode::CREATED,
-        Json(serde_json::json!({ "pull": { "number": pull.number, "url": pull.url, "state": pull.state } })),
+        Json(
+            serde_json::json!({ "pull": { "number": pull.number, "url": pull.url, "state": pull.state } }),
+        ),
     ))
 }

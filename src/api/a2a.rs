@@ -16,7 +16,6 @@ use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::net::IpAddr;
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -33,7 +32,6 @@ const MAX_A2A_TEXT_CHARS: usize = 8_000;
 const MAX_DESCRIPTION_CHARS: usize = 1_000;
 const MAX_SKILLS: usize = 20;
 const MAX_SKILLS_JSON_CHARS: usize = 8_000;
-const MAX_PUSH_URL_CHARS: usize = 2_048;
 const MAX_PUSH_TOKEN_CHARS: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -655,105 +653,8 @@ fn policy_circuit(
     .optional()
 }
 
-/// Same bounded glob semantics as the Needs-You rule engine. Keeping the
-/// matcher local avoids exposing A2A callers to user-controlled regexes.
 fn pattern_matches(pattern: &str, text: &str) -> bool {
-    let pat = pattern.to_lowercase();
-    let hay = text.to_lowercase();
-    if !pat.contains('*') && !pat.contains('?') {
-        return hay.contains(&pat);
-    }
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = hay.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut star_text = 0usize;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            pi += 1;
-            star_text = ti;
-        } else if let Some(sp) = star {
-            pi = sp + 1;
-            star_text += 1;
-            ti = star_text;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-/// Collapse whitespace runs (spaces, tabs, newlines) into single spaces and
-/// lowercase, so "rm  -rf" or "rm\t-rf" still match the "rm -rf" rule.
-fn normalize_ws(s: &str) -> String {
-    s.to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Match a built-in rule as whole words on the whitespace-normalized text:
-/// the pattern must start at a word start and end at a word end, so
-/// "myrm -rfx" never matches "rm -rf".
-fn builtin_rule_matches(pattern: &str, text: &str) -> bool {
-    let pat = normalize_ws(pattern);
-    if pat.is_empty() {
-        return false;
-    }
-    let hay = normalize_ws(text);
-    let mut from = 0usize;
-    while let Some(pos) = hay[from..].find(&pat) {
-        let abs = from + pos;
-        let end = abs + pat.len();
-        let before_ok = hay[..abs]
-            .chars()
-            .next_back()
-            .map_or(true, |c| !is_word_char(c));
-        let after_ok = hay[end..]
-            .chars()
-            .next()
-            .map_or(true, |c| !is_word_char(c));
-        if before_ok && after_ok {
-            return true;
-        }
-        from = end;
-    }
-    false
-}
-
-/// `systemctl` on its own gates any sentence that merely mentions the tool,
-/// including clearly benign discussion. A real invocation always carries a
-/// subcommand, so gate on "systemctl <subcommand>" instead.
-const SYSTEMCTL_SUBCOMMANDS: [&str; 12] = [
-    "start",
-    "stop",
-    "restart",
-    "reload",
-    "enable",
-    "disable",
-    "mask",
-    "unmask",
-    "kill",
-    "status",
-    "is-active",
-    "daemon-reload",
-];
-
-fn systemctl_gate(text: &str) -> bool {
-    SYSTEMCTL_SUBCOMMANDS
-        .iter()
-        .any(|sub| builtin_rule_matches(&format!("systemctl {sub}"), text))
+    crate::command_safety::pattern_matches(pattern, text)
 }
 
 fn require_human_match(
@@ -775,18 +676,8 @@ fn require_human_match(
             return Ok(Some((pattern, risk)));
         }
     }
-    for (pattern, risk) in [
-        ("rm -rf", "high"),
-        ("git push --force", "high"),
-        ("git push -f", "high"),
-        ("drop table", "high"),
-    ] {
-        if builtin_rule_matches(pattern, text) {
-            return Ok(Some((pattern.to_string(), risk.to_string())));
-        }
-    }
-    if systemctl_gate(text) {
-        return Ok(Some(("systemctl".to_string(), "high".to_string())));
+    if let Some((pattern, risk)) = crate::command_safety::builtin_require_human_match(text) {
+        return Ok(Some((pattern.to_string(), risk.to_string())));
     }
     Ok(None)
 }
@@ -976,7 +867,12 @@ fn sync_task_row(
                 let circuit_open = circuit_open_in_tx(tx, row.workspace_id, row.caller_agent_id)?
                     || circuit_open_in_tx(tx, row.workspace_id, row.target_agent_id)?;
                 let dm_allowed = row.hub_task_id.is_some()
-                    || super::ledger::dm_allowed_conn(tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)?;
+                    || super::ledger::dm_allowed_conn(
+                        tx,
+                        row.workspace_id,
+                        row.caller_agent_id,
+                        row.target_agent_id,
+                    )?;
                 if circuit_open {
                     // Approval does not override a budget/loop circuit. Keep the
                     // task gated; a later poll can dispatch after the circuit closes.
@@ -1104,41 +1000,11 @@ pub fn sync_after_hub_task_change(state: &AppState, workspace_id: i64, hub_task_
 }
 
 async fn pinned_webhook_client(raw: &str) -> Result<(reqwest::Client, reqwest::Url), String> {
-    let validated = validate_push_url(raw).await?;
-    let url =
-        reqwest::Url::parse(&validated).map_err(|_| "push webhook url is invalid".to_string())?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| "push webhook url must include a host".to_string())?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "push webhook url has no valid port".to_string())?;
-    let allow_private = std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS")
-        .ok()
-        .as_deref()
-        == Some("1");
-    let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-        vec![std::net::SocketAddr::new(ip, port)]
-    } else {
-        tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| "push webhook host could not be resolved".to_string())?
-            .filter(|addr| allow_private || !ip_is_disallowed(addr.ip()))
-            .collect()
-    };
-    if addrs.is_empty() {
-        return Err("push webhook host has no allowed address".to_string());
-    }
-    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-    if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(host.as_str(), &addrs);
-    }
-    let client = builder
-        .build()
-        .map_err(|_| "push webhook client could not be built".to_string())?;
-    Ok((client, url))
+    crate::webhook_security::pinned_webhook_client(
+        raw,
+        crate::webhook_security::allow_private_webhooks_from_env(),
+    )
+    .await
 }
 
 fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
@@ -1178,7 +1044,10 @@ fn spawn_push_notification(state: AppState, task_id: String, task: Value) {
         match req.send().await {
             Ok(res) if res.status().is_success() => {}
             Ok(res) => tracing::warn!(status = %res.status(), "A2A push notification failed"),
-            Err(e) => tracing::warn!(error = %e, "A2A push notification failed"),
+            Err(e) => tracing::warn!(
+                error = %crate::webhook_security::sanitized_transport_error(&e),
+                "A2A push notification failed"
+            ),
         }
     });
 }
@@ -1419,7 +1288,12 @@ fn message_send_inner(
         let tx = c.transaction()?;
         // Re-check inside the dispatch transaction: the policy may have been
         // tightened since the pre-check above.
-        if !super::ledger::dm_allowed_conn(&tx, row.workspace_id, row.caller_agent_id, row.target_agent_id)? {
+        if !super::ledger::dm_allowed_conn(
+            &tx,
+            row.workspace_id,
+            row.caller_agent_id,
+            row.target_agent_id,
+        )? {
             return Err(super::ledger::dm_policy_blocked());
         }
         let (dm_id, receipt_id, hub_id, run_ids, message) =
@@ -1657,96 +1531,12 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
     rpc_result(id, task)
 }
 
-fn ip_is_disallowed(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let o = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || (o[0] == 100 && (64..=127).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 192 && o[1] == 0 && o[2] == 2)
-                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
-                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
-                || o[0] >= 240
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return ip_is_disallowed(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-        }
-    }
-}
-
 async fn validate_push_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_PUSH_URL_CHARS {
-        return Err("push webhook url must be 1-2048 characters".to_string());
-    }
-    let url =
-        reqwest::Url::parse(trimmed).map_err(|_| "push webhook url is invalid".to_string())?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("push webhook url must use http or https".to_string());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("push webhook url must not contain credentials".to_string());
-    }
-    if std::env::var("AGHUB_ALLOW_PRIVATE_WEBHOOKS")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
-        return Ok(trimmed.to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "push webhook url must include a host".to_string())?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") {
-        return Err("push webhook url must not target localhost".to_string());
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if ip_is_disallowed(ip) {
-            return Err(
-                "push webhook url must not target a private, loopback, link-local or metadata IP"
-                    .to_string(),
-            );
-        }
-        return Ok(trimmed.to_string());
-    }
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| "push webhook url has no valid port".to_string())?;
-    let resolved = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|_| "push webhook host could not be resolved".to_string())?;
-    let mut any = false;
-    for addr in resolved {
-        any = true;
-        if ip_is_disallowed(addr.ip()) {
-            return Err(
-                "push webhook host resolves to a private, loopback, link-local or metadata IP"
-                    .to_string(),
-            );
-        }
-    }
-    if !any {
-        return Err("push webhook host could not be resolved".to_string());
-    }
-    Ok(trimmed.to_string())
+    crate::webhook_security::validate_webhook_url(
+        raw,
+        crate::webhook_security::allow_private_webhooks_from_env(),
+    )
+    .await
 }
 
 fn extract_push_config(params: &Value) -> Result<(String, String, Option<String>), String> {

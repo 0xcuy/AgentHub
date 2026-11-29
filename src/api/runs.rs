@@ -1,6 +1,6 @@
 use super::{extract_id, require_agent};
 use crate::error::ApiError;
-use crate::models::{now_iso, AgentRun, CompleteRun, CreateRun, Page, page_params};
+use crate::models::{now_iso, page_params, AgentRun, CompleteRun, CreateRun, Page};
 use crate::state::AppState;
 use crate::triggers;
 use axum::extract::{Path, Query, State};
@@ -68,15 +68,17 @@ pub async fn create(
         tx.commit()?;
         Ok(run_id)
     })?;
-    let run = state
-        .db
-        .try_with(|c| {
-            c.query_row(&format!("SELECT {RUN_COLS} FROM agent_runs WHERE id = ?1"), [run_id], map_run_row)
-                .map_err(ApiError::from)
-        })?;
+    let run = state.db.try_with(|c| {
+        c.query_row(
+            &format!("SELECT {RUN_COLS} FROM agent_runs WHERE id = ?1"),
+            [run_id],
+            map_run_row,
+        )
+        .map_err(ApiError::from)
+    })?;
     let db = state.db.clone();
-    let http = state.http.clone();
-    tokio::spawn(triggers::deliver_run(db, http, run_id));
+    let allow_private = state.allow_private_webhooks;
+    tokio::spawn(triggers::deliver_run(db, run_id, allow_private));
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "run": run }))))
 }
 
@@ -127,7 +129,9 @@ pub async fn complete(
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
     if !matches!(input.status.as_str(), "succeeded" | "failed") {
-        return Err(ApiError::bad_request("status must be 'succeeded' or 'failed'"));
+        return Err(ApiError::bad_request(
+            "status must be 'succeeded' or 'failed'",
+        ));
     }
     let run = state.db.try_with(|c| {
         c.query_row(

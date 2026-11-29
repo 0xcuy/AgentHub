@@ -48,10 +48,10 @@ async fn dispatch_due(
             continue; // already being delivered in this process
         }
         let db = state.db.clone();
-        let http = state.http.clone();
+        let allow_private = state.allow_private_webhooks;
         let inflight = Arc::clone(inflight);
         tokio::spawn(async move {
-            deliver_once(&db, &http, run_id).await;
+            deliver_once(&db, run_id, allow_private).await;
             inflight.lock().unwrap().remove(&run_id);
         });
         claimed += 1;
@@ -60,7 +60,7 @@ async fn dispatch_due(
 }
 
 /// Run due deliveries synchronously (used by tests): returns the ids attempted.
-pub async fn process_due(db: &Db, http: &reqwest::Client) -> Vec<i64> {
+pub async fn process_due(db: &Db, allow_private_webhooks: bool) -> Vec<i64> {
     let due: Vec<i64> = db
         .with(|c| {
             let mut stmt = c.prepare(
@@ -73,14 +73,14 @@ pub async fn process_due(db: &Db, http: &reqwest::Client) -> Vec<i64> {
         })
         .unwrap_or_default();
     for run_id in due.clone() {
-        deliver_once(db, http, run_id).await;
+        deliver_once(db, run_id, allow_private_webhooks).await;
     }
     due
 }
 
 /// One delivery attempt for a run, with the outcome persisted so retries
 /// survive restarts. Called only for runs whose `next_attempt_at` is due.
-pub async fn deliver_once(db: &Db, http: &reqwest::Client, run_id: i64) {
+pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
     let status: Option<String> = db
         .with(|c| {
             c.query_row(
@@ -138,18 +138,23 @@ pub async fn deliver_once(db: &Db, http: &reqwest::Client, run_id: i64) {
         None => return, // run enqueued without a webhook; stays queued
     };
 
-    let res = http
-        .post(&url)
-        .timeout(HTTP_TIMEOUT)
-        .json(&payload)
-        .send()
-        .await;
-
-    let outcome: Result<(), String> = match res {
-        Ok(resp) if resp.status().is_success() => Ok(()),
-        Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
-        Err(e) => Err(e.to_string()),
-    };
+    let outcome: Result<(), String> =
+        match crate::webhook_security::pinned_webhook_client(&url, allow_private_webhooks).await {
+            Err(e) => Err(e),
+            Ok((client, url)) => {
+                match client
+                    .post(url)
+                    .timeout(HTTP_TIMEOUT)
+                    .json(&payload)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => Ok(()),
+                    Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
+                    Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
+                }
+            }
+        };
 
     match outcome {
         Ok(()) => {

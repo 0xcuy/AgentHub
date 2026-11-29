@@ -10,6 +10,12 @@ pub struct AppState {
     pub ip_limiter: crate::ratelimit::RateLimiter,
     /// Failed-login counter per IP for /ui/login brute-force protection.
     pub login_throttle: crate::ratelimit::LoginThrottle,
+    /// Whether X-Forwarded-For comes from a sanitizing trusted reverse proxy.
+    /// Default false: otherwise clients can spoof rate-limit keys at will.
+    pub trust_forwarded_for: bool,
+    /// Test/development escape hatch allowing webhook delivery to private and
+    /// loopback addresses. Default false in production.
+    pub allow_private_webhooks: bool,
     /// Wakes the outbox dispatcher as soon as a run is enqueued.
     pub outbox_notify: Arc<tokio::sync::Notify>,
     /// Max memories owned by one agent (private + channel combined);
@@ -30,11 +36,17 @@ pub struct AppState {
     pub github_cache_ttl_secs: i64,
     /// Maximum linked repositories per channel.
     pub github_max_repos: i64,
+    /// Operator-controlled GitHub repository entitlements by workspace slug.
+    pub github_repo_grants: crate::github::GitHubRepoGrants,
     /// Trust-ledger master key; held outside SQLite.
     pub ledger_key: crate::api::ledger::LedgerKey,
 }
 
 pub const DEFAULT_MEMORY_CAP: usize = 500;
+
+pub fn trust_forwarded_for_from_env() -> bool {
+    std::env::var("AGHUB_TRUST_FORWARDED_FOR").ok().as_deref() == Some("1")
+}
 
 pub fn parse_memory_cap(raw: &str) -> Result<usize, String> {
     let n: usize = raw
@@ -116,6 +128,17 @@ pub fn github_cache_ttl_from_env() -> i64 {
 
 pub const DEFAULT_GITHUB_MAX_REPOS: i64 = 10;
 
+pub fn github_repo_grants_from_env() -> crate::github::GitHubRepoGrants {
+    let raw = std::env::var("AGHUB_GITHUB_REPO_GRANTS").unwrap_or_default();
+    match crate::github::GitHubRepoGrants::parse(&raw) {
+        Ok(grants) => grants,
+        Err(e) => {
+            tracing::warn!(error = %e, "github repo grants disabled: invalid configuration");
+            crate::github::GitHubRepoGrants::default()
+        }
+    }
+}
+
 pub fn parse_github_max_repos(raw: &str) -> Result<i64, String> {
     let n: i64 = raw
         .trim()
@@ -142,7 +165,11 @@ pub fn github_max_repos_from_env() -> i64 {
 
 impl AppState {
     pub fn new(db: crate::db::Db, http: reqwest::Client) -> Self {
-        Self::with_ledger_key(db, http, crate::api::ledger::LedgerKey::from_env_or_ephemeral())
+        Self::with_ledger_key(
+            db,
+            http,
+            crate::api::ledger::LedgerKey::from_env_or_ephemeral(),
+        )
     }
 
     pub fn with_ledger_key(
@@ -153,11 +180,21 @@ impl AppState {
         let cap = memory_cap_from_env();
         let min_score = memory_min_score_from_env();
         let embeddings = crate::embeddings::from_env(http.clone());
-        tracing::info!(cap, min_score, provider = embeddings.name(), "memory enabled");
+        tracing::info!(
+            cap,
+            min_score,
+            provider = embeddings.name(),
+            "memory enabled"
+        );
         let github = crate::github::from_env(http.clone());
         let github_cache_ttl_secs = github_cache_ttl_from_env();
         let github_max_repos = github_max_repos_from_env();
-        tracing::info!(provider = github.name(), enabled = github.enabled(), "github integration");
+        let github_repo_grants = github_repo_grants_from_env();
+        tracing::info!(
+            provider = github.name(),
+            enabled = github.enabled(),
+            "github integration"
+        );
         Self {
             events: crate::events::Events::with_db(db.clone()),
             db,
@@ -171,6 +208,8 @@ impl AppState {
                 crate::ratelimit::LOGIN_MAX_FAILURES,
                 crate::ratelimit::LOGIN_FAILURE_WINDOW,
             ),
+            trust_forwarded_for: trust_forwarded_for_from_env(),
+            allow_private_webhooks: crate::webhook_security::allow_private_webhooks_from_env(),
             outbox_notify: Arc::new(tokio::sync::Notify::new()),
             memory_cap: cap,
             memory_min_score: min_score,
@@ -178,6 +217,7 @@ impl AppState {
             github,
             github_cache_ttl_secs,
             github_max_repos,
+            github_repo_grants,
             ledger_key,
         }
     }

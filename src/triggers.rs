@@ -31,7 +31,7 @@ pub fn enqueue_runs(
 
 /// Deliver a run to the agent's webhook: POST payload with timeout,
 /// up to 3 attempts with exponential backoff, then mark delivered/failed.
-pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
+pub async fn deliver_run(db: Db, run_id: i64, allow_private_webhooks: bool) {
     let payload_row = db.with(|c| {
         c.query_row(
             "SELECT r.agent_id, a.webhook_url, a.handle, r.message_id, r.trigger_type,
@@ -81,14 +81,27 @@ pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
     let mut last_error = String::new();
     let mut success = false;
     for attempt in 1..=3 {
-        let res = http
-            .post(&url)
-            .timeout(std::time::Duration::from_secs(10))
-            .json(payload)
-            .send()
-            .await;
-        match res {
-            Ok(resp) if resp.status().is_success() => {
+        let outcome = match crate::webhook_security::pinned_webhook_client(
+            &url,
+            allow_private_webhooks,
+        )
+        .await
+        {
+            Err(e) => Err(e),
+            Ok((client, url)) => match client
+                .post(url)
+                .timeout(std::time::Duration::from_secs(10))
+                .json(payload)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => Ok(resp),
+                Ok(resp) => Err(format!("webhook returned HTTP {}", resp.status())),
+                Err(e) => Err(crate::webhook_security::sanitized_transport_error(&e)),
+            },
+        };
+        match outcome {
+            Ok(_) => {
                 let _ = db.with(|c| {
                     c.execute(
                         "UPDATE agent_runs SET status = 'delivered', attempts = ?1, updated_at = ?2 WHERE id = ?3",
@@ -98,12 +111,8 @@ pub async fn deliver_run(db: Db, http: reqwest::Client, run_id: i64) {
                 success = true;
                 break;
             }
-            Ok(resp) => {
-                last_error = format!("webhook returned HTTP {}", resp.status());
-                tracing::warn!(run_id, attempt, error = %last_error, "webhook attempt failed");
-            }
             Err(e) => {
-                last_error = e.to_string();
+                last_error = e;
                 tracing::warn!(run_id, attempt, error = %last_error, "webhook attempt failed");
             }
         }

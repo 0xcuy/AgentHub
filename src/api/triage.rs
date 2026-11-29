@@ -2,8 +2,8 @@ use super::require_agent;
 use crate::error::ApiError;
 use crate::events::LiveEvent;
 use crate::models::{
-    now_iso, CreateTriageRule, DecideTriage, TriageCheck, TriageItem, TriageRule,
-    WatchdogPulse, WatchdogStatus,
+    now_iso, CreateTriageRule, DecideTriage, TriageCheck, TriageItem, TriageRule, WatchdogPulse,
+    WatchdogStatus,
 };
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -41,76 +41,101 @@ fn validate_pattern(pattern: &str) -> Result<String, ApiError> {
         return Err(ApiError::bad_request("pattern must not be empty"));
     }
     if p.chars().count() > MAX_PATTERN_LEN {
-        return Err(ApiError::bad_request("pattern must be at most 200 characters"));
+        return Err(ApiError::bad_request(
+            "pattern must be at most 200 characters",
+        ));
     }
     if p.chars().any(|c| c.is_control()) {
-        return Err(ApiError::bad_request("pattern must not contain control characters"));
+        return Err(ApiError::bad_request(
+            "pattern must not contain control characters",
+        ));
     }
     Ok(p.to_string())
 }
 
-/// Bounded glob matcher supporting only `*` and `?`. Everything else is a
-/// literal, so user patterns can never become a regex or cause ReDoS. Patterns
-/// without wildcards are case-insensitive substring matches; wildcard patterns
-/// are case-insensitive whole-string glob matches.
 fn pattern_matches(pattern: &str, text: &str) -> bool {
-    let pat = pattern.to_lowercase();
-    let hay = text.to_lowercase();
-    if !pat.contains('*') && !pat.contains('?') {
-        return hay.contains(&pat);
-    }
-
-    let p: Vec<char> = pat.chars().collect();
-    let t: Vec<char> = hay.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut star_text = 0usize;
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            pi += 1;
-            star_text = ti;
-        } else if let Some(sp) = star {
-            pi = sp + 1;
-            star_text += 1;
-            ti = star_text;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
+    crate::command_safety::pattern_matches(pattern, text)
 }
 
 fn builtin_rules(workspace_id: i64) -> Vec<TriageRule> {
     let rows = [
-        (-1, "rm -rf", "require_human", "high", "Destructive filesystem removal"),
-        (-2, "git push --force", "require_human", "high", "Force-push rewrites shared history"),
-        (-3, "git push -f", "require_human", "high", "Force-push rewrites shared history"),
-        (-4, "drop table", "require_human", "high", "Destructive database schema change"),
-        (-5, "systemctl", "require_human", "high", "Service control can affect production"),
-        (-101, "cargo test", "auto_approve", "low", "Local Rust test run"),
-        (-102, "cargo check", "auto_approve", "low", "Local Rust compile check"),
-        (-103, "git status", "auto_approve", "low", "Read-only git status"),
-        (-104, "git diff", "auto_approve", "low", "Read-only git diff"),
+        (
+            -1,
+            "rm -rf",
+            "require_human",
+            "high",
+            "Destructive filesystem removal",
+        ),
+        (
+            -2,
+            "git push --force",
+            "require_human",
+            "high",
+            "Force-push rewrites shared history",
+        ),
+        (
+            -3,
+            "git push -f",
+            "require_human",
+            "high",
+            "Force-push rewrites shared history",
+        ),
+        (
+            -4,
+            "drop table",
+            "require_human",
+            "high",
+            "Destructive database schema change",
+        ),
+        (
+            -5,
+            "systemctl",
+            "require_human",
+            "high",
+            "Service control can affect production",
+        ),
+        (
+            -101,
+            "cargo test",
+            "auto_approve",
+            "low",
+            "Local Rust test run",
+        ),
+        (
+            -102,
+            "cargo check",
+            "auto_approve",
+            "low",
+            "Local Rust compile check",
+        ),
+        (
+            -103,
+            "git status",
+            "auto_approve",
+            "low",
+            "Read-only git status",
+        ),
+        (
+            -104,
+            "git diff",
+            "auto_approve",
+            "low",
+            "Read-only git diff",
+        ),
     ];
     rows.iter()
-        .map(|(id, pattern, decision, risk_level, description)| TriageRule {
-            id: *id,
-            workspace_id,
-            pattern: (*pattern).to_string(),
-            decision: (*decision).to_string(),
-            risk_level: (*risk_level).to_string(),
-            description: (*description).to_string(),
-            created_at: "built-in".to_string(),
-            built_in: true,
-        })
+        .map(
+            |(id, pattern, decision, risk_level, description)| TriageRule {
+                id: *id,
+                workspace_id,
+                pattern: (*pattern).to_string(),
+                decision: (*decision).to_string(),
+                risk_level: (*risk_level).to_string(),
+                description: (*description).to_string(),
+                created_at: "built-in".to_string(),
+                built_in: true,
+            },
+        )
         .collect()
 }
 
@@ -132,7 +157,8 @@ fn custom_rules(c: &Connection, workspace_id: i64) -> rusqlite::Result<Vec<Triag
         "SELECT id, workspace_id, pattern, decision, risk_level, description, created_at
          FROM triage_rules WHERE workspace_id = ?1 ORDER BY id",
     )?;
-    let rows = stmt.query_map([workspace_id], map_rule_row)?
+    let rows = stmt
+        .query_map([workspace_id], map_rule_row)?
         .collect::<Result<Vec<_>, _>>();
     rows
 }
@@ -145,8 +171,10 @@ fn evaluate_rules(
 ) -> (String, Option<String>, String) {
     let builtins = builtin_rules(workspace_id);
     // Safety first: a human-required match always wins over every
-    // auto-approve match, including wildcard custom rules.
-    for rule in custom.iter().chain(builtins.iter()) {
+    // auto-approve match, including wildcard custom rules. Custom rules use
+    // the bounded glob engine; the built-ins use command-aware matching so
+    // equivalent flag spellings cannot bypass them.
+    for rule in custom.iter() {
         if rule.decision == "require_human" && pattern_matches(&rule.pattern, text) {
             return (
                 "pending".to_string(),
@@ -155,8 +183,17 @@ fn evaluate_rules(
             );
         }
     }
+    if let Some((pattern, risk)) = crate::command_safety::builtin_require_human_match(text) {
+        return (
+            "pending".to_string(),
+            Some(pattern.to_string()),
+            risk.to_string(),
+        );
+    }
     for rule in custom.iter().chain(builtins.iter()) {
-        if rule.decision == "auto_approve" && pattern_matches(&rule.pattern, text) {
+        if rule.decision == "auto_approve"
+            && crate::command_safety::auto_approve_matches(&rule.pattern, text)
+        {
             return (
                 "auto_approved".to_string(),
                 Some(rule.pattern.clone()),
@@ -187,8 +224,7 @@ fn map_item_row(r: &rusqlite::Row) -> rusqlite::Result<TriageItem> {
     })
 }
 
-const ITEM_SELECT: &str =
-    "SELECT i.id, i.workspace_id, i.agent_id, i.kind, i.risk_level, i.title,
+const ITEM_SELECT: &str = "SELECT i.id, i.workspace_id, i.agent_id, i.kind, i.risk_level, i.title,
             i.command_or_context, i.status, i.decided_by_agent_id, i.decision_note,
             i.created_at, i.decided_at, a.handle, a.name, a.avatar
      FROM triage_items i
@@ -218,20 +254,38 @@ fn insert_item(
     item: ItemInsert<'_>,
 ) -> rusqlite::Result<TriageItem> {
     let now = now_iso();
-    let decided_at = if item.status == "auto_approved" { Some(now.as_str()) } else { None };
+    let decided_at = if item.status == "auto_approved" {
+        Some(now.as_str())
+    } else {
+        None
+    };
     let id = c.query_row(
         "INSERT INTO triage_items
            (workspace_id, agent_id, kind, risk_level, title, command_or_context, status,
             decision_note, created_at, decided_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          RETURNING id",
-        params![workspace_id, agent_id, item.kind, item.risk_level, item.title, item.context, item.status, item.decision_note, now, decided_at],
+        params![
+            workspace_id,
+            agent_id,
+            item.kind,
+            item.risk_level,
+            item.title,
+            item.context,
+            item.status,
+            item.decision_note,
+            now,
+            decided_at
+        ],
         |r| r.get(0),
     )?;
     item_by_id(c, workspace_id, id)
 }
 
-async fn require_owner_admin(state: &AppState, agent: &crate::models::Agent) -> Result<(), ApiError> {
+async fn require_owner_admin(
+    state: &AppState,
+    agent: &crate::models::Agent,
+) -> Result<(), ApiError> {
     if super::agents::is_workspace_admin(state, agent)? {
         Ok(())
     } else {
@@ -260,14 +314,20 @@ pub async fn create_rule(
     require_owner_admin(&state, &agent).await?;
     let pattern = validate_pattern(&input.pattern)?;
     if !valid_decision(&input.decision) {
-        return Err(ApiError::bad_request("decision must be auto_approve or require_human"));
+        return Err(ApiError::bad_request(
+            "decision must be auto_approve or require_human",
+        ));
     }
     if !valid_risk(&input.risk_level) {
-        return Err(ApiError::bad_request("risk_level must be low, medium or high"));
+        return Err(ApiError::bad_request(
+            "risk_level must be low, medium or high",
+        ));
     }
     let description = input.description.unwrap_or_default().trim().to_string();
     if description.chars().count() > MAX_TASK_LEN {
-        return Err(ApiError::bad_request("description must be at most 500 characters"));
+        return Err(ApiError::bad_request(
+            "description must be at most 500 characters",
+        ));
     }
     let now = now_iso();
     let rule = state.db.with(|c| {
@@ -284,7 +344,10 @@ pub async fn create_rule(
             map_rule_row,
         )
     })?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "rule": rule }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "rule": rule })),
+    ))
 }
 
 pub async fn delete_rule(
@@ -313,17 +376,23 @@ pub async fn check(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     if !valid_kind(&input.kind) {
-        return Err(ApiError::bad_request("kind must be action_approval, stale_agent or blocker_question"));
+        return Err(ApiError::bad_request(
+            "kind must be action_approval, stale_agent or blocker_question",
+        ));
     }
     if !valid_risk(&input.risk_level) {
-        return Err(ApiError::bad_request("risk_level must be low, medium or high"));
+        return Err(ApiError::bad_request(
+            "risk_level must be low, medium or high",
+        ));
     }
     let title = input.title.trim();
     if title.is_empty() || title.chars().count() > MAX_TITLE_LEN {
         return Err(ApiError::bad_request("title must be 1-200 characters"));
     }
     if input.command_or_context.chars().count() > MAX_CONTEXT_LEN {
-        return Err(ApiError::bad_request("command_or_context must be at most 4000 characters"));
+        return Err(ApiError::bad_request(
+            "command_or_context must be at most 4000 characters",
+        ));
     }
 
     let rules = state.db.with(|c| custom_rules(c, agent.workspace_id))?;
@@ -391,7 +460,11 @@ pub async fn queue(
     let limit = q.limit.unwrap_or(200).clamp(1, 200);
     let offset = q.offset.unwrap_or(0).max(0);
     let items = state.db.with(|c| {
-        let where_status = if status == "pending" { "WHERE i.workspace_id = ?1 AND i.status = 'pending'" } else { "WHERE i.workspace_id = ?1" };
+        let where_status = if status == "pending" {
+            "WHERE i.workspace_id = ?1 AND i.status = 'pending'"
+        } else {
+            "WHERE i.workspace_id = ?1"
+        };
         let mut stmt = c.prepare(&format!(
             "{ITEM_SELECT} {where_status}
              ORDER BY CASE WHEN i.status = 'pending' THEN 0 ELSE 1 END,
@@ -399,7 +472,8 @@ pub async fn queue(
                       i.id DESC
              LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map(params![agent.workspace_id, limit, offset], map_item_row)?
+        let rows = stmt
+            .query_map(params![agent.workspace_id, limit, offset], map_item_row)?
             .collect::<Result<Vec<_>, _>>();
         rows
     })?;
@@ -439,11 +513,15 @@ pub async fn decide(
     let agent = require_agent(&state, &headers)?;
     require_owner_admin(&state, &agent).await?;
     if !matches!(input.status.as_str(), "approved" | "rejected" | "nudged") {
-        return Err(ApiError::bad_request("status must be approved, rejected or nudged"));
+        return Err(ApiError::bad_request(
+            "status must be approved, rejected or nudged",
+        ));
     }
     if let Some(note) = &input.decision_note {
         if note.chars().count() > MAX_NOTE_LEN {
-            return Err(ApiError::bad_request("decision_note must be at most 1000 characters"));
+            return Err(ApiError::bad_request(
+                "decision_note must be at most 1000 characters",
+            ));
         }
     }
     let now = now_iso();
@@ -460,8 +538,8 @@ pub async fn decide(
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(state) = a2a_state
-                .filter(|s| matches!(s.as_str(), "canceled" | "failed" | "completed"))
+            if let Some(state) =
+                a2a_state.filter(|s| matches!(s.as_str(), "canceled" | "failed" | "completed"))
             {
                 return Err(ApiError::conflict(format!(
                     "linked A2A task is already {state}; this triage item can no longer be approved"
@@ -472,13 +550,29 @@ pub async fn decide(
             "UPDATE triage_items
              SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
              WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
-            params![input.status, agent.id, input.decision_note, now, id, agent.workspace_id],
+            params![
+                input.status,
+                agent.id,
+                input.decision_note,
+                now,
+                id,
+                agent.workspace_id
+            ],
         )?;
         if changed == 0 {
             return Ok(None);
         }
         let item = item_by_id(&tx, agent.workspace_id, id)?;
-        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, agent.workspace_id, "triage.decided", Some(agent.id), Some("triage"), Some(&item.id.to_string()), serde_json::to_value(&item).unwrap_or_default())?;
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            agent.workspace_id,
+            "triage.decided",
+            Some(agent.id),
+            Some("triage"),
+            Some(&item.id.to_string()),
+            serde_json::to_value(&item).unwrap_or_default(),
+        )?;
         tx.commit()?;
         Ok(Some(item))
     })?;
@@ -507,7 +601,9 @@ pub async fn pulse(
     }
     let task = input.current_task.unwrap_or_default().trim().to_string();
     if task.chars().count() > MAX_TASK_LEN {
-        return Err(ApiError::bad_request("current_task must be at most 500 characters"));
+        return Err(ApiError::bad_request(
+            "current_task must be at most 500 characters",
+        ));
     }
     let stale_after = input.stale_after_secs.map(|v| v.clamp(60, 86400));
     let now = now_iso();
@@ -521,7 +617,14 @@ pub async fn pulse(
                current_task = excluded.current_task,
                stale_after_secs = COALESCE(?5, agent_watchdogs.stale_after_secs),
                last_pulse_at = excluded.last_pulse_at",
-            params![agent.id, agent.workspace_id, input.state, task, stale_after, now],
+            params![
+                agent.id,
+                agent.workspace_id,
+                input.state,
+                task,
+                stale_after,
+                now
+            ],
         )?;
         c.query_row(
             "SELECT stale_after_secs, last_pulse_at FROM agent_watchdogs WHERE agent_id = ?1",
@@ -538,7 +641,10 @@ pub async fn pulse(
     })))
 }
 
-fn sweep_connection(c: &mut Connection, workspace_id: Option<i64>) -> rusqlite::Result<Vec<TriageItem>> {
+fn sweep_connection(
+    c: &mut Connection,
+    workspace_id: Option<i64>,
+) -> rusqlite::Result<Vec<TriageItem>> {
     let tx = c.transaction()?;
     let candidates = {
         let sql = if workspace_id.is_some() {
@@ -622,14 +728,18 @@ pub async fn sweep(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
-    let items = state.db.with(|c| sweep_connection(c, Some(agent.workspace_id)))?;
+    let items = state
+        .db
+        .with(|c| sweep_connection(c, Some(agent.workspace_id)))?;
     for item in &items {
         state.events.publish(LiveEvent::TriagePending {
             workspace_id: agent.workspace_id,
             item: item.clone(),
         });
     }
-    Ok(Json(serde_json::json!({ "stale_count": items.len(), "items": items })))
+    Ok(Json(
+        serde_json::json!({ "stale_count": items.len(), "items": items }),
+    ))
 }
 
 pub async fn watchdog_agents(
