@@ -43,6 +43,38 @@ fn map_task_row(r: &rusqlite::Row) -> rusqlite::Result<super::tasks::Task> {
     })
 }
 
+fn ensure_a2a_task_access(
+    state: &AppState,
+    agent: &crate::models::Agent,
+    task_id: i64,
+) -> Result<(), ApiError> {
+    let admin = super::agents::is_workspace_admin(state, agent)?;
+    if admin {
+        return Ok(());
+    }
+    state.db.try_with(|c| {
+        let linked: i64 = c.query_row(
+            "SELECT COUNT(*) FROM a2a_tasks WHERE hub_task_id = ?1 AND workspace_id = ?2",
+            params![task_id, agent.workspace_id],
+            |r| r.get(0),
+        )?;
+        if linked == 0 {
+            return Ok(());
+        }
+        let participant: i64 = c.query_row(
+            "SELECT COUNT(*) FROM a2a_tasks
+             WHERE hub_task_id = ?1 AND workspace_id = ?2
+               AND (caller_agent_id = ?3 OR target_agent_id = ?3)",
+            params![task_id, agent.workspace_id, agent.id],
+            |r| r.get(0),
+        )?;
+        if participant == 0 {
+            return Err(ApiError::not_found("task not found"));
+        }
+        Ok(())
+    })
+}
+
 fn select_task(
     c: &rusqlite::Connection,
     id: i64,
@@ -713,6 +745,7 @@ async fn task_brief(
 ) -> Result<Json<Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
+    ensure_a2a_task_access(&state, &agent, id)?;
     let task = state
         .db
         .try_with(|c| select_task(c, id, agent.workspace_id))?;
@@ -759,6 +792,7 @@ async fn create_task_trace(
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
     let valid = validate_trace(input)?;
+    ensure_a2a_task_access(&state, &agent, id)?;
     let trace = state.db.try_with(|c| {
         select_task(c, id, agent.workspace_id)?;
         insert_trace(c, agent.workspace_id, agent.id, Some(id), None, valid)
@@ -773,6 +807,7 @@ async fn list_task_traces(
 ) -> Result<Json<Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
+    ensure_a2a_task_access(&state, &agent, id)?;
     let traces = state.db.try_with(|c| {
         select_task(c, id, agent.workspace_id)?;
         list_traces_for_task(c, id, agent.workspace_id)

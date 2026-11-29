@@ -1463,15 +1463,46 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
     };
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        // Cancellation must not be the trigger that first dispatches an
-        // approved input-required task. Only already-dispatched rows need the
-        // Hub-state sync here (notably to preserve a completed proof).
-        let should_sync = row.hub_task_id.is_some();
-        let (mut row, events, sync_changed) = if should_sync {
-            sync_task_row(&tx, row)?
+        // Re-read inside the transaction. tasks/get may have committed an
+        // approved dispatch after the caller-loaded row was read; linkage and
+        // triage decisions must be judged from the committed state, not the
+        // stale copy. SQLite's connection mutex makes this check atomic with
+        // the cancellation update.
+        let mut row = load_a2a_task(&tx, caller.workspace_id, &task_id)?.unwrap_or(row);
+        let triage_status: Option<String> = if let Some(triage_id) = row.triage_item_id {
+            tx.query_row(
+                "SELECT status FROM triage_items WHERE id = ?1 AND workspace_id = ?2",
+                params![triage_id, row.workspace_id],
+                |r| r.get(0),
+            )
+            .optional()?
         } else {
-            (row, SyncEvents::default(), false)
+            None
         };
+
+        let mut events = SyncEvents::default();
+        let mut sync_changed = false;
+        let mut decision_failed = false;
+
+        if !matches!(row.state.as_str(), "completed" | "failed" | "canceled") {
+            if matches!(triage_status.as_deref(), Some("rejected") | Some("nudged")) {
+                // Human rejection/nudge is a decision about the request itself and
+                // wins over a later cancellation attempt.
+                row.state = "failed".to_string();
+                row.updated_at = now_unix();
+                update_a2a_state(&tx, &row)?;
+                decision_failed = true;
+            } else if row.hub_task_id.is_some() {
+                // Already-dispatched work may have completed before the cancel
+                // call; preserve that terminal proof. Never-dispatched approvals
+                // deliberately skip this sync so cancel cannot trigger dispatch.
+                let (synced, synced_events, changed) = sync_task_row(&tx, row)?;
+                row = synced;
+                events = synced_events;
+                sync_changed = changed;
+            }
+        }
+
         let terminal = matches!(row.state.as_str(), "completed" | "failed");
         let mut canceled_now = false;
         if !terminal && row.state != "canceled" {
@@ -1496,14 +1527,21 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
         }
         let task = task_json(&tx, &row)?;
         tx.commit()?;
-        Ok((row, events, sync_changed, task, terminal, canceled_now))
+        Ok((
+            row,
+            events,
+            sync_changed || decision_failed,
+            task,
+            terminal,
+            canceled_now,
+        ))
     });
-    let (row, events, sync_changed, task, terminal, canceled_now) = match outcome {
+    let (row, events, state_changed, task, terminal, canceled_now) = match outcome {
         Ok(v) => v,
         Err(e) => return rpc_internal(id, "cancel A2A task", &e),
     };
     publish_sync_events(state, caller.workspace_id, events);
-    if sync_changed {
+    if state_changed || canceled_now {
         spawn_push_notification(state.clone(), row.id.clone(), task.clone());
     }
     if terminal {
@@ -1513,9 +1551,6 @@ fn tasks_cancel_inner(state: &AppState, caller: &Agent, params: &Value, id: &Val
             "task cannot be canceled",
             json!({ "code": "task_not_cancelable", "state": row.state }),
         );
-    }
-    if canceled_now {
-        spawn_push_notification(state.clone(), row.id.clone(), task.clone());
     }
     rpc_result(id, task)
 }

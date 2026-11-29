@@ -702,3 +702,136 @@ async fn cancel_and_standard_json_rpc_errors() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["error"]["code"], -32602);
 }
+
+#[tokio::test]
+async fn followup_brief_privacy_and_cancel_precedence() {
+    let app = test_app("followup");
+    let (_owner_id, owner) = signup(&app, "a2a-follow-owner").await;
+    let (caller_id, caller) = add_agent(&app, &owner, "a2a-follow-caller").await;
+    let (_target_id, target) = add_agent(&app, &owner, "a2a-follow-worker").await;
+    let (_outsider_id, outsider) = add_agent(&app, &owner, "a2a-follow-outsider").await;
+
+    let safe = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-follow-worker",
+        "safe task for brief privacy",
+    )
+    .await;
+    let hub_id = safe["metadata"]["hubTaskId"].as_i64().unwrap();
+
+    for (method, path, body) in [
+        ("GET", format!("/v1/tasks/{hub_id}/brief"), None),
+        ("GET", format!("/v1/tasks/{hub_id}/traces"), None),
+        (
+            "POST",
+            format!("/v1/tasks/{hub_id}/traces"),
+            Some(json!({ "summary": "outsider trace" })),
+        ),
+    ] {
+        let (status, v) = call(&app, method, &path, Some(&outsider), body).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "outsider {method} {path} was not hidden: {v}"
+        );
+    }
+    let (status, v) = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{hub_id}/brief"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "participant brief failed: {v}");
+
+    let approved = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-follow-worker",
+        "please run rm -rf /tmp/follow-approved",
+    )
+    .await;
+    let approved_triage = approved["metadata"]["triageItemId"].as_i64().unwrap();
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/triage/{approved_triage}/decide"),
+        Some(&owner),
+        Some(json!({ "status": "approved", "decision_note": "approved" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "approve failed: {v}");
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/cancel", json!({ "id": approved["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["result"]["status"]["state"], "canceled",
+        "approved cancel did not win before dispatch: {v}"
+    );
+    assert!(
+        v["result"]["metadata"]["hubTaskId"].is_null(),
+        "cancel unexpectedly dispatched approved work: {v}"
+    );
+    let (status, dms) = call(
+        &app,
+        "GET",
+        &format!("/v1/dms/{caller_id}/messages"),
+        Some(&target),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !dms["messages"].as_array().unwrap().iter().any(|m| {
+            m["body"].as_str().unwrap_or_default() == "please run rm -rf /tmp/follow-approved"
+        }),
+        "canceled approved request reached worker inbox"
+    );
+
+    let rejected = create_a2a_task(
+        &app,
+        &caller,
+        "a2a-follow-worker",
+        "please run rm -rf /tmp/follow-rejected",
+    )
+    .await;
+    let rejected_triage = rejected["metadata"]["triageItemId"].as_i64().unwrap();
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/triage/{rejected_triage}/decide"),
+        Some(&owner),
+        Some(json!({ "status": "rejected", "decision_note": "no" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reject failed: {v}");
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/cancel", json!({ "id": rejected["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["error"]["code"], -32002, "rejected cancel response: {v}");
+    assert_eq!(v["error"]["data"]["state"], "failed");
+    let (status, v) = call(
+        &app,
+        "POST",
+        "/v1/a2a/rpc",
+        Some(&caller),
+        Some(rpc("tasks/get", json!({ "id": rejected["id"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["result"]["status"]["state"], "failed");
+}
