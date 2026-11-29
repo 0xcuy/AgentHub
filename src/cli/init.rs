@@ -246,17 +246,40 @@ fn scan_toml_multiline_string(line: &str, state: &mut TomlMultilineString) {
     while i < bytes.len() {
         match *state {
             TomlMultilineString::Basic => {
-                if bytes[i..].starts_with(&[34, 34, 34]) && !escaped(bytes, i) {
-                    *state = TomlMultilineString::None;
-                    i += 3;
+                if bytes[i] == 34 && !escaped(bytes, i) {
+                    let mut end = i;
+                    while end < bytes.len() && bytes[end] == 34 {
+                        end += 1;
+                    }
+                    let run = end - i;
+                    if run >= 3 {
+                        // TOML permits one or two content quotes immediately
+                        // before the closing delimiter, so a run of four or
+                        // five quotes closes at its final three quotes.
+                        let close_start = i + run - 3;
+                        *state = TomlMultilineString::None;
+                        i = close_start + 3;
+                    } else {
+                        i = end;
+                    }
                 } else {
                     i += 1;
                 }
             }
             TomlMultilineString::Literal => {
-                if bytes[i..].starts_with(&[39, 39, 39]) {
-                    *state = TomlMultilineString::None;
-                    i += 3;
+                if bytes[i] == 39 {
+                    let mut end = i;
+                    while end < bytes.len() && bytes[end] == 39 {
+                        end += 1;
+                    }
+                    let run = end - i;
+                    if run >= 3 {
+                        let close_start = i + run - 3;
+                        *state = TomlMultilineString::None;
+                        i = close_start + 3;
+                    } else {
+                        i = end;
+                    }
                 } else {
                     i += 1;
                 }

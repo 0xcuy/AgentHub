@@ -92,7 +92,8 @@ impl Config {
 
     /// Write the config file with restrictive permissions (dir 700, file 600).
     pub fn save(path: &Path, cfg: &Config) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         if let Some(dir) = path.parent() {
             let existed = dir.exists();
             std::fs::create_dir_all(dir)
@@ -107,7 +108,19 @@ impl Config {
             }
         }
         let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-        std::fs::write(path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("cannot chmod {} before writing: {e}", path.display()))?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        file.write_all(body.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
         Ok(())
