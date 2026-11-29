@@ -113,10 +113,7 @@ async fn init_writes_merges_and_is_idempotent_for_all_runtimes() {
             "claude" | "gemini" => {
                 let v: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(v["mcpServers"]["other"]["command"], "other-mcp");
-                assert!(v["mcpServers"]["aghub"]["command"]
-                    .as_str()
-                    .unwrap()
-                    .contains("aghub"));
+                assert_eq!(v["mcpServers"]["aghub"]["command"], current_exe());
                 assert_eq!(v["keep"], true);
             }
             "codex" => {
@@ -173,10 +170,7 @@ async fn init_claude_global_uses_fake_home_config_dir() {
     assert!(target.exists());
     assert!(!project.join(".mcp.json").exists());
     let v: Value = serde_json::from_str(&std::fs::read_to_string(target).unwrap()).unwrap();
-    assert!(v["mcpServers"]["aghub"]["command"]
-        .as_str()
-        .unwrap()
-        .contains("aghub"));
+    assert_eq!(v["mcpServers"]["aghub"]["command"], current_exe());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -724,4 +718,8 @@ async fn reply_to_is_returned_on_create_and_idempotent_replay_for_channels_and_d
         .await
         .unwrap();
     assert_eq!(cross_dm.status(), 400);
+}
+
+fn current_exe() -> String {
+    std::env::current_exe().unwrap().display().to_string()
 }

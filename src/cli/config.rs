@@ -115,14 +115,18 @@ impl Config {
             .mode(0o600)
             .open(path)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot chmod {} before writing: {e}", path.display()))?;
         file.set_len(0)
             .map_err(|e| format!("cannot truncate {}: {e}", path.display()))?;
         file.write_all(body.as_bytes())
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
         Ok(())
     }
 }
