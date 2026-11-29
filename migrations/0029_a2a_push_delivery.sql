@@ -3,3 +3,4 @@
 -- visibility into the most recent delivery attempt instead of a server-only log.
 ALTER TABLE a2a_tasks ADD COLUMN push_last_error TEXT;
 ALTER TABLE a2a_tasks ADD COLUMN push_last_attempt_at INTEGER;
+ALTER TABLE a2a_tasks ADD COLUMN push_last_outcome TEXT;

@@ -622,6 +622,10 @@ async fn push_config_rejects_ssrf_and_never_leaks_token() {
         v["result"]["pushNotificationConfig"]["lastDeliveryAt"],
         Value::Null
     );
+    assert_eq!(
+        v["result"]["pushNotificationConfig"]["lastDeliveryOutcome"],
+        Value::Null
+    );
     assert!(
         !v.to_string().contains("secret-hook-token"),
         "token leaked in get: {v}"

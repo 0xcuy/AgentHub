@@ -1683,8 +1683,10 @@ paths:
         credentials, localhost/private/link-local/metadata ranges) and report
         `reachability: unverified-at-setup` because receivers may start later;
         delivery validates and pins DNS answers, never follows redirects, and
-        records the latest outcome in `lastDeliveryError`/`lastDeliveryAt`.
-        Tokens are stored but never returned by `get`.
+        records the latest outcome in `lastDeliveryOutcome`,
+        `lastDeliveryError`, and `lastDeliveryAt`; any HTTP response counts as
+        reachable even when the receiver rejects it. Tokens are stored but
+        never returned by `get`.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
       requestBody:
