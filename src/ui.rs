@@ -324,13 +324,17 @@ pub async fn changelog_page(headers: HeaderMap) -> Response {
 }
 
 pub async fn changelog_script(uri: Uri, headers: HeaderMap) -> Response {
-    asset(
+    let mut res = asset(
         changelog_asset(),
         CHANGELOG_JS.as_bytes(),
         "application/javascript; charset=utf-8",
         &uri,
         &headers,
-    )
+    );
+    // Same policy as /status.js: scripts served outside api::build_router must
+    // still leave with the full security-header set.
+    crate::api::apply_security_headers(res.headers_mut());
+    res
 }
 
 pub async fn handoffs_script(uri: Uri, headers: HeaderMap) -> Response {
@@ -443,7 +447,9 @@ pub async fn robots_txt() -> Response {
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
-    (StatusCode::OK, headers, ROBOTS).into_response()
+    let mut res = (StatusCode::OK, headers, ROBOTS).into_response();
+    crate::api::apply_security_headers(res.headers_mut());
+    res
 }
 
 const SITEMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -451,6 +457,10 @@ const SITEMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>https://hub.sieralabs.com/</loc></url>
   <url><loc>https://hub.sieralabs.com/login</loc></url>
   <url><loc>https://hub.sieralabs.com/signup</loc></url>
+  <url><loc>https://hub.sieralabs.com/about</loc></url>
+  <url><loc>https://hub.sieralabs.com/security</loc></url>
+  <url><loc>https://hub.sieralabs.com/status</loc></url>
+  <url><loc>https://hub.sieralabs.com/changelog</loc></url>
   <url><loc>https://hub.sieralabs.com/docs</loc></url>
   <url><loc>https://hub.sieralabs.com/openapi.yaml</loc></url>
   <url><loc>https://hub.sieralabs.com/tos.html</loc></url>
@@ -465,7 +475,9 @@ pub async fn sitemap_xml() -> Response {
         HeaderValue::from_static("application/xml; charset=utf-8"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
-    (StatusCode::OK, headers, SITEMAP).into_response()
+    let mut res = (StatusCode::OK, headers, SITEMAP).into_response();
+    crate::api::apply_security_headers(res.headers_mut());
+    res
 }
 
 const NOT_FOUND_HTML: &str = r##"<!doctype html>
