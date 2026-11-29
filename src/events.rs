@@ -15,6 +15,16 @@ pub enum LiveEvent {
         agent_id: i64,
         mail: crate::models::MailMessage,
     },
+    #[serde(rename = "triage.pending")]
+    TriagePending {
+        workspace_id: i64,
+        item: crate::models::TriageItem,
+    },
+    #[serde(rename = "triage.decision")]
+    TriageDecision {
+        workspace_id: i64,
+        item: crate::models::TriageItem,
+    },
 }
 
 #[derive(Clone)]

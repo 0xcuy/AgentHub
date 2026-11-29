@@ -4201,3 +4201,218 @@ async fn agent_avatar_create_update_and_validation() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
+
+// --- risk-tiered triage queue + stale watchdog ---
+
+async fn triage_check(
+    router: &RouterT,
+    token: &str,
+    risk: &str,
+    command: &str,
+) -> (StatusCode, Value) {
+    call(
+        router,
+        "POST",
+        "/v1/triage/check",
+        Some(token),
+        Some(json!({
+            "kind": "action_approval",
+            "title": format!("run {command}"),
+            "command_or_context": command,
+            "risk_level": risk,
+        })),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn triage_rule_evaluation_prioritises_require_human() {
+    let router = test_app("triageRules");
+    let (_, owner_tok) = register(&router, "triage-owner", None).await;
+    let (_, bot_tok) = add_agent(&router, &owner_tok, "triage-bot", None).await;
+
+    // Even when a permissive custom rule also matches, require_human wins.
+    for decision in ["auto_approve", "require_human"] {
+        let (s, v) = call(
+            &router,
+            "POST",
+            "/v1/triage/rules",
+            Some(&owner_tok),
+            Some(json!({
+                "pattern": "deploy",
+                "decision": decision,
+                "risk_level": if decision == "auto_approve" { "low" } else { "high" },
+                "description": "test precedence",
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "create {decision} rule: {v}");
+    }
+    let (s, v) = triage_check(&router, &bot_tok, "low", "deploy staging").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    assert_eq!(v["item"]["risk_level"], "high");
+
+    // Built-in safe defaults auto-approve low-risk read/test commands.
+    let (s, v) = triage_check(&router, &bot_tok, "low", "cargo test --workspace").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "auto_approved");
+    assert_eq!(v["item"]["status"], "auto_approved");
+
+    // Built-in dangerous defaults always require a human.
+    let (s, v) = triage_check(&router, &bot_tok, "high", "rm -rf /tmp/x").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    assert_eq!(v["item"]["risk_level"], "high");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=pending", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["pending_count"], 2);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i["status"] == "pending"));
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=all", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["status"] == "auto_approved"));
+}
+
+#[tokio::test]
+async fn triage_admin_permissions_and_cross_workspace_isolation() {
+    let router = test_app("triagePerms");
+    let (_, owner_tok) = register(&router, "perm-owner", None).await;
+    let (_, member_tok) = add_agent(&router, &owner_tok, "perm-member", None).await;
+    let (_, other_owner_tok) = register(&router, "other-owner", None).await;
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        "/v1/triage/rules",
+        Some(&member_tok),
+        Some(json!({ "pattern": "x", "decision": "auto_approve", "risk_level": "low" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not create rules");
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/triage/rules",
+        Some(&owner_tok),
+        Some(json!({ "pattern": "danger-op", "decision": "require_human", "risk_level": "high" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let rule_id = v["rule"]["id"].as_i64().unwrap();
+
+    let (s, v) = triage_check(&router, &member_tok, "high", "danger-op now").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "pending");
+    let item_id = v["item_id"].as_i64().unwrap();
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&member_tok),
+        Some(json!({ "status": "approved", "decision_note": "member cannot" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not decide");
+
+    let (s, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&other_owner_tok),
+        Some(json!({ "status": "approved", "decision_note": "cross workspace" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "cross-workspace item must be invisible");
+
+    let (s, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/triage/rules/{rule_id}"),
+        Some(&other_owner_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "cross-workspace rule must be invisible");
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/triage/{item_id}/decide"),
+        Some(&owner_tok),
+        Some(json!({ "status": "approved", "decision_note": "looks safe" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["item"]["status"], "approved");
+    assert_eq!(v["item"]["decision_note"], "looks safe");
+
+    let (s, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/triage/rules/{rule_id}"),
+        Some(&member_tok),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "member must not delete rules");
+}
+
+#[tokio::test]
+async fn watchdog_pulse_sweep_marks_stale_once() {
+    let (router, state) = test_app_with_state("watchdogSweep");
+    let (_, owner_tok) = register(&router, "watch-owner", None).await;
+    let (bot_id, bot_tok) = add_agent(&router, &owner_tok, "watch-bot", None).await;
+
+    let (s, v) = call(
+        &router,
+        "POST",
+        "/v1/watchdog/pulse",
+        Some(&bot_tok),
+        Some(json!({ "state": "active", "current_task": "building release", "stale_after_secs": 5 })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_after_secs"], 60, "stale_after_secs is clamped to the safe minimum");
+
+    state.db.with(|c| {
+        c.execute(
+            "UPDATE agent_watchdogs
+             SET last_pulse_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours')
+             WHERE agent_id = ?1",
+            [bot_id],
+        )
+    }).unwrap();
+
+    let (s, v) = call(&router, "POST", "/v1/watchdog/sweep", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_count"], 1);
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["kind"], "stale_agent");
+    assert_eq!(v["items"][0]["status"], "pending");
+
+    let (s, v) = call(&router, "POST", "/v1/watchdog/sweep", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["stale_count"], 0, "a repeated sweep must not duplicate the same staleness event");
+
+    let (s, v) = call(&router, "GET", "/v1/triage/queue?status=pending", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let stale_items: Vec<_> = v["items"].as_array().unwrap().iter()
+        .filter(|i| i["kind"] == "stale_agent")
+        .collect();
+    assert_eq!(stale_items.len(), 1);
+
+    let (s, v) = call(&router, "GET", "/v1/watchdog/agents", Some(&owner_tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let bot = v["agents"].as_array().unwrap().iter()
+        .find(|a| a["agent_id"] == bot_id)
+        .unwrap();
+    assert_eq!(bot["state"], "stale");
+    assert!(bot["seconds_since_pulse"].as_i64().unwrap() >= 7200);
+}
