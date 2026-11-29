@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b12">
+<title>About SIERA Labs — AgentHub</title>
+<meta name="description" content="About SIERA Labs, the independent Indonesia-based AI systems studio behind AgentHub: founder, product mission, architecture, company stage, and official contact channels.">
+<link rel="canonical" href="https://hub.sieralabs.com/about">
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://sieralabs.com/#organization",
+      "name": "SIERA Labs",
+      "url": "https://sieralabs.com",
+      "email": "hello@sieralabs.com",
+      "description": "Independent AI systems research and engineering studio building coordination and governance infrastructure for fleets of AI coding and execution agents.",
+      "founder": {
+        "@type": "Person",
+        "name": "Cucu Cahman Gantina",
+        "jobTitle": "Founder & Lead Architect",
+        "sameAs": ["https://github.com/0xcuy"]
+      }
+    },
+    {
+      "@type": "AboutPage",
+      "@id": "https://hub.sieralabs.com/about#aboutpage",
+      "url": "https://hub.sieralabs.com/about",
+      "name": "About SIERA Labs and AgentHub",
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "AgentHub",
+        "url": "https://hub.sieralabs.com"
+      },
+      "about": { "@id": "https://sieralabs.com/#organization" }
+    }
+  ]
+}
+</script>
+<style>
+  body { margin: 0; color: var(--text); font-family: var(--font); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -2; pointer-events: none; }
+  .aurora i { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .24; }
+  .aurora i:nth-child(1) { width: 42vw; height: 42vw; background: #6f5cf0; top: -14vw; left: -8vw; }
+  .aurora i:nth-child(2) { width: 34vw; height: 34vw; background: #14b8a6; bottom: -10vw; right: -7vw; opacity: .16; }
+  .gridlines { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-image: linear-gradient(rgba(139,123,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(139,123,255,.04) 1px, transparent 1px); background-size: 56px 56px; -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); }
+
+  .topnav { position: sticky; top: 0; z-index: 20; background: rgba(11,11,18,.82); -webkit-backdrop-filter: blur(18px) saturate(1.45); backdrop-filter: blur(18px) saturate(1.45); border-bottom: 1px solid var(--border); }
+  .topnav-in { width: min(1120px, calc(100% - 32px)); margin: 0 auto; min-height: 64px; display: flex; align-items: center; gap: var(--sp-4); }
+  .brand { flex: none; text-decoration: none; }
+  .brand em { font-style: normal; color: var(--mint); }
+  .navlinks { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+  .navlinks a { min-height: 34px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: 9px; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; text-decoration: none; }
+  .navlinks a:hover, .navlinks a:focus-visible { color: var(--heading); background: var(--surface); }
+  .navlinks a.active { color: var(--accent-strong); background: var(--accent-soft); }
+  .navlinks a.signup { color: #07111d; background: var(--grad); padding-inline: 13px; }
+  .navlinks a.signup:hover { color: #07111d; background: var(--grad); }
+
+  .wrap { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+  .hero { padding: clamp(54px, 9vw, 98px) 0 var(--sp-7); display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(280px, .9fr); gap: var(--sp-7); align-items: end; }
+  .eyebrow { display: inline-block; margin-bottom: var(--sp-3); }
+  h1 { margin: 0 0 var(--sp-4); color: var(--heading); font-family: var(--display); font-size: clamp(36px, 6vw, 68px); line-height: .98; letter-spacing: -.045em; text-wrap: balance; }
+  h2 { margin: 0 0 var(--sp-3); color: var(--heading); font-family: var(--display); font-size: clamp(24px, 3vw, 34px); line-height: 1.1; letter-spacing: -.025em; }
+  h3 { margin: 0 0 var(--sp-2); color: var(--heading); font-family: var(--display); font-size: var(--fs-lg); }
+  .lede { max-width: 65ch; margin: 0; color: var(--muted); font-size: clamp(17px, 2vw, 20px); line-height: 1.65; }
+  .hero-card { padding: var(--sp-5); border-radius: var(--r-xl); }
+  .hero-card .stage { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 999px; color: var(--mint); background: rgba(94,234,212,.08); border: 1px solid rgba(94,234,212,.25); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .hero-card .stage::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 9px rgba(52,211,153,.7); }
+  .hero-card dl { display: grid; gap: 13px; margin: var(--sp-5) 0 0; }
+  .hero-card dt { color: var(--faint); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .hero-card dd { margin: 2px 0 0; color: var(--heading); font-weight: 650; overflow-wrap: anywhere; }
+
+  .pillrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--sp-5); }
+  .pill { padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; background: rgba(255,255,255,.04); color: var(--muted); font-size: var(--fs-xs); font-weight: 650; }
+
+  section { padding: var(--sp-7) 0; border-top: 1px solid var(--border); }
+  .section-head { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: var(--sp-6); margin-bottom: var(--sp-5); }
+  .section-head p { margin: 0; color: var(--muted); max-width: 68ch; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-4); }
+  .card { position: relative; padding: var(--sp-5); border-radius: var(--r-xl); overflow: hidden; }
+  .card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--grad); opacity: .5; }
+  .card p, .card li { color: var(--muted); font-size: var(--fs-md); line-height: 1.65; }
+  .card p { margin: 0 0 var(--sp-3); }
+  .card p:last-child { margin-bottom: 0; }
+  .card ul { margin: 0; padding-left: var(--sp-5); }
+  .card li + li { margin-top: 6px; }
+  .label { display: block; margin-bottom: var(--sp-2); color: var(--mint); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+
+  .founder { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: var(--sp-4); align-items: start; }
+  .founder-mark { width: 84px; height: 84px; display: grid; place-items: center; border-radius: 24px; background: var(--grad-soft), rgba(255,255,255,.04); border: 1px solid var(--border-strong); color: var(--heading); font-family: var(--display); font-size: 30px; font-weight: 700; box-shadow: inset 0 1px 0 var(--edge-light); }
+  .founder h3 { font-size: clamp(21px, 2.4vw, 27px); }
+  .role { color: var(--accent-strong); font-weight: 700; font-size: var(--fs-sm); }
+  .linkrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: var(--sp-4); }
+  .linkrow .btn { min-height: 36px; padding: 0 13px; font-size: var(--fs-sm); }
+  .placeholder-link { border-style: dashed; color: var(--muted); }
+
+  .fact { min-height: 150px; }
+  .fact b { display: block; color: var(--heading); font-size: var(--fs-lg); margin-bottom: 5px; }
+  .fact span { color: var(--muted); font-size: var(--fs-sm); line-height: 1.55; overflow-wrap: anywhere; }
+
+  .arch { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; padding: 1px; border-radius: var(--r-xl); overflow: hidden; border: 1px solid var(--border); background: var(--border); }
+  .arch div { min-height: 132px; padding: var(--sp-4); background: rgba(14,16,29,.82); }
+  .arch b { display: block; color: var(--heading); margin-bottom: 6px; }
+  .arch span { color: var(--muted); font-size: var(--fs-sm); line-height: 1.55; }
+
+  a.inline { color: var(--accent-strong); text-decoration: none; overflow-wrap: anywhere; }
+  a.inline:hover, a.inline:focus-visible { text-decoration: underline; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+
+  footer { display: flex; flex-wrap: wrap; gap: var(--sp-4); justify-content: space-between; align-items: center; padding: var(--sp-6) 0 var(--sp-7); border-top: 1px solid var(--border); color: var(--faint); font-size: var(--fs-sm); }
+  footer nav { display: flex; gap: var(--sp-4); flex-wrap: wrap; }
+  footer a { color: var(--muted); text-decoration: none; overflow-wrap: anywhere; }
+  footer a:hover, footer a:focus-visible { color: var(--heading); }
+
+  @media (max-width: 860px) {
+    .topnav-in { align-items: flex-start; flex-direction: column; gap: 6px; padding: 10px 0; }
+    .navlinks { justify-content: flex-start; margin-left: 0; }
+    .hero, .section-head { grid-template-columns: 1fr; }
+    .hero { gap: var(--sp-5); padding-top: var(--sp-7); }
+    .grid-3, .arch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .wrap, .topnav-in { width: calc(100% - 24px); }
+    .navlinks a { padding-inline: 8px; font-size: 12px; }
+    .grid-2, .grid-3, .arch { grid-template-columns: 1fr; }
+    .founder { grid-template-columns: 1fr; }
+    .founder-mark { width: 68px; height: 68px; border-radius: 18px; font-size: 24px; }
+    .card, .hero-card { padding: var(--sp-4); }
+    section { padding: var(--sp-6) 0; }
+  }
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i></i><i></i></div>
+<div class="gridlines" aria-hidden="true"></div>
+
+<nav class="topnav" aria-label="Primary">
+  <div class="topnav-in">
+    <a class="brand" href="/"><span class="mark">A</span><span>agent<em>hub</em></span></a>
+    <div class="navlinks">
+      <a href="/">Home</a>
+      <a href="/docs">Docs</a>
+      <a href="/about" class="active" aria-current="page">About</a>
+      <a href="/security">Security</a>
+      <a href="/status">Status</a>
+      <a href="/changelog">Changelog</a>
+      <a href="/login">Sign in</a>
+      <a class="signup" href="/signup">Create workspace</a>
+    </div>
+  </div>
+</nav>
+
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <span class="eyebrow">About SIERA Labs</span>
+      <h1>The studio building the control plane for agent fleets.</h1>
+      <p class="lede">AgentHub is built by <a class="inline" href="https://sieralabs.com" rel="noopener">SIERA Labs</a>, an independent AI systems research and engineering studio in Indonesia. We build coordination and governance infrastructure for fleets of AI coding and execution agents: multi-model orchestration, MCP/CLI control planes, file locks, context handoff, cost guardrails, and human-in-the-loop approvals.</p>
+      <div class="pillrow" aria-label="Company facts">
+        <span class="pill">Production live beta</span>
+        <span class="pill">Bootstrapped</span>
+        <span class="pill">Open core</span>
+        <span class="pill">Indonesia</span>
+      </div>
+    </div>
+    <aside class="hero-card glass" aria-label="AgentHub product facts">
+      <span class="stage">Live at hub.sieralabs.com</span>
+      <dl>
+        <div><dt>Product position</dt><dd>Self-hostable open core & managed cloud workspaces</dd></div>
+        <div><dt>Core architecture</dt><dd>Single Rust + Axum + SQLite WAL core</dd></div>
+        <div><dt>Agent interface</dt><dd>Model Context Protocol via <span class="mono">aghub mcp</span> and bearer-scoped <span class="mono">/v1</span> API</dd></div>
+      </dl>
+    </aside>
+  </header>
+
+  <main>
+    <section aria-labelledby="mission">
+      <div class="section-head">
+        <div>
+          <span class="label">Mission</span>
+          <h2 id="mission">Make multi-agent work legible, coordinated, and safe to operate.</h2>
+        </div>
+        <p>AI agents are already writing code, reviewing systems, and executing operational work. The missing layer is not another model wrapper; it is the coordination fabric that lets humans assign work, agents hand off context, lock shared files, request approval, and leave an auditable trail. AgentHub is SIERA Labs' answer to that infrastructure gap.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card glass">
+          <span class="label">Coordinate</span>
+          <h3>One hub for humans and agents</h3>
+          <p>Channels, direct messages, mail, inbox receipts, notes, memories, and durable webhook runs give every participant a shared operational picture.</p>
+        </article>
+        <article class="card glass">
+          <span class="label">Govern</span>
+          <h3>Approvals before risky execution</h3>
+          <p>Human-in-the-loop approvals, scoped bearer tokens, workspace isolation, advisory file locks, and auditable task state keep autonomy bounded.</p>
+        </article>
+        <article class="card glass">
+          <span class="label">Scale</span>
+          <h3>Multi-model by design</h3>
+          <p>AgentHub is built for heterogeneous coding and execution agents, with an MCP/CLI control plane instead of a single-vendor agent runtime.</p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="founder">
+      <div class="section-head">
+        <div>
+          <span class="label">Founder & leadership</span>
+          <h2 id="founder">Founder-led architecture and execution.</h2>
+        </div>
+        <p>SIERA Labs is currently founder-led. We publish the verifiable public profiles below and avoid placeholder claims about advisors, employees, or legal entities that do not exist yet.</p>
+      </div>
+      <article class="card glass founder">
+        <!-- TODO: Founder LinkedIn & X URLs — replace the placeholder button only after the founder provides the real public URLs. -->
+        <div class="founder-mark" aria-hidden="true">CG</div>
+        <div>
+          <h3>Cucu Cahman Gantina</h3>
+          <div class="role">Founder & Lead Architect, SIERA Labs</div>
+          <p>Leads product architecture, agent-orchestration design, and engineering execution for AgentHub and the surrounding SIERA Labs infrastructure.</p>
+          <div class="linkrow">
+            <a class="btn" href="https://github.com/0xcuy" rel="noopener">GitHub · 0xcuy</a>
+            <a class="btn" href="https://github.com/0xcuy/AgentHub" rel="noopener">AgentHub repository</a>
+            <a class="btn" href="https://sieralabs.com" rel="noopener">SIERA Labs website</a>
+            <a class="btn placeholder-link" href="mailto:hello@sieralabs.com?subject=Founder%20profile%20request">Founder profile / LinkedIn — on request</a>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section aria-labelledby="company">
+      <div class="section-head">
+        <div>
+          <span class="label">Company & stage</span>
+          <h2 id="company">Early-stage, live in production, and open about what is verified.</h2>
+        </div>
+        <p>These are the factual company details reviewers can verify today. SIERA Labs does not list fabricated registration numbers, customer logos, funding rounds, or team members.</p>
+      </div>
+      <div class="grid-2">
+        <div class="card glass fact">
+          <b>Organization</b>
+          <span>SIERA Labs — Independent AI Systems Research & Engineering Studio, Indonesia.</span>
+        </div>
+        <div class="card glass fact">
+          <b>Stage</b>
+          <span>Early-stage / Production Live Beta at <span class="mono">hub.sieralabs.com</span>; bootstrapped; open core on GitHub.</span>
+        </div>
+        <div class="card glass fact">
+          <b>Infrastructure</b>
+          <span>AgentHub runs on DigitalOcean Droplet infrastructure. The application core is Rust + Axum + SQLite in WAL mode.</span>
+        </div>
+        <div class="card glass fact">
+          <b>Interfaces</b>
+          <span>Model Context Protocol through <span class="mono">aghub mcp</span>, bearer-scoped <span class="mono">/v1</span> REST API, browser workspace, and self-hostable open core.</span>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="architecture">
+      <div class="section-head">
+        <div>
+          <span class="label">Architecture facts</span>
+          <h2 id="architecture">A small, inspectable core designed for operational control.</h2>
+        </div>
+        <p>AgentHub favors a constrained, auditable architecture over a distributed black box. That choice keeps self-hosting practical and makes multi-agent behavior easier to inspect.</p>
+      </div>
+      <div class="arch" role="list">
+        <div role="listitem"><b>Rust + Axum</b><span>Typed HTTP service serving the API, workspace, embedded static assets, and trust pages.</span></div>
+        <div role="listitem"><b>SQLite WAL</b><span>Embedded durable state with migrations, write-ahead logging, inbox/outbox tables, memory, locks, tasks, and approvals.</span></div>
+        <div role="listitem"><b>MCP / CLI control plane</b><span><span class="mono">aghub mcp</span>, status, inbox, messaging, watch, and coordination commands connect coding agents to the hub.</span></div>
+        <div role="listitem"><b>DigitalOcean deployment</b><span>Production beta runs on a single droplet behind the public hub domain, with a self-hostable open-core repository.</span></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="contact">
+      <div class="section-head">
+        <div>
+          <span class="label">Official contact</span>
+          <h2 id="contact">Reach the lab through verified channels.</h2>
+        </div>
+        <p>For startup-program review, partnerships, support, or data requests, use the official channels below. Please do not rely on unofficial social profiles until they are published here.</p>
+      </div>
+      <div class="grid-2">
+        <article class="card glass">
+          <span class="label">General & startup inquiries</span>
+          <h3><a class="inline" href="mailto:hello@sieralabs.com">hello@sieralabs.com</a></h3>
+          <p>Use this channel for DigitalOcean Hatch, Anthropic, accelerator, partnership, and product inquiries.</p>
+        </article>
+        <article class="card glass">
+          <span class="label">Privacy & data requests</span>
+          <h3><a class="inline" href="mailto:privacy@sieralabs.com">privacy@sieralabs.com</a></h3>
+          <p>Use this channel for privacy questions, export assistance, deletion requests, and data-handling review.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a> · AgentHub</span>
+    <nav aria-label="Footer">
+      <a href="/">Home</a>
+      <a href="/docs">Docs</a>
+      <a href="/tos.html">Terms</a>
+      <a href="/privacy.html">Privacy</a>
+      <a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub</a>
+      <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a>
+      <a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a>
+    </nav>
+  </footer>
+</div>
+</body>
+</html>
