@@ -229,7 +229,20 @@ pub async fn me(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
-    Ok(Json(serde_json::json!({ "agent": agent })))
+    let workspace = state.db.with(|c| {
+        c.query_row(
+            "SELECT id, name, slug FROM workspaces WHERE id = ?1",
+            [agent.workspace_id],
+            |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "slug": r.get::<_, String>(2)?,
+                }))
+            },
+        )
+    })?;
+    Ok(Json(serde_json::json!({ "agent": agent, "workspace": workspace })))
 }
 
 pub async fn update_me(

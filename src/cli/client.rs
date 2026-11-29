@@ -5,6 +5,8 @@
 use super::config::Config;
 use serde_json::{json, Value};
 
+pub const CLI_USER_AGENT: &str = concat!("AgentHub-CLI/", env!("CARGO_PKG_VERSION"), " (+https://hub.sieralabs.com)");
+
 #[derive(Debug)]
 pub struct CliError {
     pub status: Option<u16>,
@@ -46,11 +48,25 @@ pub struct HubClient {
 
 impl HubClient {
     pub fn new(base: &str, token: &str) -> Result<Self, String> {
+        let mut json_headers = reqwest::header::HeaderMap::new();
+        json_headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/json"),
+        );
+        let mut stream_headers = reqwest::header::HeaderMap::new();
+        stream_headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("text/event-stream"),
+        );
         let http = reqwest::Client::builder()
+            .user_agent(CLI_USER_AGENT)
+            .default_headers(json_headers)
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| format!("cannot build http client: {e}"))?;
         let stream_http = reqwest::Client::builder()
+            .user_agent(CLI_USER_AGENT)
+            .default_headers(stream_headers)
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| format!("cannot build stream http client: {e}"))?;
@@ -103,20 +119,25 @@ impl HubClient {
             .text()
             .await
             .map_err(|e| CliError::local(format!("cannot read response body: {e}")))?;
-        let v: Value = if text.trim().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text)
-                .map_err(|e| CliError::local(format!("hub sent non-JSON response ({status}): {e}")))?
-        };
+        let parsed: Option<Value> = serde_json::from_str(&text).ok();
         if !(200..300).contains(&status) {
-            let message = v["error"]["message"]
-                .as_str()
-                .map(|m| m.to_string())
-                .unwrap_or_else(|| text.chars().take(300).collect());
+            let lower = text.to_lowercase();
+            let message = parsed
+                .as_ref()
+                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+                .unwrap_or_else(|| {
+                    if status == 403 && (lower.contains("cloudflare") || lower.contains("attention required")) {
+                        "blocked by edge/WAF challenge; ensure the client sends a non-empty User-Agent and retry".to_string()
+                    } else {
+                        text.chars().take(300).collect()
+                    }
+                });
             return Err(CliError::http(status, message));
         }
-        Ok(v)
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        parsed.ok_or_else(|| CliError::local(format!("hub sent non-JSON response ({status})")))
     }
 
     pub async fn get(&self, path: &str) -> Result<Value, CliError> {

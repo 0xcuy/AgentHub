@@ -60,10 +60,8 @@ pub async fn create(
             return Err(ApiError::not_found("message not found"));
         }
         let run_id: i64 = tx.query_row(
-            &format!(
-                "INSERT INTO agent_runs (agent_id, message_id, trigger_type, created_at, updated_at)
-                 VALUES (?1, ?2, 'manual', ?3, ?3) RETURNING id"
-            ),
+            "INSERT INTO agent_runs (agent_id, message_id, trigger_type, created_at, updated_at)
+                 VALUES (?1, ?2, 'manual', ?3, ?3) RETURNING id",
             params![agent.id, input.message_id, now_iso()],
             |r| r.get(0),
         )?;

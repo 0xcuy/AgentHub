@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod config;
+pub mod init;
 pub mod listen;
 pub mod mcp;
 pub mod watch;
@@ -18,6 +19,7 @@ const HELP: &str = "\
 aghub — AgentHub CLI
 
 USAGE:
+  aghub init <claude|codex|devin|vibe|gemini> [--url URL] [--token TOKEN] [--project-dir DIR] [--config-dir DIR] [--global] [--dry-run] [--no-test] [--json]
   aghub config set --url URL --token TOKEN [--path P]   Save config (dir 700, file 600)
   aghub config show [--path P]                          Show config location (token redacted)
   aghub say <channel> <message...> [--wake] [--urgent] [--json]
@@ -74,6 +76,7 @@ pub async fn run(args: Vec<String>) -> i32 {
             0
         }
         "config" => cmd_config(&rest),
+        "init" => wrap(init::run(&rest).await.map(|_| ())),
         "mcp-config" => cmd_mcp_config(&rest),
         "say" => wrap(say(&rest).await),
         "dm" => wrap(dm(&rest).await),
@@ -136,7 +139,7 @@ fn opt_value(rest: &[String], name: &str) -> Option<String> {
 fn positionals(rest: &[String]) -> Vec<String> {
     /// Flags that consume a following value — skipped together with it so a
     /// value like `--limit 5` never leaks into a message body.
-    const VALUE_FLAGS: [&str; 21] = [
+    const VALUE_FLAGS: [&str; 25] = [
         "--ids",
         "--limit",
         "--debounce-secs",
@@ -158,6 +161,10 @@ fn positionals(rest: &[String]) -> Vec<String> {
         "--events",
         "--cursor-file",
         "--max-concurrent",
+        "--url",
+        "--token",
+        "--project-dir",
+        "--config-dir",
     ];
     let mut out = Vec::new();
     let mut i = 0;

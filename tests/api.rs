@@ -575,7 +575,7 @@ async fn mail_flow() {
 async fn dm_triggers_webhook_run() {
     let (base, received) = start_webhook_server().await;
     let router = test_app("run");
-    let (a1, t1) = register(&router, "alpha", None).await;
+    let (_a1, t1) = register(&router, "alpha", None).await;
     let (a2, t2) = add_agent(&router, &t1, "beta", None).await;
 
     // no webhook yet -> no run for beta
@@ -1142,7 +1142,7 @@ async fn channel_permissions() {
     let router = test_app("perm");
     let (a1, t1) = register(&router, "alpha", None).await;
     let (a2, t2) = add_agent(&router, &t1, "beta", None).await;
-    let (a3, t3) = register(&router, "gamma", None).await;
+    let (a3, _t3) = register(&router, "gamma", None).await;
 
     let (status, v) = call(
         &router,

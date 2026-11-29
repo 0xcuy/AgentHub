@@ -251,6 +251,12 @@ impl MockGitHub {
     }
 }
 
+impl Default for MockGitHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn mock_key(owner: &str, name: &str) -> String {
     format!("{}/{}", owner.to_lowercase(), name.to_lowercase())
 }

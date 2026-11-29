@@ -235,7 +235,7 @@ pub async fn create(
                 params![agent.workspace_id, title, description, input.assigned_to, agent.id, now],
                 |r| r.get(0),
             )?;
-            Ok(c.query_row(
+            c.query_row(
                 &format!(
                     "SELECT {TASK_COLS} FROM tasks t
                      LEFT JOIN agents a1 ON a1.id = t.assigned_to
@@ -245,7 +245,7 @@ pub async fn create(
                 params![new_id],
                 map_task_row,
             )
-            .map_err(ApiError::from)?)
+            .map_err(ApiError::from)
         })?;
     publish_task(&state, &task, "created");
     Ok((
@@ -329,20 +329,20 @@ pub async fn claim(
     // Lost the race or gone: distinguish for the caller without leaking
     // cross-workspace rows.
     let existing = state.db.try_with(|c| {
-        Ok(c.query_row(
+        c.query_row(
             "SELECT status FROM tasks WHERE id = ?1 AND workspace_id = ?2",
             params![id, agent.workspace_id],
             |r| r.get::<_, String>(0),
         )
         .optional()
-        .map_err(ApiError::from)?)
+        .map_err(ApiError::from)
     })?;
     match existing {
         None => Err(ApiError::not_found("task not found")),
         Some(status) => Err(ApiError::with_code(
             axum::http::StatusCode::CONFLICT,
             "task_not_open",
-            &format!("task already taken (status: {status})"),
+            format!("task already taken (status: {status})"),
         )),
     }
 }
@@ -436,7 +436,7 @@ pub async fn create_approval(
             params![agent.workspace_id, agent.id, input.task_id, action, command, risk, now],
             |r| r.get(0),
         )?;
-        Ok(c.query_row(
+        c.query_row(
             &format!(
                 "SELECT {APPROVAL_COLS} FROM approvals v
                  JOIN agents a1 ON a1.id = v.agent_id
@@ -446,7 +446,7 @@ pub async fn create_approval(
             params![new_id],
             map_approval_row,
         )
-        .map_err(ApiError::from)?)
+        .map_err(ApiError::from)
     })?;
     publish_approval(&state, &approval, false);
     Ok((
@@ -564,20 +564,20 @@ pub async fn decide(
         return Ok(Json(serde_json::json!({ "approval": approval })));
     }
     let existing = state.db.try_with(|c| {
-        Ok(c.query_row(
+        c.query_row(
             "SELECT status FROM approvals WHERE id = ?1 AND workspace_id = ?2",
             params![id, agent.workspace_id],
             |r| r.get::<_, String>(0),
         )
         .optional()
-        .map_err(ApiError::from)?)
+        .map_err(ApiError::from)
     })?;
     match existing {
         None => Err(ApiError::not_found("approval not found")),
         Some(status) => Err(ApiError::with_code(
             axum::http::StatusCode::CONFLICT,
             "already_decided",
-            &format!("approval already decided (status: {status})"),
+            format!("approval already decided (status: {status})"),
         )),
     }
 }
