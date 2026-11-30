@@ -407,3 +407,69 @@ async fn cross_workspace_steps_are_not_found_and_input_is_validated() {
         .iter()
         .any(|r| r["id"] == run_id));
 }
+
+#[tokio::test]
+async fn checkpoint_details_are_owner_admin_only_and_summaries_omit_message_metadata() {
+    let (router, db) = test_app_with_db();
+    let worker = register(&router, "private-step-worker").await;
+    let outsider = register(&router, "private-step-outsider").await;
+    let worker_id = agent_id(&router, &worker).await;
+    let run_id = insert_run(&db, worker_id);
+
+    let (status, _) = begin_step(&router, &worker, run_id, "fetch_sources", 1, false).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) =
+        complete_step(&router, &worker, run_id, "fetch_sources", "secret-output#1").await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/runs/{run_id}/resume-plan"),
+        Some(&outsider),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/run-steps/recent-runs?limit=10",
+        Some(&outsider),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["runs"].as_array().unwrap().len(), 0);
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/run-steps/recent-runs?limit=10",
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let run = v["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run_id)
+        .expect("own run listed");
+    assert!(run.get("message_id").is_none());
+    assert!(run.get("trigger_type").is_none());
+    assert!(run.get("last_error").is_none());
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/runs/{run_id}/resume-plan"),
+        Some("test-bootstrap-token"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["steps"].as_array().unwrap().len(), 1);
+}

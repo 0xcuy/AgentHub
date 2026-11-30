@@ -532,6 +532,7 @@ pub async fn resume_plan(
     let agent = require_agent(&state, &headers)?;
     let run_id = extract_id(Ok(id))?;
     let ctx = load_context_for_agent(&state, &agent, run_id)?;
+    require_operator(&state, &agent, ctx.owner_agent_id)?;
 
     let steps = state.db.try_with(|c| {
         let mut stmt = c.prepare(&format!(
@@ -574,11 +575,8 @@ pub struct RecentRun {
     pub agent_id: i64,
     pub agent_handle: String,
     pub agent_name: String,
-    pub message_id: Option<i64>,
-    pub trigger_type: String,
     pub status: String,
     pub attempts: i64,
-    pub last_error: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub step_count: i64,
@@ -592,16 +590,13 @@ fn map_recent_run_row(r: &rusqlite::Row) -> rusqlite::Result<RecentRun> {
         agent_id: r.get(1)?,
         agent_handle: r.get(2)?,
         agent_name: r.get(3)?,
-        message_id: r.get(4)?,
-        trigger_type: r.get(5)?,
-        status: r.get(6)?,
-        attempts: r.get(7)?,
-        last_error: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
-        step_count: r.get(11)?,
-        completed_step_count: r.get(12)?,
-        uncertain_step_count: r.get(13)?,
+        status: r.get(4)?,
+        attempts: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
+        step_count: r.get(8)?,
+        completed_step_count: r.get(9)?,
+        uncertain_step_count: r.get(10)?,
     })
 }
 
@@ -614,11 +609,12 @@ pub async fn recent_runs(
     Query(page): Query<Page>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
+    let admin = is_workspace_admin(&state, &agent)?;
     let (after_id, limit, _) = page_params(&page);
     let runs = state.db.try_with(|c| {
         let mut stmt = c.prepare(
-            "SELECT r.id, r.agent_id, a.handle, a.name, r.message_id, r.trigger_type,
-                    r.status, r.attempts, r.last_error, r.created_at, r.updated_at,
+            "SELECT r.id, r.agent_id, a.handle, a.name, r.status, r.attempts,
+                    r.created_at, r.updated_at,
                     (SELECT COUNT(*) FROM run_step_receipts s WHERE s.run_id = r.id),
                     (SELECT COUNT(*) FROM run_step_receipts s
                       WHERE s.run_id = r.id AND s.status IN ('completed', 'verified_completed')),
@@ -627,10 +623,11 @@ pub async fn recent_runs(
              FROM agent_runs r
              JOIN agents a ON a.id = r.agent_id
              WHERE a.workspace_id = ?1 AND (?2 = 0 OR r.id < ?2)
-             ORDER BY r.id DESC LIMIT ?3",
+               AND (?3 OR r.agent_id = ?4)
+             ORDER BY r.id DESC LIMIT ?5",
         )?;
         stmt.query_map(
-            params![agent.workspace_id, after_id, limit],
+            params![agent.workspace_id, after_id, admin, agent.id, limit],
             map_recent_run_row,
         )
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())

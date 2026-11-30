@@ -205,7 +205,7 @@
       top.appendChild(node('span', 'rs-run-title', `Run #${run.id}`));
       top.appendChild(smallRunBadge(run.status));
       btn.appendChild(top);
-      btn.appendChild(node('span', 'rs-run-meta', `@${run.agent_handle} · ${run.trigger_type} · ${when(run.updated_at)}`));
+      btn.appendChild(node('span', 'rs-run-meta', `@${run.agent_handle} · ${when(run.updated_at)}`));
       const counts = `${run.completed_step_count}/${run.step_count} completed · ${run.uncertain_step_count} need checks`;
       btn.appendChild(node('span', 'run-counts rs-run-counts', counts));
       btn.addEventListener('click', () => selectRun(run.id));
@@ -284,7 +284,7 @@
     const head = node('div', 'rs-panel-head');
     const titleBox = node('div');
     titleBox.appendChild(node('h3', '', `Run #${state.selectedRunId} resume plan`));
-    titleBox.appendChild(node('p', '', run ? `@${run.agent_handle} · ${run.trigger_type} · run status ${run.status}` : 'Checkpoint receipt inspection'));
+    titleBox.appendChild(node('p', '', run ? `@${run.agent_handle} · run status ${run.status}` : 'Checkpoint receipt inspection'));
     head.appendChild(titleBox);
     if (run) head.appendChild(smallRunBadge(run.status));
     detail.appendChild(head);
