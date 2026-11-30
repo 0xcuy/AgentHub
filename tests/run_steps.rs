@@ -537,6 +537,20 @@ async fn stale_resolution_cannot_approve_a_newer_external_attempt() {
         assert_eq!(status, StatusCode::CONFLICT, "{v}");
     }
 
+    // Even a correctly attempt-bound decision cannot approve an attempt while
+    // it is still merely in_progress: the worker may still be live. It must
+    // first become uncertain_needs_check through a blocked resume or an
+    // ambiguous failure report.
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/runs/{run_id}/steps/send_invoice/resolve-check"),
+        Some(&worker),
+        Some(json!({ "resolution": "verified_safe_to_retry", "attempt_count": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+
     let (status, v) = call(
         &router,
         "POST",

@@ -489,8 +489,7 @@ pub async fn resolve_check(
 
     let step = state.db.try_with(|c| {
         let existing = require_step(c, ctx.run_id, &step_key)?;
-        let resolvable = existing.status == "uncertain_needs_check"
-            || (existing.status == "in_progress" && existing.has_external_effect);
+        let resolvable = existing.status == "uncertain_needs_check";
         if !resolvable {
             return Err(ApiError::conflict(
                 "only an uncertain external-effect step can be resolved",

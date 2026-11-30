@@ -250,7 +250,7 @@
       ['idempotency_key', step.idempotency_key],
     ]));
 
-    if (step.status === 'uncertain_needs_check' || (step.status === 'in_progress' && step.has_external_effect)) {
+    if (step.status === 'uncertain_needs_check') {
       const actions = node('div', 'rs-actions');
       const done = node('button', 'btn', 'Mark Already Completed');
       done.type = 'button';
