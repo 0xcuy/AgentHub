@@ -314,3 +314,38 @@ async fn active_run_targets_are_workspace_scoped_and_poll_requires_worker() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["corrections"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn corrections_are_capped_per_run() {
+    let (router, db) = test_app_with_db();
+    let token = "test-bootstrap-token";
+    let run_id = seed_run(&db, token, "queued");
+    db.with(|c| {
+        let agent_id: i64 = c.query_row(
+            "SELECT id FROM agents WHERE token = ?1",
+            [token],
+            |r| r.get(0),
+        )?;
+        for index in 0..100 {
+            let status = if index == 0 { "queued" } else { "applied" };
+            c.execute(
+                "INSERT INTO run_corrections
+                 (workspace_id, run_id, author_agent_id, instruction, priority, status, created_at)
+                 VALUES (1, ?1, ?2, ?3, 'normal', ?4, ?5)",
+                rusqlite::params![
+                    run_id,
+                    agent_id,
+                    format!("existing correction {index}"),
+                    status,
+                    now_iso()
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed correction cap");
+
+    let (status, v) = post_correction(&router, token, run_id, "one correction too many").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{v}");
+    assert_eq!(v["error"]["code"], "correction_limit_reached");
+}

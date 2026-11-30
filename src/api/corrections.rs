@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 const CORRECTION_COLS: &str = "id, workspace_id, run_id, author_agent_id, instruction, priority, status, worker_note, created_at, seen_at, applied_at";
 const MAX_INSTRUCTION_CHARS: usize = 4_000;
 const MAX_WORKER_NOTE_CHARS: usize = 1_000;
+const MAX_CORRECTIONS_PER_RUN: i64 = 100;
 
 #[derive(Clone, Serialize)]
 pub struct RunCorrection {
@@ -228,8 +229,21 @@ pub async fn create(
                 "run already finished",
             ));
         }
+        let tx = c.transaction()?;
+        let existing_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM run_corrections WHERE run_id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        if existing_count >= MAX_CORRECTIONS_PER_RUN {
+            return Err(ApiError::with_code(
+                StatusCode::TOO_MANY_REQUESTS,
+                "correction_limit_reached",
+                "run already has the maximum number of corrections",
+            ));
+        }
         let now = now_iso();
-        let correction = c.query_row(
+        let correction = tx.query_row(
             &format!(
                 "INSERT INTO run_corrections
                  (workspace_id, run_id, author_agent_id, instruction, priority, status, created_at)
@@ -246,6 +260,7 @@ pub async fn create(
             ],
             map_correction,
         )?;
+        tx.commit()?;
         Ok((correction, run.agent_id))
     })?;
 
