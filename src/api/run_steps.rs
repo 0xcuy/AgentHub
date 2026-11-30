@@ -552,7 +552,10 @@ pub async fn resume_plan(
         .collect();
     let check_before_retry_steps: Vec<_> = steps
         .iter()
-        .filter(|s| s.status == "uncertain_needs_check")
+        .filter(|s| {
+            s.status == "uncertain_needs_check"
+                || (s.status == "in_progress" && s.has_external_effect)
+        })
         .cloned()
         .collect();
     let next_pending_order = steps

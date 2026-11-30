@@ -184,6 +184,21 @@ async fn resume_skips_completed_steps_and_guards_uncertain_external_effect() {
     assert_eq!(v["step"]["status"], "in_progress");
     assert_eq!(v["step"]["attempt_count"], 1);
     // The worker now "dies": no complete/fail receipt is written for step 3.
+    // Even before another begin marks it uncertain, the resume plan exposes the
+    // unfinished external effect as requiring operator verification.
+    let (status, crashed_plan) = call(
+        &router,
+        "GET",
+        &format!("/v1/runs/{run_id}/resume-plan"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{crashed_plan}");
+    let crashed_checks = crashed_plan["check_before_retry_steps"].as_array().unwrap();
+    assert_eq!(crashed_checks.len(), 1);
+    assert_eq!(crashed_checks[0]["step_key"], "send_invoice");
+    assert_eq!(crashed_checks[0]["status"], "in_progress");
 
     for (key, output) in [
         ("fetch_sources", "proof#sources-1"),
