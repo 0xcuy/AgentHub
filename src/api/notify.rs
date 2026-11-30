@@ -28,19 +28,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 const MAX_TITLE_LEN: usize = 200;
 const MAX_BODY_LEN: usize = 300;
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct NotifyPrefs {
     pub approvals: bool,
     pub completions: bool,
-}
-
-impl Default for NotifyPrefs {
-    fn default() -> Self {
-        Self {
-            approvals: false,
-            completions: false,
-        }
-    }
 }
 
 /// Preferences for one user. A missing row (never saved) is "everything
@@ -138,6 +129,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_notification(
     c: &Connection,
     user_id: i64,
@@ -325,8 +317,7 @@ pub async fn set_prefs(
             let prefs = prefs_for_user(&tx, session.user_id)?;
             tx.commit()?;
             Ok(prefs)
-        })
-        .map_err(ApiError::from)?;
+        })?;
     Ok(Json(serde_json::json!({ "prefs": prefs })))
 }
 
@@ -408,8 +399,7 @@ pub async fn mark_read(
             let n = notification_by_id(&tx, session.user_id, id)?;
             tx.commit()?;
             Ok(n)
-        })
-        .map_err(ApiError::from)?;
+        })?;
     match notification {
         Some(n) => Ok(Json(serde_json::json!({ "notification": n }))),
         None => Err(ApiError::not_found("notification not found")),

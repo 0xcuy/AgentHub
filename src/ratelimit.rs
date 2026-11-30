@@ -181,10 +181,10 @@ impl LoginThrottle {
     pub fn record_failure(&self, ip: &str) {
         let mut map = self.entries(ip).lock().unwrap();
         let now = Instant::now();
-        if !map.contains_key(ip) {
-            if make_room(&mut map, now, self.max_entries).is_err() {
-                return;
-            }
+        if !map.contains_key(ip)
+            && make_room(&mut map, now, self.max_entries).is_err()
+        {
+            return;
         }
         let entry = map.entry(ip.to_string()).or_insert(Window {
             count: 0,
@@ -205,7 +205,7 @@ impl LoginThrottle {
     }
 }
 
-fn bearer_token<'a>(headers: &'a HeaderMap) -> Option<&'a str> {
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

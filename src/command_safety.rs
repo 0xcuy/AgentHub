@@ -198,8 +198,8 @@ fn contains_word_phrase(pattern: &str, text: &str) -> bool {
         let before_ok = hay[..abs]
             .chars()
             .next_back()
-            .map_or(true, |c| !is_word_char(c));
-        let after_ok = hay[end..].chars().next().map_or(true, |c| !is_word_char(c));
+            .is_none_or(|c| !is_word_char(c));
+        let after_ok = hay[end..].chars().next().is_none_or(|c| !is_word_char(c));
         if before_ok && after_ok {
             return true;
         }
@@ -242,7 +242,7 @@ pub fn builtin_require_human_match(text: &str) -> Option<(&'static str, &'static
         if tokens.iter().any(|t| is_command_token(t, "rm")) {
             return Some(("rm dynamic expansion", "high"));
         }
-        if tokens.iter().any(|t| is_command_token(t, "git")) && tokens.iter().any(|t| *t == "push") {
+        if tokens.iter().any(|t| is_command_token(t, "git")) && tokens.contains(&"push") {
             return Some(("git push dynamic expansion", "high"));
         }
     }
