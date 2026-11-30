@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -373,7 +373,7 @@ mod tests {
             .expect("inspect reconciled migration state");
         assert_eq!(tables, (1, 1, 1));
         assert_eq!(names, (1, 1, 1));
-        assert_eq!(ledger, (32, 33, 34));
+        assert_eq!(ledger, (32, 34, 35));
     }
 
     #[test]
