@@ -115,7 +115,9 @@ fn notification_by_id(
     id: i64,
 ) -> rusqlite::Result<Option<UserNotification>> {
     c.query_row(
-        &format!("SELECT {NOTIFICATION_COLS} FROM user_notifications WHERE id = ?1 AND user_id = ?2"),
+        &format!(
+            "SELECT {NOTIFICATION_COLS} FROM user_notifications WHERE id = ?1 AND user_id = ?2"
+        ),
         params![id, user_id],
         map_notification_row,
     )
@@ -264,8 +266,7 @@ fn require_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<crate::api::ui::Session, ApiError> {
-    current_session(state, headers)?
-        .ok_or_else(|| ApiError::unauthorized_msg("not signed in"))
+    current_session(state, headers)?.ok_or_else(|| ApiError::unauthorized_msg("not signed in"))
 }
 
 /// GET /ui/api/notify/prefs — the signed-in human's notification switches.
@@ -294,30 +295,28 @@ pub async fn set_prefs(
             "provide at least one of 'approvals' or 'completions'",
         ));
     }
-    let prefs = state
-        .db
-        .try_with(|c| {
-            let tx = c.transaction()?;
-            tx.execute(
-                "INSERT INTO user_notify_prefs (user_id, approvals, completions, updated_at)
+    let prefs = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "INSERT INTO user_notify_prefs (user_id, approvals, completions, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(user_id) DO UPDATE SET
                    approvals = COALESCE(?5, user_notify_prefs.approvals),
                    completions = COALESCE(?6, user_notify_prefs.completions),
                    updated_at = ?4",
-                params![
-                    session.user_id,
-                    input.approvals.unwrap_or(false) as i64,
-                    input.completions.unwrap_or(false) as i64,
-                    now_iso(),
-                    input.approvals.map(|v| v as i64),
-                    input.completions.map(|v| v as i64),
-                ],
-            )?;
-            let prefs = prefs_for_user(&tx, session.user_id)?;
-            tx.commit()?;
-            Ok(prefs)
-        })?;
+            params![
+                session.user_id,
+                input.approvals.unwrap_or(false) as i64,
+                input.completions.unwrap_or(false) as i64,
+                now_iso(),
+                input.approvals.map(|v| v as i64),
+                input.completions.map(|v| v as i64),
+            ],
+        )?;
+        let prefs = prefs_for_user(&tx, session.user_id)?;
+        tx.commit()?;
+        Ok(prefs)
+    })?;
     Ok(Json(serde_json::json!({ "prefs": prefs })))
 }
 
@@ -387,19 +386,17 @@ pub async fn mark_read(
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let session = require_session(&state, &headers)?;
-    let notification = state
-        .db
-        .try_with(|c| {
-            let tx = c.transaction()?;
-            tx.execute(
-                "UPDATE user_notifications SET read_at = ?1
+    let notification = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE user_notifications SET read_at = ?1
                  WHERE id = ?2 AND user_id = ?3 AND read_at IS NULL",
-                params![now_iso(), id, session.user_id],
-            )?;
-            let n = notification_by_id(&tx, session.user_id, id)?;
-            tx.commit()?;
-            Ok(n)
-        })?;
+            params![now_iso(), id, session.user_id],
+        )?;
+        let n = notification_by_id(&tx, session.user_id, id)?;
+        tx.commit()?;
+        Ok(n)
+    })?;
     match notification {
         Some(n) => Ok(Json(serde_json::json!({ "notification": n }))),
         None => Err(ApiError::not_found("notification not found")),

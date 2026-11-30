@@ -3,15 +3,15 @@ use super::ledger::dm_allowed_conn;
 use super::{extract_id, require_agent};
 use crate::error::ApiError;
 use crate::events::LiveEvent;
-use crate::models::{Message, MessageReply, now_iso, reply_snippet};
+use crate::models::{now_iso, reply_snippet, Message, MessageReply};
 use crate::state::AppState;
-use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use axum::Json;
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const DL_COLS: &str = "dl.id, dl.workspace_id, dl.source_agent_id, dl.run_id, \
      dl.intended_target_type, dl.intended_target_raw, dl.failure_code, dl.failure_reason, \

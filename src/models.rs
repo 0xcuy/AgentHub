@@ -101,9 +101,7 @@ pub fn valid_avatar(v: &str) -> bool {
     match color {
         None => true,
         Some(c) => {
-            c.len() == 7
-                && c.starts_with('#')
-                && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+            c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
         }
     }
 }
@@ -485,8 +483,8 @@ pub fn now_iso() -> String {
 }
 
 pub fn now_plus(d: std::time::Duration) -> String {
-    let later = chrono::Utc::now()
-        + chrono::Duration::from_std(d).unwrap_or(chrono::Duration::seconds(60));
+    let later =
+        chrono::Utc::now() + chrono::Duration::from_std(d).unwrap_or(chrono::Duration::seconds(60));
     later.to_rfc3339()
 }
 
@@ -498,7 +496,8 @@ pub fn gen_token() -> String {
 
 pub fn valid_handle(h: &str) -> bool {
     (2..=32).contains(&h.len())
-        && h.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && h.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// A channel's linked GitHub repository, as stored in `github_repos`.

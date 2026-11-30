@@ -150,11 +150,25 @@ async fn acquire_conflict_refresh_and_release() {
     assert_eq!(v["count"], 1, "active locks: {v}");
 
     // member (bob) cannot release someone else's lock -> 403
-    let (status, v) = call(&app, "DELETE", &format!("/v1/locks/{lock_id}"), Some(&bob), None).await;
+    let (status, v) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/locks/{lock_id}"),
+        Some(&bob),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "member release: {v}");
 
     // owner releases
-    let (status, v) = call(&app, "DELETE", &format!("/v1/locks/{lock_id}"), Some(&owner), None).await;
+    let (status, v) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/locks/{lock_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "owner release: {v}");
     assert_eq!(v["released"], lock_id);
 
@@ -188,7 +202,14 @@ async fn admin_can_release_member_lock() {
     let lock_id = v["lock"]["id"].as_i64().unwrap();
 
     // workspace admin (the signup agent) releases it
-    let (status, _) = call(&app, "DELETE", &format!("/v1/locks/{lock_id}"), Some(&owner), None).await;
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/locks/{lock_id}"),
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "admin release");
     let (status, v) = call(&app, "GET", "/v1/locks", Some(&member), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -256,7 +277,10 @@ async fn cross_workspace_locks_are_404_and_invisible() {
     let (status, v) = call(&app, "GET", "/v1/locks", Some(&b), None).await;
     assert_eq!(status, StatusCode::OK);
     let raw = v.to_string();
-    assert!(!raw.contains("secret-repo"), "cross-workspace lock leak: {raw}");
+    assert!(
+        !raw.contains("secret-repo"),
+        "cross-workspace lock leak: {raw}"
+    );
 
     // same (repo, path) in another workspace does NOT conflict: tenants are
     // independent
@@ -268,10 +292,21 @@ async fn cross_workspace_locks_are_404_and_invisible() {
         Some(json!({ "repo": "secret-repo", "path_pattern": "src/main.rs" })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "other workspace must not conflict");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "other workspace must not conflict"
+    );
 
     // release from the other workspace is a plain 404
-    let (status, _) = call(&app, "DELETE", &format!("/v1/locks/{lock_id}"), Some(&b), None).await;
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/locks/{lock_id}"),
+        Some(&b),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace release");
 }
 

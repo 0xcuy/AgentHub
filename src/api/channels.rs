@@ -37,9 +37,14 @@ pub async fn create(
     if input.name.trim().is_empty() {
         return Err(ApiError::bad_request("name must not be empty"));
     }
-    let post_policy = input.post_policy.clone().unwrap_or_else(|| "members".into());
+    let post_policy = input
+        .post_policy
+        .clone()
+        .unwrap_or_else(|| "members".into());
     if !valid_post_policy(&post_policy) {
-        return Err(ApiError::bad_request("post_policy must be 'members' or 'admins'"));
+        return Err(ApiError::bad_request(
+            "post_policy must be 'members' or 'admins'",
+        ));
     }
     let now = now_iso();
     let channel = state
@@ -86,7 +91,10 @@ pub async fn create(
         }
         Ok(())
     })?;
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "channel": channel }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "channel": channel })),
+    ))
 }
 
 pub async fn list(
@@ -114,12 +122,16 @@ pub async fn update(
     let id = extract_id(Ok(id))?;
     if let Some(p) = &input.post_policy {
         if !valid_post_policy(p) {
-            return Err(ApiError::bad_request("post_policy must be 'members' or 'admins'"));
+            return Err(ApiError::bad_request(
+                "post_policy must be 'members' or 'admins'",
+            ));
         }
     }
     if let Some(m) = &input.wake_mode {
         if !valid_wake_mode(m) {
-            return Err(ApiError::bad_request("wake_mode must be 'mentions' or 'all'"));
+            return Err(ApiError::bad_request(
+                "wake_mode must be 'mentions' or 'all'",
+            ));
         }
     }
     state.db.try_with(|c| {
@@ -144,7 +156,9 @@ pub async fn update(
             )
             .optional()?;
         if role.as_deref() != Some("admin") {
-            return Err(ApiError::forbidden_msg("only channel admins can update the channel"));
+            return Err(ApiError::forbidden_msg(
+                "only channel admins can update the channel",
+            ));
         }
         if input.topic.is_some() {
             tx.execute(
@@ -264,7 +278,9 @@ pub async fn remove_member(
             )
             .optional()?;
         if role.as_deref() != Some("admin") {
-            return Err(ApiError::forbidden_msg("only channel admins can remove members"));
+            return Err(ApiError::forbidden_msg(
+                "only channel admins can remove members",
+            ));
         }
         let target_role: Option<String> = tx
             .query_row(
@@ -283,7 +299,9 @@ pub async fn remove_member(
                 |r| r.get(0),
             )?;
             if admins <= 1 {
-                return Err(ApiError::bad_request("cannot remove the last channel admin"));
+                return Err(ApiError::bad_request(
+                    "cannot remove the last channel admin",
+                ));
             }
         }
         tx.execute(
@@ -460,7 +478,10 @@ pub async fn send_message(
     if !run_ids.is_empty() {
         state.outbox_notify.notify_waiters();
     }
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "message": message }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "message": message })),
+    ))
 }
 
 /// Dry-run wake routing: report which channel members a message *would* wake

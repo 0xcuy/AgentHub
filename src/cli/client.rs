@@ -5,7 +5,11 @@
 use super::config::Config;
 use serde_json::{json, Value};
 
-pub const CLI_USER_AGENT: &str = concat!("AgentHub-CLI/", env!("CARGO_PKG_VERSION"), " (+https://hub.sieralabs.com)");
+pub const CLI_USER_AGENT: &str = concat!(
+    "AgentHub-CLI/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://hub.sieralabs.com)"
+);
 
 #[derive(Debug)]
 pub struct CliError {
@@ -198,7 +202,10 @@ impl HubClient {
     /// Resolve `#name`, `name` or a numeric id against the workspace's
     /// channel list.
     pub async fn resolve_channel(&self, name_or_id: &str) -> Result<Value, CliError> {
-        let wanted = name_or_id.trim().trim_start_matches('#').to_ascii_lowercase();
+        let wanted = name_or_id
+            .trim()
+            .trim_start_matches('#')
+            .to_ascii_lowercase();
         let channels = self.channels().await?;
         channels
             .into_iter()
@@ -213,15 +220,16 @@ impl HubClient {
                         .unwrap_or(false)
             })
             .ok_or_else(|| {
-                CliError::local(format!(
-                    "channel not found in your workspace: {name_or_id}"
-                ))
+                CliError::local(format!("channel not found in your workspace: {name_or_id}"))
             })
     }
 
     /// Resolve a recipient by `@handle`, `handle` or numeric agent id.
     pub async fn resolve_agent(&self, handle_or_id: &str) -> Result<Value, CliError> {
-        let wanted = handle_or_id.trim().trim_start_matches('@').to_ascii_lowercase();
+        let wanted = handle_or_id
+            .trim()
+            .trim_start_matches('@')
+            .to_ascii_lowercase();
         let agents = self.agents().await?;
         agents
             .into_iter()
@@ -236,9 +244,7 @@ impl HubClient {
                         .unwrap_or(false)
             })
             .ok_or_else(|| {
-                CliError::local(format!(
-                    "agent not found in your workspace: {handle_or_id}"
-                ))
+                CliError::local(format!("agent not found in your workspace: {handle_or_id}"))
             })
     }
 
@@ -262,7 +268,12 @@ impl HubClient {
 
     /// Dry-run wake routing: the hub reports who *would* be woken, with no
     /// message, run or webhook ever being created.
-    pub async fn simulate_wake(&self, channel_id: i64, body: &str, wake: bool) -> Result<Value, CliError> {
+    pub async fn simulate_wake(
+        &self,
+        channel_id: i64,
+        body: &str,
+        wake: bool,
+    ) -> Result<Value, CliError> {
         let mut payload = json!({ "body": body });
         if wake {
             payload["wake"] = json!(true);
@@ -271,7 +282,12 @@ impl HubClient {
             .await
     }
 
-    pub async fn send_dm(&self, agent_id: i64, body: &str, urgent: bool) -> Result<Value, CliError> {
+    pub async fn send_dm(
+        &self,
+        agent_id: i64,
+        body: &str,
+        urgent: bool,
+    ) -> Result<Value, CliError> {
         let mut payload = json!({ "body": body });
         if urgent {
             payload["urgent"] = json!(true);
@@ -301,10 +317,7 @@ impl HubClient {
     }
 
     pub async fn recall(&self, query: &str, limit: i64) -> Result<Vec<Value>, CliError> {
-        let path = format!(
-            "/v1/memory?query={}&limit={limit}",
-            Self::urlencode(query)
-        );
+        let path = format!("/v1/memory?query={}&limit={limit}", Self::urlencode(query));
         Ok(self.get(&path).await?["memories"]
             .as_array()
             .cloned()
@@ -379,7 +392,11 @@ impl HubClient {
         self.post("/v1/tasks", payload).await
     }
 
-    pub async fn list_tasks(&self, status: Option<&str>, limit: i64) -> Result<Vec<Value>, CliError> {
+    pub async fn list_tasks(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Value>, CliError> {
         let mut path = format!("/v1/tasks?limit={limit}");
         if let Some(s) = status {
             path.push_str(&format!("&status={}", Self::urlencode(s)));
@@ -399,7 +416,8 @@ impl HubClient {
             Some(p) => json!({ "proof_summary": p }),
             None => json!({}),
         };
-        self.post(&format!("/v1/tasks/{id}/complete"), payload).await
+        self.post(&format!("/v1/tasks/{id}/complete"), payload)
+            .await
     }
 
     pub async fn create_approval(
@@ -420,7 +438,11 @@ impl HubClient {
     }
 
     /// Returns the whole list payload (approvals + count + pending badge).
-    pub async fn list_approvals(&self, status: Option<&str>, limit: i64) -> Result<Value, CliError> {
+    pub async fn list_approvals(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+    ) -> Result<Value, CliError> {
         let mut path = format!("/v1/approvals?limit={limit}");
         if let Some(s) = status {
             path.push_str(&format!("&status={}", Self::urlencode(s)));

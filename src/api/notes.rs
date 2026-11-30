@@ -102,7 +102,11 @@ pub async fn list(
 ) -> Result<impl IntoResponse, ApiError> {
     let agent = require_agent(&state, &headers)?;
     // page_params clamps the limit exactly like every other list endpoint.
-    let (_, limit, _) = page_params(&Page { after_id: None, limit: q.limit, unread: None });
+    let (_, limit, _) = page_params(&Page {
+        after_id: None,
+        limit: q.limit,
+        unread: None,
+    });
     let offset = q.offset.unwrap_or(0).max(0);
     let notes = state.db.with(|c| {
         let mut stmt = c.prepare(&format!(
@@ -278,7 +282,12 @@ mod tests {
         v["token"].as_str().unwrap().to_string()
     }
 
-    async fn create_note(router: &RouterT, token: &str, content: &str, title: Option<&str>) -> Value {
+    async fn create_note(
+        router: &RouterT,
+        token: &str,
+        content: &str,
+        title: Option<&str>,
+    ) -> Value {
         let (status, v) = call(
             router,
             "POST",
@@ -367,10 +376,20 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let notes = v["notes"].as_array().unwrap();
         assert_eq!(notes.len(), 3);
-        let contents: Vec<_> = notes.iter().map(|n| n["content"].as_str().unwrap()).collect();
+        let contents: Vec<_> = notes
+            .iter()
+            .map(|n| n["content"].as_str().unwrap())
+            .collect();
         assert_eq!(contents, ["third", "second", "first"]);
 
-        let (status, v) = call(&router, "GET", "/v1/notes?limit=2&offset=1", Some(&alice), None).await;
+        let (status, v) = call(
+            &router,
+            "GET",
+            "/v1/notes?limit=2&offset=1",
+            Some(&alice),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         let notes = v["notes"].as_array().unwrap();
         assert_eq!(notes.len(), 2);
@@ -399,11 +418,25 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "PATCH by stranger must 404");
 
-        let (status, _) = call(&router, "DELETE", &format!("/v1/notes/{id}"), Some(&bob), None).await;
+        let (status, _) = call(
+            &router,
+            "DELETE",
+            &format!("/v1/notes/{id}"),
+            Some(&bob),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "DELETE by stranger must 404");
 
         // None of the stranger's calls leaked the note or changed it.
-        let (status, v) = call(&router, "GET", &format!("/v1/notes/{id}"), Some(&alice), None).await;
+        let (status, v) = call(
+            &router,
+            "GET",
+            &format!("/v1/notes/{id}"),
+            Some(&alice),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v["note"]["content"], "alice secret");
         let (_, v) = call(&router, "GET", "/v1/notes", Some(&bob), None).await;
@@ -419,7 +452,14 @@ mod tests {
 
         let (status, _) = call(&router, "GET", "/v1/notes", None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _) = call(&router, "POST", "/v1/notes", None, Some(json!({ "content": "x" }))).await;
+        let (status, _) = call(
+            &router,
+            "POST",
+            "/v1/notes",
+            None,
+            Some(json!({ "content": "x" })),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = call(&router, "GET", &format!("/v1/notes/{id}"), None, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -477,11 +517,25 @@ mod tests {
         let note = create_note(&router, &token, "doomed", None).await;
         let id = note["id"].as_i64().unwrap();
 
-        let (status, v) = call(&router, "DELETE", &format!("/v1/notes/{id}"), Some(&token), None).await;
+        let (status, v) = call(
+            &router,
+            "DELETE",
+            &format!("/v1/notes/{id}"),
+            Some(&token),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{v}");
         assert_eq!(v, Value::Null);
 
-        let (status, _) = call(&router, "GET", &format!("/v1/notes/{id}"), Some(&token), None).await;
+        let (status, _) = call(
+            &router,
+            "GET",
+            &format!("/v1/notes/{id}"),
+            Some(&token),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         let (status, _) = call(&router, "DELETE", "/v1/notes/999999", Some(&token), None).await;

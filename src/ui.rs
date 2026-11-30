@@ -130,7 +130,10 @@ fn app_html() -> &'static str {
             "/triage.js\"",
             &format!("/triage.js?v={}\"", triage_asset().version),
         )
-        .replace("/avatars.js\"", &format!("/avatars.js?v={}\"", avatars_asset().version))
+        .replace(
+            "/avatars.js\"",
+            &format!("/avatars.js?v={}\"", avatars_asset().version),
+        )
         .replace(
             "/handoffs.js\"",
             &format!("/handoffs.js?v={}\"", handoffs_asset().version),
@@ -639,10 +642,7 @@ const NOT_FOUND_HTML: &str = r##"<!doctype html>
 /// back instead of a blank tab.
 pub async fn not_found(uri: Uri) -> Response {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(REVALIDATE),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
     if uri.path().starts_with("/v1/") || uri.path().starts_with("/ui/") {
         headers.insert(
             header::CONTENT_TYPE,

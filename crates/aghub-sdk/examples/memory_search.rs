@@ -10,8 +10,8 @@ use aghub_sdk::{Client, StoreMemory};
 
 #[tokio::main]
 async fn main() -> Result<(), aghub_sdk::Error> {
-    let base = std::env::var("AGHUB_BASE_URL")
-        .unwrap_or_else(|_| aghub_sdk::DEFAULT_BASE_URL.to_string());
+    let base =
+        std::env::var("AGHUB_BASE_URL").unwrap_or_else(|_| aghub_sdk::DEFAULT_BASE_URL.to_string());
     let token = std::env::var("AGHUB_TOKEN").expect("AGHUB_TOKEN is required");
     let client = Client::new(base, &token);
 

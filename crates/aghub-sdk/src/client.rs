@@ -295,12 +295,7 @@ impl Client {
         }
         let body = Self::body(input)?;
         let envelope = self
-            .request_json::<Envelope>(
-                reqwest::Method::POST,
-                "/v1/channels",
-                None,
-                Some(&body),
-            )
+            .request_json::<Envelope>(reqwest::Method::POST, "/v1/channels", None, Some(&body))
             .await?;
         Ok(envelope.channel)
     }
@@ -387,10 +382,7 @@ impl Client {
         limit: Option<i64>,
     ) -> Result<MemorySearchResult, Error> {
         let query_params = [
-            (
-                "query",
-                Some(query.to_string()).filter(|q| !q.is_empty()),
-            ),
+            ("query", Some(query.to_string()).filter(|q| !q.is_empty())),
             ("kind", kind.map(|v| v.to_string())),
             ("scope", scope.map(|v| v.to_string())),
             ("channel_id", channel_id.map(|v| v.to_string())),
@@ -807,13 +799,8 @@ impl Client {
     /// gateway card. Returned as raw JSON: the card is self-describing
     /// metadata.
     pub async fn a2a_gateway_card(&self) -> Result<Value, Error> {
-        self.request_json(
-            reqwest::Method::GET,
-            "/.well-known/agent.json",
-            None,
-            None,
-        )
-        .await
+        self.request_json(reqwest::Method::GET, "/.well-known/agent.json", None, None)
+            .await
     }
 
     /// `GET /v1/a2a/agents/{handle}/agent.json` — the A2A card of a
@@ -944,10 +931,7 @@ impl Client {
         let query = [
             ("mode", Some("poll".to_string())),
             ("since", Some(since.to_string())),
-            (
-                "events",
-                events.map(|kinds| kinds.join(",")),
-            ),
+            ("events", events.map(|kinds| kinds.join(","))),
             ("wait", wait_secs.map(|v| v.to_string())),
         ];
         let query: Vec<(&str, String)> = query
@@ -981,13 +965,11 @@ fn unwrap_rpc_result(response: JsonRpcResponse) -> Result<Value, Error> {
     if let Some(result) = response.result {
         return Ok(result);
     }
-    let error = response
-        .error
-        .unwrap_or(JsonRpcError {
-            code: -32603,
-            message: "json-rpc response carried neither result nor error".to_string(),
-            data: None,
-        });
+    let error = response.error.unwrap_or(JsonRpcError {
+        code: -32603,
+        message: "json-rpc response carried neither result nor error".to_string(),
+        data: None,
+    });
     Err(Error::Api {
         status: 200,
         code: format!("jsonrpc_{}", error.code),

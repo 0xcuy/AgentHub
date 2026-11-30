@@ -76,8 +76,7 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
     for kind in events.split(',') {
         if !matches!(
             kind.trim(),
-            "dm"
-                | "mention"
+            "dm" | "mention"
                 | "channel_message"
                 | "task"
                 | "approval"
@@ -93,10 +92,9 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
     }
     let debounce = match super::opt_value(rest, "--debounce-secs") {
         None => Duration::from_secs(watch::DEFAULT_DEBOUNCE_SECS),
-        Some(s) => Duration::from_secs(
-            s.parse::<u64>()
-                .map_err(|_| format!("invalid --debounce-secs {s:?}: use a whole number of seconds"))?,
-        ),
+        Some(s) => Duration::from_secs(s.parse::<u64>().map_err(|_| {
+            format!("invalid --debounce-secs {s:?}: use a whole number of seconds")
+        })?),
     };
     let max_concurrent = match super::opt_value(rest, "--max-concurrent") {
         None => 1,
@@ -126,8 +124,7 @@ pub fn wake_id(ev: &Value) -> Option<u64> {
     let ty = ev["type"].as_str()?;
     if !matches!(
         ty,
-        "dm"
-            | "mention"
+        "dm" | "mention"
             | "channel_message"
             | "inbox_message"
             | "task"
@@ -185,10 +182,7 @@ impl Cursor {
         self.value = self.value.max(value);
         let Some(path) = &self.file else { return };
         let path = std::path::Path::new(path);
-        let tmp = path.with_extension(format!(
-            "tmp-{}",
-            std::process::id()
-        ));
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
         let write_result = (|| -> std::io::Result<()> {
             use std::io::Write;
             let mut opts = std::fs::OpenOptions::new();
@@ -234,11 +228,7 @@ pub async fn run_listen(client: HubClient, opts: ListenOptions) -> Result<(), St
         .me()
         .await
         .ok()
-        .and_then(|me| {
-            me["agent"]["id"]
-                .as_i64()
-                .or_else(|| me["id"].as_i64())
-        })
+        .and_then(|me| me["agent"]["id"].as_i64().or_else(|| me["id"].as_i64()))
         .unwrap_or(0);
     let mut seen: HashSet<u64> = HashSet::new();
     let mut deb = Debouncer::new(opts.debounce);
@@ -429,7 +419,10 @@ async fn fire(
     payload.push('\n');
     let event_id = ev["id"].as_u64().unwrap_or(0);
     let kind = ev["type"].as_str().unwrap_or("");
-    let workspace = ev["workspace_id"].as_i64().map(|n| n.to_string()).unwrap_or_default();
+    let workspace = ev["workspace_id"]
+        .as_i64()
+        .map(|n| n.to_string())
+        .unwrap_or_default();
     let mut child = tokio::process::Command::new("sh")
         .arg("-c")
         .arg(&opts.run)
@@ -467,7 +460,10 @@ async fn fire(
     if event_id > 0 {
         cursor.save(event_id);
         let ack = client
-            .post("/v1/stream/ack", serde_json::json!({ "last_event_id": cursor.value }))
+            .post(
+                "/v1/stream/ack",
+                serde_json::json!({ "last_event_id": cursor.value }),
+            )
             .await;
         if let Err(e) = ack {
             eprintln!("[aghub listen] warning: cannot ack cursor: {e}");

@@ -158,7 +158,10 @@ fn parse_events(raw: &Option<String>) -> Result<Option<HashSet<String>>, ApiErro
 fn type_allowed(types: &Option<HashSet<String>>, ev: &Value) -> bool {
     match types {
         None => true,
-        Some(set) => ev["type"].as_str().map(|t| set.contains(t)).unwrap_or(false),
+        Some(set) => ev["type"]
+            .as_str()
+            .map(|t| set.contains(t))
+            .unwrap_or(false),
     }
 }
 
@@ -190,7 +193,11 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
     let id = envelope.id;
     let workspace_id = agent.workspace_id;
     let out = match &envelope.event {
-        LiveEvent::InboxMessage { agent_id: to, receipt_id, message } if *to == agent.id => {
+        LiveEvent::InboxMessage {
+            agent_id: to,
+            receipt_id,
+            message,
+        } if *to == agent.id => {
             // Anti-loop: a message authored by the listening agent must never
             // wake that same agent, even if it mentions itself.
             if message.sender_id == agent.id {
@@ -214,7 +221,11 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "message": message,
             })
         }
-        LiveEvent::Task { workspace_id: ws, task, action } if *ws == workspace_id => {
+        LiveEvent::Task {
+            workspace_id: ws,
+            task,
+            action,
+        } if *ws == workspace_id => {
             // Wake the assignee and creator for lifecycle changes, and wake
             // the workspace for a newly-created unassigned task so a worker
             // can claim it. All remain workspace-scoped.
@@ -236,7 +247,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "task": task,
             })
         }
-        LiveEvent::ApprovalRequested { workspace_id: ws, approval } if *ws == workspace_id => {
+        LiveEvent::ApprovalRequested {
+            workspace_id: ws,
+            approval,
+        } if *ws == workspace_id => {
             if !admin {
                 return None;
             }
@@ -251,7 +265,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "approval": approval,
             })
         }
-        LiveEvent::ApprovalDecided { workspace_id: ws, approval } if *ws == workspace_id => {
+        LiveEvent::ApprovalDecided {
+            workspace_id: ws,
+            approval,
+        } if *ws == workspace_id => {
             let owner = approval["agent_id"].as_i64() == Some(agent.id);
             if !owner && !admin {
                 return None;
@@ -267,7 +284,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "approval": approval,
             })
         }
-        LiveEvent::TriagePending { workspace_id: ws, item } if *ws == workspace_id => {
+        LiveEvent::TriagePending {
+            workspace_id: ws,
+            item,
+        } if *ws == workspace_id => {
             if !admin {
                 return None;
             }
@@ -282,7 +302,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "triage": item,
             })
         }
-        LiveEvent::TriageDecision { workspace_id: ws, item } if *ws == workspace_id => {
+        LiveEvent::TriageDecision {
+            workspace_id: ws,
+            item,
+        } if *ws == workspace_id => {
             let owner = item.agent_id == agent.id;
             if !owner && !admin {
                 return None;
@@ -298,7 +321,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "triage": item,
             })
         }
-        LiveEvent::ReplyDeliveryFailed { workspace_id: ws, dead_letter } if *ws == workspace_id => {
+        LiveEvent::ReplyDeliveryFailed {
+            workspace_id: ws,
+            dead_letter,
+        } if *ws == workspace_id => {
             if !admin && dead_letter["source_agent_id"].as_i64() != Some(agent.id) {
                 return None;
             }
@@ -311,7 +337,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "dead_letter": dead_letter,
             })
         }
-        LiveEvent::RunCorrectionQueued { workspace_id: ws, correction } if *ws == workspace_id => {
+        LiveEvent::RunCorrectionQueued {
+            workspace_id: ws,
+            correction,
+        } if *ws == workspace_id => {
             json!({
                 "id": id,
                 "type": "run.correction_queued",
@@ -322,7 +351,10 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "correction": correction,
             })
         }
-        LiveEvent::RunCorrectionApplied { workspace_id: ws, correction } if *ws == workspace_id => {
+        LiveEvent::RunCorrectionApplied {
+            workspace_id: ws,
+            correction,
+        } if *ws == workspace_id => {
             json!({
                 "id": id,
                 "type": "run.correction_applied",
@@ -376,14 +408,21 @@ pub async fn stream(
     }
     let types = parse_events(&q.events.clone().or(q.types))?;
     let mut since = q.since.unwrap_or(0).max(0) as u64;
-    let resume = q.resume.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
+    let resume = q
+        .resume
+        .as_deref()
+        .is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     if q.since.is_none() && resume {
         since = cursor_for_agent(&state, &agent).max(0) as u64;
     }
     let admin = is_workspace_admin(&state, &agent)?;
     // Validate the mode before any branching: `?wait=` must never turn an
     // invalid mode into a silent 200 poll response.
-    let mode = q.mode.as_deref().or(q.transport.as_deref()).unwrap_or("sse");
+    let mode = q
+        .mode
+        .as_deref()
+        .or(q.transport.as_deref())
+        .unwrap_or("sse");
     if !matches!(mode, "sse" | "poll") {
         return Err(ApiError::bad_request("mode must be sse or poll"));
     }
@@ -415,24 +454,18 @@ fn sse(
     // Events published during the replay scan are queued in `rx` as well as
     // present in the scan. The live boundary must therefore be the highest
     // replayed envelope id, not the caller's original cursor.
-    let live_after = replay_envelopes
-        .iter()
-        .map(|e| e.id)
-        .max()
-        .unwrap_or(since);
+    let live_after = replay_envelopes.iter().map(|e| e.id).max().unwrap_or(since);
     let replay = matching(replay_envelopes, &agent, admin, &types)
         .into_iter()
         .map(|w| Ok::<_, Infallible>(SseEvent::default().data(w.to_string())))
         .collect::<Vec<_>>();
     let live_types = types.clone();
     let live_agent = agent.clone();
-    let live = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |ev| {
-        match ev {
-            Ok(envelope) if envelope.id > live_after => wire(&envelope, &live_agent, admin)
-                .filter(|w| type_allowed(&live_types, w))
-                .map(|w| w.to_string()),
-            _ => None,
-        }
+    let live = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |ev| match ev {
+        Ok(envelope) if envelope.id > live_after => wire(&envelope, &live_agent, admin)
+            .filter(|w| type_allowed(&live_types, w))
+            .map(|w| w.to_string()),
+        _ => None,
     });
     let live = live.map(|data| Ok::<_, Infallible>(SseEvent::default().data(data)));
     let combined = tokio_stream::iter(replay).chain(live);
@@ -519,9 +552,10 @@ pub async fn ack(
     Json(body): Json<AckBody>,
 ) -> Result<Json<Value>, ApiError> {
     let agent = super::require_agent(&state, &headers)?;
-    let cursor = body.last_event_id.or(body.cursor).ok_or_else(|| {
-        ApiError::bad_request("last_event_id is required")
-    })?;
+    let cursor = body
+        .last_event_id
+        .or(body.cursor)
+        .ok_or_else(|| ApiError::bad_request("last_event_id is required"))?;
     if cursor < 0 {
         return Err(ApiError::bad_request("last_event_id must be >= 0"));
     }

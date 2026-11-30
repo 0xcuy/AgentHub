@@ -51,7 +51,11 @@ async fn main() {
     let db = db::Db::open(&db_path).expect("open sqlite database");
     db.migrate().expect("run migrations");
 
-    let ledger_key = aghub::api::ledger::LedgerKey::load(&db_path, aghub::api::ledger::LedgerKey::ledger_exists(&db)).expect("load ledger signing key");
+    let ledger_key = aghub::api::ledger::LedgerKey::load(
+        &db_path,
+        aghub::api::ledger::LedgerKey::ledger_exists(&db),
+    )
+    .expect("load ledger signing key");
     // A key that signs none of the existing checkpoints belongs to another
     // installation (e.g. a stale key left on the volume after a restore).
     let (matching, total) = db
@@ -335,10 +339,7 @@ mod tests {
                 header::X_CONTENT_TYPE_OPTIONS,
                 header::REFERRER_POLICY,
             ] {
-                assert!(
-                    res.headers().contains_key(&h),
-                    "{path} must carry {h:?}"
-                );
+                assert!(res.headers().contains_key(&h), "{path} must carry {h:?}");
             }
         }
     }
@@ -403,7 +404,10 @@ mod tests {
             "/v1/channels/{id}/wake/simulate",
             "/v1/stream/ticket",
         ] {
-            assert!(spec.contains(needle), "/openapi.yaml must specify {needle:?}");
+            assert!(
+                spec.contains(needle),
+                "/openapi.yaml must specify {needle:?}"
+            );
         }
 
         let res = get(app, "/changelog").await;
@@ -416,7 +420,10 @@ mod tests {
                 "/changelog must reference PR #{pr}"
             );
         }
-        assert!(changelog.contains("AGPLv3"), "/changelog must mention AGPLv3");
+        assert!(
+            changelog.contains("AGPLv3"),
+            "/changelog must mention AGPLv3"
+        );
     }
 
     #[tokio::test]

@@ -151,7 +151,10 @@ async fn status_json_contract_is_safe_and_complete() {
     let db_ms = v["db_latency_ms"].as_f64().expect("db_latency_ms");
     assert!((0.0..=10_000.0).contains(&db_ms));
     let checked = v["checked_at"].as_str().expect("checked_at");
-    assert!(checked.contains("T") && checked.contains('+'), "UTC {checked}");
+    assert!(
+        checked.contains("T") && checked.contains('+'),
+        "UTC {checked}"
+    );
     let components = v["components"].as_object().expect("components object");
     assert!(!components.is_empty());
     assert!(components.values().all(|s| s == "operational"));
@@ -211,8 +214,16 @@ async fn internal_link_graph_has_no_broken_targets() {
     let base = hub().await;
     let client = reqwest::Client::new();
     let pages = [
-        "/", "/about", "/security", "/status", "/changelog", "/docs", "/tos.html",
-        "/privacy.html", "/login", "/signup",
+        "/",
+        "/about",
+        "/security",
+        "/status",
+        "/changelog",
+        "/docs",
+        "/tos.html",
+        "/privacy.html",
+        "/login",
+        "/signup",
     ];
     let mut targets: BTreeSet<String> = BTreeSet::new();
     for page in pages {
@@ -277,13 +288,13 @@ async fn about_jsonld_and_changelog_references_are_factual() {
     let ld: serde_json::Value =
         serde_json::from_str(about[json_start..json_end].trim()).expect("JSON-LD must parse");
     let graph = ld["@graph"].as_array().expect("@graph array");
-    let types: Vec<&str> = graph
-        .iter()
-        .filter_map(|n| n["@type"].as_str())
-        .collect();
+    let types: Vec<&str> = graph.iter().filter_map(|n| n["@type"].as_str()).collect();
     assert!(types.contains(&"Organization"), "graph types: {types:?}");
     assert!(types.contains(&"AboutPage"), "graph types: {types:?}");
-    assert!(about.contains("Cucu Cahman Gantina"), "founder must be named");
+    assert!(
+        about.contains("Cucu Cahman Gantina"),
+        "founder must be named"
+    );
     for banned in ["SOC 2", "SOC2", "ISO 27001", "ISO27001", "certified"] {
         assert!(
             !about.to_lowercase().contains(&banned.to_lowercase()),

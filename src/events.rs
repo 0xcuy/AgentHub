@@ -1,6 +1,6 @@
 use serde::Serialize;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::sync::broadcast;
 
 /// Live event pushed to subscribers of `GET /v1/inbox/stream` and

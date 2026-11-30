@@ -62,9 +62,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/dead_letters.js", get(crate::ui::dead_letters_script))
-        .route("/static/dead_letters.js", get(crate::ui::dead_letters_script))
+        .route(
+            "/static/dead_letters.js",
+            get(crate::ui::dead_letters_script),
+        )
         .route("/handoff_items.js", get(crate::ui::handoff_items_script))
-        .route("/static/handoff_items.js", get(crate::ui::handoff_items_script))
+        .route(
+            "/static/handoff_items.js",
+            get(crate::ui::handoff_items_script),
+        )
         .route("/briefs.js", get(crate::ui::briefs_script))
         .route("/static/briefs.js", get(crate::ui::briefs_script))
         .route("/run_steps.js", get(crate::ui::run_steps_script))
@@ -93,15 +99,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/invite/{token}", get(crate::ui::signup_page))
         .route("/v1/agents", post(agents::create).get(agents::list))
-        .route(
-            "/v1/agents/me",
-            get(agents::me).patch(agents::update_me),
-        )
+        .route("/v1/agents/me", get(agents::me).patch(agents::update_me))
         .route("/v1/agents/me/heartbeat", post(agents::heartbeat))
-        .route(
-            "/v1/locks",
-            post(locks::acquire).get(locks::list),
-        )
+        .route("/v1/locks", post(locks::acquire).get(locks::list))
         .route("/v1/locks/{id}", delete(locks::release))
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
@@ -109,7 +109,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/channels", post(channels::create).get(channels::list))
         .route("/v1/channels/{id}", patch(channels::update))
         .route("/v1/channels/{id}/members", post(channels::add_members))
-        .route("/v1/channels/{id}/members/{member_id}", delete(channels::remove_member))
+        .route(
+            "/v1/channels/{id}/members/{member_id}",
+            delete(channels::remove_member),
+        )
         .route(
             "/v1/channels/{id}/messages",
             post(channels::send_message).get(channels::list_messages),
@@ -126,18 +129,30 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/channels/{id}/github/repos/{repo_id}/pulls",
             get(github::list_pulls).post(github::create_pull),
         )
-        .route("/v1/channels/{id}/github/repos/{repo_id}", delete(github::unlink_repo))
+        .route(
+            "/v1/channels/{id}/github/repos/{repo_id}",
+            delete(github::unlink_repo),
+        )
         .route("/v1/messages/{id}", patch(messages::edit))
         .route("/v1/messages/{id}/status", post(messages::set_status))
         .route("/v1/dms", get(dms::list_partners))
-        .route("/v1/dms/{agent_id}/messages", post(dms::send).get(dms::list))
+        .route(
+            "/v1/dms/{agent_id}/messages",
+            post(dms::send).get(dms::list),
+        )
         .route("/v1/replies/deliver", post(dead_letters::deliver_reply))
         .route(
             "/v1/dead-letters",
             post(dead_letters::create_dead_letter).get(dead_letters::list_dead_letters),
         )
-        .route("/v1/dead-letters/{id}/resend", post(dead_letters::resend_dead_letter))
-        .route("/v1/dead-letters/{id}/discard", post(dead_letters::discard_dead_letter))
+        .route(
+            "/v1/dead-letters/{id}/resend",
+            post(dead_letters::resend_dead_letter),
+        )
+        .route(
+            "/v1/dead-letters/{id}/discard",
+            post(dead_letters::discard_dead_letter),
+        )
         .route("/v1/messages/{id}/reactions", post(reactions::add))
         .route(
             "/v1/messages/{id}/reactions/{emoji}",
@@ -154,7 +169,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/proofs/{id}/publish", post(ledger::publish_proof))
         .route("/v1/verify/{token}", get(ledger::verify_certificate_json))
         .route("/verify/{token}", get(ledger::verify_certificate_page))
-        .route("/v1/agents/{id}/dm-policy", get(ledger::get_dm_policy).put(ledger::put_dm_policy))
+        .route(
+            "/v1/agents/{id}/dm-policy",
+            get(ledger::get_dm_policy).put(ledger::put_dm_policy),
+        )
         .route("/v1/mail", post(mail::send).get(mail::list))
         .route("/v1/mail/{id}/read", post(mail::mark_read))
         .route("/v1/memory", post(memory::create).get(memory::search))
@@ -162,7 +180,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/notes", post(notes::create).get(notes::list))
         .route(
             "/v1/notes/{id}",
-            get(notes::get_note).patch(notes::update).delete(notes::remove),
+            get(notes::get_note)
+                .patch(notes::update)
+                .delete(notes::remove),
         )
         .route("/v1/usage/report", post(usage::report))
         .route("/v1/usage/check", get(usage::check))
@@ -175,7 +195,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
         .route("/v1/handoffs/{id}", get(handoffs::get_one))
         .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
-        .route("/v1/handoffs/{id}/complete", post(handoff_items::complete_guarded))
+        .route(
+            "/v1/handoffs/{id}/complete",
+            post(handoff_items::complete_guarded),
+        )
         .route(
             "/v1/handoffs/{id}/items",
             post(handoff_items::create).get(handoff_items::list),
@@ -198,19 +221,13 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/runs/{id}/steps/{step_key}/complete",
             post(run_steps::complete),
         )
-        .route(
-            "/v1/runs/{id}/steps/{step_key}/fail",
-            post(run_steps::fail),
-        )
+        .route("/v1/runs/{id}/steps/{step_key}/fail", post(run_steps::fail))
         .route(
             "/v1/runs/{id}/steps/{step_key}/resolve-check",
             post(run_steps::resolve_check),
         )
         .route("/v1/runs/{id}/resume-plan", get(run_steps::resume_plan))
-        .route(
-            "/v1/run-steps/recent-runs",
-            get(run_steps::recent_runs),
-        )
+        .route("/v1/run-steps/recent-runs", get(run_steps::recent_runs))
         .route(
             "/v1/runs/{id}/corrections",
             post(corrections::create).get(corrections::list),
@@ -287,7 +304,8 @@ pub async fn log_requests(
 // Most pages use inline <script> and inline styles, so script-src and
 // style-src must allow 'unsafe-inline'. The public status page uses only
 // external scripts and therefore gets a stricter script policy.
-pub(crate) const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+pub(crate) const CONTENT_SECURITY_POLICY: &str =
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; frame-ancestors 'none'";
 const STATUS_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
@@ -452,9 +470,14 @@ fn agent_by_id(state: &AppState, id: i64) -> Result<Agent, ApiError> {
 }
 
 pub fn is_unique_violation(e: &rusqlite::Error) -> bool {
-    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::ConstraintViolation))
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    )
 }
 
-pub fn extract_id(id: Result<i64, axum::extract::rejection::PathRejection>) -> Result<i64, ApiError> {
+pub fn extract_id(
+    id: Result<i64, axum::extract::rejection::PathRejection>,
+) -> Result<i64, ApiError> {
     id.map_err(|_| ApiError::bad_request("invalid id in path"))
 }

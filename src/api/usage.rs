@@ -364,7 +364,16 @@ pub async fn report(
             just_tripped,
         };
         if outcome.just_tripped {
-            super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, agent.workspace_id, "budget.tripped", Some(agent.id), Some("agent"), Some(&agent.id.to_string()), serde_json::json!({"reason":outcome.tripped_reason.clone().unwrap_or_default()}))?;
+            super::ledger::append_ledger_event_conn(
+                &tx,
+                &state.ledger_key,
+                agent.workspace_id,
+                "budget.tripped",
+                Some(agent.id),
+                Some("agent"),
+                Some(&agent.id.to_string()),
+                serde_json::json!({"reason":outcome.tripped_reason.clone().unwrap_or_default()}),
+            )?;
         }
         tx.commit()?;
         Ok(outcome)
@@ -708,7 +717,16 @@ pub async fn unblock(
             params![id, caller.workspace_id, now],
         )?;
         let policy = policy_for(&tx, caller.workspace_id, id)?;
-        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, caller.workspace_id, "budget.unblocked", Some(caller.id), Some("agent"), Some(&id.to_string()), serde_json::json!({"agent_id":id}))?;
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            caller.workspace_id,
+            "budget.unblocked",
+            Some(caller.id),
+            Some("agent"),
+            Some(&id.to_string()),
+            serde_json::json!({"agent_id":id}),
+        )?;
         tx.commit()?;
         Ok::<_, ApiError>(serde_json::json!({
             "agent_id": id,

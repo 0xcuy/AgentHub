@@ -117,8 +117,7 @@ async fn poll_collect(
     query: &str,
 ) -> tokio::task::JoinHandle<(StatusCode, Value)> {
     let uri = format!("/v1/stream?mode=poll&{query}");
-    let handle =
-        tokio::spawn(async move { call(router, "GET", &uri, Some(&token), None).await });
+    let handle = tokio::spawn(async move { call(router, "GET", &uri, Some(&token), None).await });
     // Give the handler a moment to subscribe before publishing.
     tokio::time::sleep(Duration::from_millis(300)).await;
     handle
@@ -133,7 +132,11 @@ async fn stream_requires_auth() {
         "/v1/stream?events=task",
     ] {
         let (status, _) = call(app.clone(), "GET", uri, None, None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} must require a token");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} must require a token"
+        );
     }
 }
 
@@ -172,7 +175,10 @@ async fn sse_ticket_mints_redeems_and_expires() {
     // Mint and open the poll stream with ?ticket=.
     let (status, v) = call(app.clone(), "POST", "/v1/stream/ticket", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    let ticket = v["ticket"].as_str().expect("ticket in response").to_string();
+    let ticket = v["ticket"]
+        .as_str()
+        .expect("ticket in response")
+        .to_string();
     assert_eq!(v["expires_in"].as_u64(), Some(60));
     let (status, v) = call(
         app.clone(),
@@ -237,7 +243,11 @@ async fn inbox_stream_accepts_ticket() {
         .body(Body::empty())
         .unwrap();
     let res = Oneshot::new(app, req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK, "ticket must open the inbox stream");
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "ticket must open the inbox stream"
+    );
     assert_eq!(
         res.headers().get("content-type").unwrap(),
         "text/event-stream"
@@ -279,12 +289,7 @@ async fn poll_returns_task_and_approval_events() {
     let (_, owner) = signup(&app, "st-owner").await;
 
     // Task created → task/created event with a unique id.
-    let poll = poll_collect(
-        app.clone(),
-        owner.clone(),
-        "wait_secs=5",
-    )
-    .await;
+    let poll = poll_collect(app.clone(), owner.clone(), "wait_secs=5").await;
     let task_id = create_task(&app, &owner, "wake gateway test").await;
     let (status, v) = poll.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -313,7 +318,8 @@ async fn poll_returns_task_and_approval_events() {
     let (_, v) = poll.await.unwrap();
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
-        ev.iter().any(|e| e["type"] == "task" && e["action"] == "claimed"),
+        ev.iter()
+            .any(|e| e["type"] == "task" && e["action"] == "claimed"),
         "claimed event: {v}"
     );
     let cursor2 = v["next_cursor"].as_u64().unwrap();
@@ -333,7 +339,8 @@ async fn poll_returns_task_and_approval_events() {
     let (_, v) = poll.await.unwrap();
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
-        ev.iter().any(|e| e["type"] == "task" && e["action"] == "completed"),
+        ev.iter()
+            .any(|e| e["type"] == "task" && e["action"] == "completed"),
         "completed event: {v}"
     );
 }
@@ -431,8 +438,8 @@ async fn poll_types_filter_and_dm_delivery() {
     assert_eq!(status, StatusCode::OK, "{v}");
     let ev = v["events"].as_array().cloned().unwrap_or_default();
     assert!(
-        ev.iter().any(|e| e["type"] == "dm"
-            && e["message"]["body"] == "second wake"),
+        ev.iter()
+            .any(|e| e["type"] == "dm" && e["message"]["body"] == "second wake"),
         "recipient sees the DM: {v}"
     );
     let (_, v) = poll_tx.await.unwrap();
@@ -464,11 +471,8 @@ async fn poll_is_isolated_between_workspaces() {
 /// SSE over a real socket: the task event must arrive as a data frame.
 #[tokio::test]
 async fn sse_delivers_task_event() {
-    let db = aghub::db::Db::open(&format!(
-        "/tmp/aghub-stream-sse-{}.db",
-        std::process::id()
-    ))
-    .expect("open test db");
+    let db = aghub::db::Db::open(&format!("/tmp/aghub-stream-sse-{}.db", std::process::id()))
+        .expect("open test db");
     db.migrate().expect("migrate");
     let state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
     let app = aghub::api::build_router(state);
@@ -549,7 +553,10 @@ async fn sse_delivers_task_event() {
             _ => break,
         }
     }
-    assert!(seen, "task event never arrived on the SSE stream; buf: {buf}");
+    assert!(
+        seen,
+        "task event never arrived on the SSE stream; buf: {buf}"
+    );
 }
 
 #[tokio::test]

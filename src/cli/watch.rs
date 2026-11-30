@@ -206,10 +206,7 @@ pub enum WatchStop {
     Deliver(String),
 }
 
-async fn deliver(
-    opts: &WatchOptions,
-    text: &str,
-) -> Result<(), String> {
+async fn deliver(opts: &WatchOptions, text: &str) -> Result<(), String> {
     if let Some(target) = &opts.tmux_target {
         tmux_send(target, text)
     } else {

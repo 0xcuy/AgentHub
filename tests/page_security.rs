@@ -49,12 +49,7 @@ async fn security_page_served_with_security_headers_and_honest_claims() {
         if let Some(status) = server.child.try_wait().expect("check server process") {
             panic!("aghub test server exited early with {status}");
         }
-        if client
-            .get(format!("{base}/healthz"))
-            .send()
-            .await
-            .is_ok()
-        {
+        if client.get(format!("{base}/healthz")).send().await.is_ok() {
             ready = true;
             break;
         }
@@ -69,7 +64,9 @@ async fn security_page_served_with_security_headers_and_honest_claims() {
         .expect("GET /security");
     assert_eq!(res.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        res.headers().get(header::CONTENT_TYPE).expect("content type"),
+        res.headers()
+            .get(header::CONTENT_TYPE)
+            .expect("content type"),
         "text/html; charset=utf-8"
     );
     assert_eq!(
@@ -111,7 +108,10 @@ async fn security_page_served_with_security_headers_and_honest_claims() {
     ] {
         assert!(html.contains(expected), "security page missing {expected}");
     }
-    assert!(!html.contains("<script"), "security page must not use inline scripts");
+    assert!(
+        !html.contains("<script"),
+        "security page must not use inline scripts"
+    );
     assert!(
         !html.contains("SOC 2 Type II certified"),
         "must not claim false SOC 2 certification"

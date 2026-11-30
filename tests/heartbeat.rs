@@ -92,8 +92,15 @@ async fn add_agent(router: &RouterT, owner_token: &str, handle: &str) -> (i64, S
         Some(json!({ "name": handle, "handle": handle, "webhook_url": null })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "agent create failed for {handle}");
-    (v["agent"]["id"].as_i64().unwrap(), v["token"].as_str().unwrap().to_string())
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "agent create failed for {handle}"
+    );
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["token"].as_str().unwrap().to_string(),
+    )
 }
 
 #[tokio::test]
@@ -145,7 +152,10 @@ async fn heartbeat_roundtrip_and_directory_status() {
     assert_eq!(me["repo"], "0xcuy/AgentHub");
     assert_eq!(me["branch"], "feat/heartbeat");
     assert!(me["last_seen_at"].is_string());
-    assert!(me.get("webhook_url").is_none(), "directory never leaks webhooks");
+    assert!(
+        me.get("webhook_url").is_none(),
+        "directory never leaks webhooks"
+    );
     assert!(me.get("token").is_none(), "directory never leaks tokens");
 
     // Unknown fields rejected at the extractor layer (422)
@@ -187,9 +197,19 @@ async fn heartbeat_validates_status_and_lengths() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "201-char task rejected");
 
     // missing status entirely
-    let (status, _) = call(&app, "POST", "/v1/agents/me/heartbeat", Some(&owner), Some(json!({})))
-        .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "missing status rejected");
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/agents/me/heartbeat",
+        Some(&owner),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "missing status rejected"
+    );
 
     // all four live statuses accepted; whitespace trimmed; empty -> NULL
     for good in ["idle", "coding", "blocked", "waiting_approval"] {
@@ -242,7 +262,10 @@ async fn stale_heartbeat_derives_offline() {
         .iter()
         .find(|a| a["handle"] == "hb-stale")
         .unwrap();
-    assert_eq!(me["status"], "offline", "stale heartbeat derives offline: {me}");
+    assert_eq!(
+        me["status"], "offline",
+        "stale heartbeat derives offline: {me}"
+    );
 
     // A fresh heartbeat brings it back
     let (status, v) = call(
@@ -278,7 +301,18 @@ async fn heartbeat_is_workspace_scoped() {
     assert_eq!(status, StatusCode::OK);
     let raw = v.to_string();
     assert!(!raw.contains("hb-a"), "cross-workspace leak: {raw}");
-    assert!(!raw.contains("ws a secret task"), "cross-workspace task leak: {raw}");
-    let b_agent = v["agents"].as_array().unwrap().iter().find(|a| a["handle"] == "hb-b").unwrap();
-    assert_eq!(b_agent["status"], "offline", "never-reported agent reads offline");
+    assert!(
+        !raw.contains("ws a secret task"),
+        "cross-workspace task leak: {raw}"
+    );
+    let b_agent = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["handle"] == "hb-b")
+        .unwrap();
+    assert_eq!(
+        b_agent["status"], "offline",
+        "never-reported agent reads offline"
+    );
 }

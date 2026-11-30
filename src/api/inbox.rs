@@ -2,7 +2,7 @@ use super::agents::is_workspace_admin;
 use super::{require_agent, require_agent_stream};
 use crate::error::ApiError;
 use crate::events::LiveEvent;
-use crate::models::{now_iso, InboxItem, Page, ReadInbox, page_params};
+use crate::models::{now_iso, page_params, InboxItem, Page, ReadInbox};
 use crate::state::AppState;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -270,6 +270,8 @@ pub async fn stream(
         .chain(live)
         .map(|data| Ok::<_, Infallible>(SseEvent::default().data(data)));
     Ok(Sse::new(stream).keep_alive(
-        KeepAlive::new().interval(Duration::from_secs(15)).text("keepalive"),
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
     ))
 }

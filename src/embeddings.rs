@@ -62,7 +62,13 @@ impl OgEmbeddings {
             .ok()
             .and_then(|d| d.parse().ok())
             .unwrap_or(1024);
-        Some(Self { client: http, url, key, model, expected_dim })
+        Some(Self {
+            client: http,
+            url,
+            key,
+            model,
+            expected_dim,
+        })
     }
 }
 
@@ -89,8 +95,10 @@ impl EmbeddingProvider for OgEmbeddings {
                 .await
                 .map_err(|e| format!("embeddings request failed: {e}"))?;
             let status = resp.status();
-            let payload: serde_json::Value =
-                resp.json().await.map_err(|e| format!("embeddings decode failed: {e}"))?;
+            let payload: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| format!("embeddings decode failed: {e}"))?;
             if !status.is_success() {
                 return Err(format!("embeddings API returned {status}: {payload}"));
             }
@@ -200,7 +208,9 @@ pub fn vec_to_blob(v: &[f32]) -> Vec<u8> {
 }
 
 pub fn blob_to_vec(b: &[u8]) -> Vec<f32> {
-    b.as_chunks::<4>().0.iter()
+    b.as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
 }
@@ -238,10 +248,19 @@ mod tests {
         assert_eq!(out.len(), 64);
         assert_eq!(out, s.vector("suka kopi"), "stub must be deterministic");
         let same = s.vector("kopi");
-        assert!(cosine(&out, &same).unwrap() > 0.6, "shared token must correlate: {:?}", cosine(&out, &same));
+        assert!(
+            cosine(&out, &same).unwrap() > 0.6,
+            "shared token must correlate: {:?}",
+            cosine(&out, &same)
+        );
         let other = s.vector("teh hijau dingin");
-        assert!(cosine(&out, &other).unwrap_or(0.0) < 0.5, "disjoint tokens must not correlate");
-        let res = futures_util::FutureExt::now_or_never(s.embed(vec!["a".into(), "b".into()])).unwrap().unwrap();
+        assert!(
+            cosine(&out, &other).unwrap_or(0.0) < 0.5,
+            "disjoint tokens must not correlate"
+        );
+        let res = futures_util::FutureExt::now_or_never(s.embed(vec!["a".into(), "b".into()]))
+            .unwrap()
+            .unwrap();
         assert_eq!(res.len(), 2, "batch embedding preserves input order");
     }
 

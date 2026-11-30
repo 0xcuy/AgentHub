@@ -27,10 +27,7 @@ fn test_app(name: &str) -> RouterT {
     ))
     .expect("open test db");
     db.migrate().expect("migrate");
-    let mut state = aghub::state::AppState::new(
-        db,
-        reqwest::Client::builder().build().unwrap(),
-    );
+    let mut state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
     state.allow_private_webhooks = true;
     aghub::api::build_router(state)
 }
@@ -155,7 +152,11 @@ async fn add_agent(router: &RouterT, owner_token: &str, handle: &str) -> String 
         Some(json!({ "name": handle, "handle": handle })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "agent create failed for {handle}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "agent create failed for {handle}"
+    );
     v["token"].as_str().unwrap().to_string()
 }
 
@@ -168,7 +169,14 @@ async fn get_prefs(router: &RouterT, cookie: &str) -> (StatusCode, Value) {
 }
 
 async fn list_notifications(router: &RouterT, cookie: &str, query: &str) -> (StatusCode, Value) {
-    call_cookie(router, "GET", &format!("/ui/api/notifications{query}"), cookie, None).await
+    call_cookie(
+        router,
+        "GET",
+        &format!("/ui/api/notifications{query}"),
+        cookie,
+        None,
+    )
+    .await
 }
 
 async fn file_approval(router: &RouterT, token: &str, action: &str) -> (i64, Value) {
@@ -216,7 +224,10 @@ async fn prefs_default_off_and_toggle_independently() {
     let (status, v) = put_prefs(&router, &cookie, json!({ "approvals": false })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["prefs"]["approvals"], false);
-    assert_eq!(v["prefs"]["completions"], true, "completion switch must stay untouched");
+    assert_eq!(
+        v["prefs"]["completions"], true,
+        "completion switch must stay untouched"
+    );
 
     // Toggling off persists (a fresh read sees the saved row).
     let (status, v) = get_prefs(&router, &cookie).await;
@@ -234,7 +245,14 @@ async fn prefs_default_off_and_toggle_independently() {
     // Session cookie required: bearer tokens do not reach these endpoints.
     let (status, _) = call(&router, "GET", "/ui/api/notify/prefs", Some("nope"), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = call_cookie(&router, "GET", "/ui/api/notify/prefs", "aghub_session=x", None).await;
+    let (status, _) = call_cookie(
+        &router,
+        "GET",
+        "/ui/api/notify/prefs",
+        "aghub_session=x",
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -297,7 +315,11 @@ async fn approval_notification_payload_carries_id_and_deep_link() {
     assert_eq!(items.len(), 1);
     let n = &items[0];
     assert_eq!(n["kind"], "approval_requested");
-    assert_eq!(n["approval_id"].as_i64(), Some(approval_id), "payload must carry the approval id: {n}");
+    assert_eq!(
+        n["approval_id"].as_i64(),
+        Some(approval_id),
+        "payload must carry the approval id: {n}"
+    );
     assert_eq!(
         n["deep_link"].as_str(),
         Some(format!("/app?approval={approval_id}").as_str()),
@@ -316,7 +338,10 @@ async fn approval_notification_payload_carries_id_and_deep_link() {
     let unread = v["notifications"].as_array().unwrap().clone();
     assert_eq!(unread.len(), 1);
     assert_eq!(unread[0]["approval_id"].as_i64(), Some(approval_id));
-    assert!(unread[0]["deep_link"].as_str().unwrap().starts_with("/app?approval="));
+    assert!(unread[0]["deep_link"]
+        .as_str()
+        .unwrap()
+        .starts_with("/app?approval="));
 
     // Mark read: unread list empties, re-marking is idempotent.
     let id = n["id"].as_i64().unwrap();
@@ -357,7 +382,11 @@ async fn approval_notification_payload_carries_id_and_deep_link() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "foreign notification ids must 404");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "foreign notification ids must 404"
+    );
 }
 
 // --- triage action_approval shares the approvals switch ---
@@ -417,7 +446,11 @@ async fn pending_triage_action_notifies_auto_approved_does_not() {
     assert_eq!(v["status"], "auto_approved");
     let (status, v) = list_notifications(&router, &cookie, "?limit=50").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(v["notifications"].as_array().unwrap().len(), 1, "auto_approved must not notify");
+    assert_eq!(
+        v["notifications"].as_array().unwrap().len(),
+        1,
+        "auto_approved must not notify"
+    );
 }
 
 // --- completion has its own switch ---
@@ -502,7 +535,12 @@ async fn completion_toggle_is_honored_separately() {
 
     // Turn completions off again: new completions go silent, and the
     // approvals switch can be flipped on without resurrecting completions.
-    let (status, _v) = put_prefs(&router, &cookie, json!({ "completions": false, "approvals": true })).await;
+    let (status, _v) = put_prefs(
+        &router,
+        &cookie,
+        json!({ "completions": false, "approvals": true }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let t3 = done_task(&router, &owner_token, &worker, "silent again").await;
     let (_approval_id, _) = file_approval(&router, &worker, "deploy prod 2").await;
@@ -514,5 +552,8 @@ async fn completion_toggle_is_honored_separately() {
         !items.iter().any(|n| n["task_id"].as_i64() == Some(t3)),
         "completion for the silenced task must not exist: {v}"
     );
-    assert_eq!(items[0]["kind"], "approval_requested", "newest row is the approval: {v}");
+    assert_eq!(
+        items[0]["kind"], "approval_requested",
+        "newest row is the approval: {v}"
+    );
 }

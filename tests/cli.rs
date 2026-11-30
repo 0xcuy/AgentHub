@@ -126,9 +126,12 @@ async fn mcp_initialize_and_tools_list() {
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
     assert!(init["result"]["capabilities"]["tools"].is_object());
 
-    let list = mcp::handle_message(&s, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
-        .await
-        .unwrap();
+    let list = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )
+    .await
+    .unwrap();
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
         .unwrap()
@@ -144,7 +147,10 @@ async fn mcp_initialize_and_tools_list() {
         "hub_list_agents",
         "hub_list_channels",
     ] {
-        assert!(names.contains(&expected), "missing tool {expected}: {names:?}");
+        assert!(
+            names.contains(&expected),
+            "missing tool {expected}: {names:?}"
+        );
     }
 }
 
@@ -161,9 +167,12 @@ async fn mcp_notifications_and_unknown_methods() {
     .await;
     assert!(none.is_none(), "notifications must not be answered");
 
-    let unknown = mcp::handle_message(&s, &json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" }))
-        .await
-        .unwrap();
+    let unknown = mcp::handle_message(
+        &s,
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(unknown["error"]["code"], mcp::METHOD_NOT_FOUND);
     assert_eq!(unknown["id"], 7);
 }
@@ -266,7 +275,10 @@ async fn mcp_tools_call_list_and_send_flow() {
         serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload["count"], 1, "bob unread: {payload}");
     let msg_id = payload["items"][0]["message"]["id"].as_i64().unwrap();
-    assert_eq!(payload["items"][0]["message"]["body"], "@mcp-bob halo dari CLI");
+    assert_eq!(
+        payload["items"][0]["message"]["body"],
+        "@mcp-bob halo dari CLI"
+    );
 
     let res = mcp::handle_message(
         &sb,
@@ -388,7 +400,10 @@ async fn mcp_lock_file_conflict_and_release() {
         serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let lock_id = payload["lock"]["id"].as_i64().unwrap();
     assert_eq!(payload["lock"]["path_pattern"], "src/main.rs");
-    assert_eq!(payload["lock"]["remaining_secs"], 1800, "default TTL is 30 min");
+    assert_eq!(
+        payload["lock"]["remaining_secs"], 1800,
+        "default TTL is 30 min"
+    );
 
     // same path again by the same agent -> refreshed lease, no error
     let res = mcp::handle_message(
@@ -730,7 +745,10 @@ async fn client_resolve_and_flows() {
     let inbox = bob_client.inbox(true, 20).await.unwrap();
     assert_eq!(inbox.len(), 2, "channel + DM receipts for bob");
 
-    let updated = bob_client.mark_read(Some(vec![res["message"]["id"].as_i64().unwrap()]), false).await.unwrap();
+    let updated = bob_client
+        .mark_read(Some(vec![res["message"]["id"].as_i64().unwrap()]), false)
+        .await
+        .unwrap();
     assert_eq!(updated["updated"], 1);
     let updated = bob_client.mark_read(None, true).await.unwrap();
     assert_eq!(updated["updated"], 1);
@@ -754,10 +772,18 @@ use std::collections::HashSet;
 
 #[test]
 fn listen_args_parse_flags_and_defaults() {
-    let args: Vec<String> = ["listen", "--run", "echo hi", "--types", "task,mail", "--once", "--json"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let args: Vec<String> = [
+        "listen",
+        "--run",
+        "echo hi",
+        "--types",
+        "task,mail",
+        "--once",
+        "--json",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let opts = listen::parse_listen_args(&args[1..]).unwrap();
     assert_eq!(opts.run, "echo hi");
     assert_eq!(opts.types.as_deref(), Some("task,mail"));
@@ -808,9 +834,18 @@ fn listen_trigger_dedups_and_loop_guards() {
 
     let mut seen = HashSet::new();
     assert!(listen::should_trigger(&dm, &mut seen), "first DM triggers");
-    assert!(!listen::should_trigger(&dm, &mut seen), "same event never twice");
-    assert!(!listen::should_trigger(&echo, &mut seen), "wake-prefixed body is the loop guard");
-    assert!(listen::should_trigger(&task, &mut seen), "task events trigger");
+    assert!(
+        !listen::should_trigger(&dm, &mut seen),
+        "same event never twice"
+    );
+    assert!(
+        !listen::should_trigger(&echo, &mut seen),
+        "wake-prefixed body is the loop guard"
+    );
+    assert!(
+        listen::should_trigger(&task, &mut seen),
+        "task events trigger"
+    );
     assert!(
         listen::should_trigger(&correction_queued, &mut seen),
         "queued correction events trigger"
@@ -819,7 +854,10 @@ fn listen_trigger_dedups_and_loop_guards() {
         listen::should_trigger(&correction_applied, &mut seen),
         "applied correction events trigger"
     );
-    assert!(!listen::should_trigger(&noid, &mut seen), "events without an id are skipped");
+    assert!(
+        !listen::should_trigger(&noid, &mut seen),
+        "events without an id are skipped"
+    );
     assert_eq!(listen::wake_id(&noid), None);
 }
 

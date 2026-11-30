@@ -113,19 +113,36 @@ async fn atomic_double_claim_only_one_agent_wins() {
     );
     let statuses = [ra.0, rb.0];
     let winners = statuses.iter().filter(|s| **s == StatusCode::OK).count();
-    let conflicts = statuses.iter().filter(|s| **s == StatusCode::CONFLICT).count();
-    assert_eq!(winners, 1, "exactly one claim winner: {statuses:?} {ra:?} {rb:?}");
+    let conflicts = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::CONFLICT)
+        .count();
+    assert_eq!(
+        winners, 1,
+        "exactly one claim winner: {statuses:?} {ra:?} {rb:?}"
+    );
     assert_eq!(conflicts, 1, "exactly one 409 loser: {statuses:?}");
 
     // The loser's body names the current state.
-    let (loser, winner) = if ra.0 == StatusCode::CONFLICT { (&ra, &rb) } else { (&rb, &ra) };
+    let (loser, winner) = if ra.0 == StatusCode::CONFLICT {
+        (&ra, &rb)
+    } else {
+        (&rb, &ra)
+    };
     assert_eq!(loser.1["error"]["code"], "task_not_open");
     assert_eq!(winner.1["claimed"], true);
     assert_eq!(winner.1["task"]["status"], "claimed");
 
     // A third claim after the race also loses.
     let c = add_agent(&app, &owner, "tk-c").await;
-    let (status, v) = call(&app, "POST", &format!("/v1/tasks/{task}/claim"), Some(&c), None).await;
+    let (status, v) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{task}/claim"),
+        Some(&c),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::CONFLICT, "{v}");
 
     // Queue view: the task shows claimed + assignee.
@@ -155,7 +172,14 @@ async fn complete_flow_and_permissions() {
     assert_eq!(status, StatusCode::CONFLICT, "unclaimed complete: {v}");
     assert_eq!(v["error"]["code"], "task_not_claimed");
 
-    let (status, _) = call(&app, "POST", &format!("/v1/tasks/{task}/claim"), Some(&worker), None).await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{task}/claim"),
+        Some(&worker),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     // A random other-workspace agent gets a 404, not a 403 (no existence leak)
@@ -169,7 +193,14 @@ async fn complete_flow_and_permissions() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace complete");
     // Same for claim
-    let (status, _) = call(&app, "POST", &format!("/v1/tasks/{task}/claim"), Some(&outsider), None).await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{task}/claim"),
+        Some(&outsider),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace claim");
 
     // Another member (non-assignee, non-admin) cannot complete
@@ -211,7 +242,14 @@ async fn complete_flow_and_permissions() {
 
     // Admin may complete someone else's claimed task
     let task2 = create_task(&app, &owner, "admin closes it").await;
-    let (status, _) = call(&app, "POST", &format!("/v1/tasks/{task2}/claim"), Some(&worker), None).await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{task2}/claim"),
+        Some(&worker),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(
         &app,
@@ -230,7 +268,14 @@ async fn task_validation_and_listing() {
     let owner = signup(&app, "tk-val").await;
     let member = add_agent(&app, &owner, "tk-member").await;
 
-    let (status, _) = call(&app, "POST", "/v1/tasks", Some(&owner), Some(json!({ "title": "  " }))).await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        Some(&owner),
+        Some(json!({ "title": "  " })),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "blank title");
 
     let (status, _) = call(
@@ -253,7 +298,11 @@ async fn task_validation_and_listing() {
         Some(json!({ "title": "x", "assigned_to": 42 })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "assignee outside workspace: {v}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "assignee outside workspace: {v}"
+    );
     let _ = outsider;
 
     // member may create + list; list only shows own workspace
@@ -263,7 +312,10 @@ async fn task_validation_and_listing() {
     assert_eq!(status, StatusCode::OK);
     let raw = v.to_string();
     assert!(raw.contains("member task"));
-    assert!(!raw.contains("tk-val-out"), "cross-workspace leak in list: {raw}");
+    assert!(
+        !raw.contains("tk-val-out"),
+        "cross-workspace leak in list: {raw}"
+    );
 
     // status filter validation
     let (status, _) = call(&app, "GET", "/v1/tasks?status=nope", Some(&owner), None).await;
@@ -342,13 +394,30 @@ async fn approval_gate_admin_only_decisions() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // pending list shows it (worker sees the queue; badge data)
-    let (status, v) = call(&app, "GET", "/v1/approvals?status=pending", Some(&worker), None).await;
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/v1/approvals?status=pending",
+        Some(&worker),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["pending"], 1, "{v}");
-    assert_eq!(v["approvals"][0]["command_preview"], "systemctl restart agenthub && ./scripts/rollback.sh");
+    assert_eq!(
+        v["approvals"][0]["command_preview"],
+        "systemctl restart agenthub && ./scripts/rollback.sh"
+    );
 
     // single approval view (hub_check_approval)
-    let (status, v) = call(&app, "GET", &format!("/v1/approvals/{approval}"), Some(&worker), None).await;
+    let (status, v) = call(
+        &app,
+        "GET",
+        &format!("/v1/approvals/{approval}"),
+        Some(&worker),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["approval"]["status"], "pending");
 
@@ -367,7 +436,14 @@ async fn approval_gate_admin_only_decisions() {
     assert!(v["approval"]["decided_at"].is_string());
 
     // pending count back to 0
-    let (status, v) = call(&app, "GET", "/v1/approvals?status=pending", Some(&owner), None).await;
+    let (status, v) = call(
+        &app,
+        "GET",
+        "/v1/approvals?status=pending",
+        Some(&owner),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["pending"], 0);
 
@@ -396,6 +472,13 @@ async fn approval_gate_admin_only_decisions() {
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace decide");
 
     // cross-workspace view is 404 too
-    let (status, _) = call(&app, "GET", &format!("/v1/approvals/{approval}"), Some(&other), None).await;
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/approvals/{approval}"),
+        Some(&other),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
