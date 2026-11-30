@@ -198,6 +198,23 @@
     }
   }
 
+  function refreshOuterHandoffs() {
+    const refresh = document.getElementById('hp-refresh');
+    if (!refresh) return false;
+    refresh.click();
+    return true;
+  }
+
+  function hideLegacyComplete(panel) {
+    const card = panel.closest('[data-handoff-card]');
+    const legacy = card?.querySelector('[data-hp-complete]');
+    if (!legacy) return;
+    legacy.hidden = true;
+    legacy.style.display = 'none';
+    legacy.disabled = true;
+    legacy.title = 'Use Close Handoff (Complete-Checked) so unfinished checklist items cannot be bypassed.';
+  }
+
   async function closeChecked(handoffId, panel, btn) {
     btn.disabled = true;
     showWarning(panel, '');
@@ -207,7 +224,7 @@
         body: '{}',
       });
       showWarning(panel, 'Handoff completed after checklist verification.');
-      await refreshPanel(handoffId, panel);
+      if (!refreshOuterHandoffs()) await refreshPanel(handoffId, panel);
     } catch (err) {
       if (err.status === 409 && err.data?.error?.code === 'incomplete_handoff') {
         showWarning(panel, `Complete-Checked blocked: ${err.data.error.message}\n${unresolvedText(err.data)}`);
@@ -269,6 +286,7 @@
     const canUpdate = isAdmin || handoff.claimed_by_agent_id === myId || handoff.to_agent_id === myId;
     const canAdd = isAdmin || handoff.from_agent_id === myId;
     const canClose = isAdmin || handoff.from_agent_id === myId || handoff.claimed_by_agent_id === myId;
+    if (handoff.status === 'picked_up') hideLegacyComplete(panel);
 
     const head = node('div', 'hi-head');
     head.appendChild(node('div', 'hi-title', 'Handoff Checklist'));
