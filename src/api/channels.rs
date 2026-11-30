@@ -47,25 +47,27 @@ pub async fn create(
         ));
     }
     let now = now_iso();
-    let channel = state
-        .db
-        .with(|c| {
-            c.query_row(
+    // The channel row and its member seeding commit (or roll back) together:
+    // two separate writes left an orphan channel behind when one of
+    // `member_ids` did not exist in the workspace, and the retry then hit
+    // "channel name already taken".
+    let channel = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let channel: crate::models::Channel = tx
+            .query_row(
                 &format!(
                     "INSERT INTO channels (workspace_id, name, topic, post_policy, created_at) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING {CHANNEL_COLS}"
                 ),
                 params![agent.workspace_id, input.name.trim(), input.topic, post_policy, now],
                 map_channel_row,
             )
-        })
-        .map_err(|e| {
-            if is_unique_violation(&e) {
-                ApiError::conflict("channel name already taken")
-            } else {
-                e.into()
-            }
-        })?;
-    state.db.try_with(|c| {
+            .map_err(|e| {
+                if is_unique_violation(&e) {
+                    ApiError::conflict("channel name already taken")
+                } else {
+                    e.into()
+                }
+            })?;
         let mut members = vec![agent.id];
         members.extend(input.member_ids.iter().copied());
         members.sort();
@@ -74,7 +76,7 @@ pub async fn create(
             if member_id != agent.id {
                 // Only agents of the caller's workspace may be added: a
                 // foreign agent id must not reveal the channel's existence.
-                let same_ws: i64 = c.query_row(
+                let same_ws: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM agents WHERE id = ?1 AND workspace_id = ?2",
                     params![member_id, agent.workspace_id],
                     |r| r.get(0),
@@ -84,12 +86,13 @@ pub async fn create(
                 }
             }
             let role = if member_id == agent.id { "admin" } else { "member" };
-            c.execute(
+            tx.execute(
                 "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, ?4)",
                 params![channel.id, member_id, now, role],
             )?;
         }
-        Ok(())
+        tx.commit()?;
+        Ok(channel)
     })?;
     Ok((
         StatusCode::CREATED,
@@ -357,16 +360,35 @@ pub async fn send_message(
             ));
         }
         if let Some(key) = &idem_key {
-            if let Ok(existing) = tx.query_row(
-                &format!(
-                    "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
-                     WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2"
-                ),
-                params![agent.id, key],
-                map_message_row,
-            ) {
+            // (sender_id, idempotency_key) is globally unique, so the key is
+            // only replayable inside the channel it first created a message
+            // in. Reuse against another channel is a clear conflict instead
+            // of silently echoing the old message.
+            let existing = tx
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
+                         WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2 AND msg.channel_id = ?3"
+                    ),
+                    params![agent.id, key, id],
+                    map_message_row,
+                )
+                .ok();
+            if let Some(existing) = existing {
                 tx.commit()?;
                 return Ok((existing, Vec::new(), Vec::new()));
+            }
+            let reused: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages WHERE sender_id = ?1 AND idempotency_key = ?2",
+                params![agent.id, key],
+                |r| r.get(0),
+            )?;
+            if reused > 0 {
+                return Err(ApiError::with_code(
+                    StatusCode::CONFLICT,
+                    "idempotency_key_reused",
+                    "this Idempotency-Key was already used for a different channel",
+                ));
             }
         }
         let reply_to = match input.reply_to_id {
