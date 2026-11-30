@@ -542,3 +542,71 @@ async fn legacy_complete_cannot_bypass_unresolved_checklist_items() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["handoff"]["status"], "completed");
 }
+
+#[tokio::test]
+async fn adding_items_publishes_live_item_updated_event() {
+    let db = aghub::db::Db::open(":memory:").expect("open test db");
+    db.migrate().expect("migrate");
+    db.with(|c| {
+        c.execute(
+            "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id)
+             VALUES ('bootstrap', 'Bootstrap', 'test-bootstrap-token', NULL, ?1, 1)",
+            [now_iso()],
+        )?;
+        c.execute(
+            "INSERT INTO users (email, password_hash, agent_id, created_at)
+             SELECT 'bootstrap@test.local', 'x', id, ?1 FROM agents WHERE handle = 'bootstrap'",
+            [now_iso()],
+        )?;
+        c.execute(
+            "UPDATE workspaces SET owner_user_id = (SELECT id FROM users WHERE email = 'bootstrap@test.local') WHERE id = 1",
+            [],
+        )?;
+        Ok(())
+    })
+    .expect("seed bootstrap workspace admin");
+    let state =
+        aghub::state::AppState::new(db.clone(), reqwest::Client::builder().build().unwrap());
+    db.try_with(|c| {
+        aghub::api::ledger::append_genesis(c, &state.ledger_key, 1)?;
+        Ok(())
+    })
+    .expect("genesis for seeded workspace");
+    let mut rx = state.events.subscribe();
+    let router = build_router(state);
+
+    let creator = register(&router, "sse-creator").await;
+    let handoff = create_handoff(&router, &creator).await;
+    let handoff_id = handoff["id"].as_i64().unwrap();
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/items"),
+        Some(&creator),
+        Some(json!({
+            "items": [{ "item_key": "item-01", "title": "First item" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+
+    let mut saw_item_event = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let aghub::events::LiveEvent::HandoffItemUpdated {
+            handoff_id: ev_hid,
+            item,
+            progress,
+            ..
+        } = ev.event
+        {
+            if ev_hid == handoff_id && item["item_key"] == "item-01" && progress["total"] == 1 {
+                saw_item_event = true;
+            }
+        }
+    }
+    assert!(
+        saw_item_event,
+        "adding handoff items must emit LiveEvent::HandoffItemUpdated"
+    );
+}

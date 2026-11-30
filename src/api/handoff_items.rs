@@ -472,6 +472,9 @@ pub async fn create(
         Ok((items, progress))
     })?;
     let missing = missing_items(&items);
+    if let Some(last) = items.last() {
+        publish_item_updated(&state, agent.workspace_id, handoff_id, last, &progress);
+    }
     Ok((
         StatusCode::CREATED,
         Json(json!({

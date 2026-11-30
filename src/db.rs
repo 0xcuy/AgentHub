@@ -480,6 +480,7 @@ mod tests {
         );
         let path = std::env::temp_dir().join(unique);
         let path_string = path.to_string_lossy().into_owned();
+        let mut expected_receipt_version = None;
 
         {
             let conn = Connection::open(&path).unwrap();
@@ -501,6 +502,9 @@ mod tests {
                     continue;
                 }
                 compact_version += 1;
+                if *name == "0035_run_step_receipts" {
+                    expected_receipt_version = Some(compact_version);
+                }
                 conn.execute_batch(sql)
                     .unwrap_or_else(|err| panic!("apply pre-upgrade migration {name}: {err}"));
                 conn.execute(
@@ -531,7 +535,7 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(run_step_version, (MIGRATIONS.len() - 1) as i64);
+            assert_eq!(run_step_version, expected_receipt_version.unwrap());
             let handoff_rows: i64 = c.query_row(
                 "SELECT COUNT(*) FROM schema_migrations WHERE name = '0033_handoff_items'",
                 [],

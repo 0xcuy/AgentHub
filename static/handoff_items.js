@@ -481,7 +481,11 @@
     if (handoff.blockers) lines.push(`Blockers: ${handoff.blockers}`);
     if (handoff.next_step) lines.push(`Next step: ${handoff.next_step}`);
     if (handoff.status === 'open') {
-      lines.push(`Pick up this handoff with POST /v1/handoffs/${handoff.id}/pickup before updating checklist items or closing it.`);
+      if (handoff.to_agent_id) {
+        lines.push(`This handoff is open and assigned; the assigned recipient or a workspace admin can update checklist items now, and it must be picked up with POST /v1/handoffs/${handoff.id}/pickup before closing it.`);
+      } else {
+        lines.push(`This handoff is open and unassigned; a workspace admin can update checklist items now, or pick it up with POST /v1/handoffs/${handoff.id}/pickup to claim it before updating items or closing it.`);
+      }
     }
     lines.push('', 'REQUIRED HANDOFF CHECKLIST');
     if (items.length) {
@@ -508,8 +512,60 @@
     return reload(handoffId).then(({ itemsData, handoff }) => pickupPromptWithChecklist(handoff, itemsData));
   }
 
+  function writeClipboardSyncOrGesture(text) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.inset = '0 auto auto 0';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_) {
+      ok = false;
+    }
+    area.remove();
+    if (ok) return Promise.resolve();
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    return Promise.reject(new Error('clipboard copy failed'));
+  }
+
+  function clearReadyCopyAction(btn) {
+    const card = btn.closest('[data-handoff-card]');
+    card?.querySelectorAll('[data-hi-ready-copy]').forEach((el) => el.remove());
+  }
+
+  function showReadyCopyAction(handoffId, text, btn) {
+    clearReadyCopyAction(btn);
+    const readyBtn = button('btn btn-primary', 'Copy ready prompt');
+    readyBtn.dataset.hiReadyCopy = String(handoffId);
+    readyBtn.addEventListener('click', () => {
+      readyBtn.disabled = true;
+      writeClipboardSyncOrGesture(text)
+        .then(() => {
+          pickupPromptCache.set(handoffId, text);
+          readyBtn.remove();
+          notify('Pickup prompt copied with checklist');
+        })
+        .catch((err) => {
+          readyBtn.disabled = false;
+          notify(err?.message || 'clipboard copy failed', 'err');
+        });
+    });
+    const host = btn.parentElement || btn.closest('[data-handoff-card]') || panels.get(handoffId);
+    if (host) host.insertBefore(readyBtn, btn.nextSibling);
+    const panel = panels.get(handoffId);
+    if (panel) showWarning(panel, 'Latest prompt loaded. Click "Copy ready prompt" to copy it.');
+  }
+
   function copyPickupPromptWithChecklist(handoffId, btn) {
     btn.disabled = true;
+    clearReadyCopyAction(btn);
     const promptPromise = loadPickupPrompt(handoffId);
     promptPromise.then((text) => {
       pickupPromptCache.set(handoffId, text);
@@ -517,23 +573,23 @@
 
     const finish = (promise) => {
       promise
-        .then(() => notify('Pickup prompt copied with checklist'))
+        .then(() => {
+          const panel = panels.get(handoffId);
+          if (panel) showWarning(panel, '');
+          notify('Pickup prompt copied with checklist');
+        })
         .catch((err) => notify(err.message, 'err'))
         .finally(() => { btn.disabled = false; });
     };
 
-    const fallbackCopy = () => {
-      if (pickupPromptCache.has(handoffId)) {
-        return writeClipboard(pickupPromptCache.get(handoffId));
+    const fallbackCopy = () => promptPromise.then(async (text) => {
+      try {
+        await writeClipboard(text);
+      } catch (_) {
+        showReadyCopyAction(handoffId, text, btn);
+        throw new Error('Latest prompt loaded, but the browser blocked clipboard access after fetching. Click "Copy ready prompt" to copy it.');
       }
-      return promptPromise.then(async (text) => {
-        try {
-          await writeClipboard(text);
-        } catch (_) {
-          throw new Error('Prompt loaded, but the browser blocked clipboard access outside the click. Click Copy Pickup Prompt again to copy it.');
-        }
-      });
-    };
+    });
 
     if (window.ClipboardItem && navigator.clipboard?.write) {
       let writePromise = null;
@@ -545,8 +601,17 @@
       } catch (_) {
         writePromise = null;
       }
-      finish(writePromise || fallbackCopy());
-      return;
+      if (writePromise) {
+        finish(writePromise.catch(async (err) => {
+          const text = await promptPromise.catch(() => null);
+          if (text) {
+            showReadyCopyAction(handoffId, text, btn);
+            throw new Error('Latest prompt loaded, but clipboard write was blocked. Click "Copy ready prompt" to copy it.');
+          }
+          throw err;
+        }));
+        return;
+      }
     }
 
     finish(fallbackCopy());
@@ -602,9 +667,12 @@
       events.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type !== 'handoff.item_updated') return;
-          const panel = panels.get(Number(data.handoff_id));
-          if (panel?.isConnected) refreshPanel(Number(data.handoff_id), panel);
+          const hid = data.type === 'handoff.item_updated'
+            ? Number(data.handoff_id)
+            : (data.type === 'handoff' ? Number(data.handoff?.id) : 0);
+          if (!hid) return;
+          const panel = panels.get(hid);
+          if (panel?.isConnected) refreshPanel(hid, panel);
         } catch { /* malformed live events are ignored */ }
       };
     } catch { /* realtime is progressive enhancement; manual refresh still works */ }
