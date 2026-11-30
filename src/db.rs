@@ -192,6 +192,32 @@ fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<
     tx.commit()
 }
 
+fn insert_migration_ledger_entry(
+    conn: &Connection,
+    version: i64,
+    name: &str,
+) -> rusqlite::Result<()> {
+    let occupied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = ?1",
+        [version],
+        |r| r.get(0),
+    )?;
+    let ledger_version = if occupied == 0 {
+        version
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?
+    };
+    conn.execute(
+        "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+        rusqlite::params![ledger_version, name],
+    )?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
@@ -242,27 +268,7 @@ impl Db {
                     "INSERT INTO schema_migration_names (name) VALUES (?1)",
                     [name],
                 )?;
-                let mut history_version = version;
-                loop {
-                    let occupied: Option<String> = conn
-                        .query_row(
-                            "SELECT name FROM schema_migrations WHERE version = ?1",
-                            [history_version],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    match occupied {
-                        None => {
-                            conn.execute(
-                                "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
-                                rusqlite::params![history_version, name],
-                            )?;
-                            break;
-                        }
-                        Some(existing) if existing == *name => break,
-                        Some(_) => history_version += 1,
-                    }
-                }
+                insert_migration_ledger_entry(&conn, version, name)?;
             }
         }
         reconcile_legacy_migration_ledger(&mut conn)?;
@@ -461,5 +467,40 @@ mod tests {
         assert_eq!(canonical, last_canonical);
         assert_eq!(following_after, following);
         assert_eq!(colliding, following + 1);
+    }
+
+    fn migration_ledger_appends_when_upgrade_order_occupies_version_slot() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (35, ?1)",
+            ["0035_run_step_receipts"],
+        )
+        .unwrap();
+
+        insert_migration_ledger_entry(&conn, 35, "0037_handoff_items").unwrap();
+
+        let version: i64 = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE name = ?1",
+                ["0037_handoff_items"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 36);
+        let run_step_version: i64 = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE name = ?1",
+                ["0035_run_step_receipts"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(run_step_version, 35);
     }
 }

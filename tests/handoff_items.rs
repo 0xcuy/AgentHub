@@ -160,6 +160,17 @@ async fn fifteen_item_progress_validation_and_checked_completion() {
     let (status, v) = call(
         &router,
         "POST",
+        &format!("/v1/handoffs/{handoff_id}/complete"),
+        Some(&creator),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "open completion: {v}");
+    assert_eq!(v["error"]["code"], "conflict");
+
+    let (status, v) = call(
+        &router,
+        "POST",
         &format!("/v1/handoffs/{handoff_id}/pickup"),
         Some(&worker),
         None,
@@ -296,6 +307,17 @@ async fn fifteen_item_progress_validation_and_checked_completion() {
     assert_eq!(v["progress"]["resolved"], 15);
     assert_eq!(v["progress"]["is_complete"], true);
     assert_eq!(v["progress"]["label"], "15 / 15 resolved");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/complete"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "repeat completion: {v}");
+    assert_eq!(v["error"]["code"], "already_completed");
 }
 
 #[tokio::test]

@@ -166,6 +166,7 @@
   function checklistVisibilityObserver() {
     if (!window.IntersectionObserver) return null;
     if (!visibilityObserver) {
+      const root = document.getElementById('stream');
       visibilityObserver = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
           if (!entry.isIntersecting) return;
@@ -174,7 +175,7 @@
           const handoffId = Number(panel.dataset.handoffItemsFor || 0);
           if (handoffId && panel.isConnected) refreshPanel(handoffId, panel);
         });
-      }, { rootMargin: '240px 0px' });
+      }, { root, rootMargin: '240px 0px' });
     }
     return visibilityObserver;
   }
@@ -230,6 +231,13 @@
         return el ? { id, value: el.value } : null;
       }).filter(Boolean),
     };
+  }
+
+  function latestHandoffDraftValues(wrap, fields) {
+    return fields.map(({ id, value }) => {
+      const el = wrap?.querySelector(`#${id}`) || document.getElementById(id);
+      return { id, value: el ? el.value : value };
+    });
   }
 
   function restoreHandoffDrafts(fields) {
@@ -419,11 +427,105 @@
     if (actions.childElementCount) panel.appendChild(actions);
   }
 
+  function notify(message, kind = 'ok') {
+    const stack = $('#toast-stack');
+    if (!stack) return;
+    const toastEl = node('div', `toast${kind === 'err' ? ' err' : ''}`);
+    toastEl.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    const dot = node('span', 'toast-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    toastEl.append(dot, node('span', '', message));
+    stack.appendChild(toastEl);
+    setTimeout(() => {
+      toastEl.classList.add('leaving');
+      setTimeout(() => toastEl.remove(), 220);
+    }, 3200);
+  }
+
+  async function writeClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.inset = '0 auto auto 0';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('clipboard copy failed');
+  }
+
+  function pickupPromptWithChecklist(handoff, itemsData) {
+    const items = itemsData?.items || [];
+    const progress = itemsData?.progress || {};
+    const lines = [
+      'FROZEN HANDOFF PICKUP PACKET',
+      `Handoff ID: ${handoff.id}`,
+      `Title: ${handoff.title}`,
+      `Goal: ${handoff.goal}`,
+    ];
+    if (handoff.repo) lines.push(`Repo: ${handoff.repo}`);
+    if (handoff.branch) lines.push(`Branch: ${handoff.branch}`);
+    if (handoff.worktree_path) lines.push(`Worktree: ${handoff.worktree_path}`);
+    if (handoff.files_changed?.length) {
+      lines.push(`Files changed:\n${handoff.files_changed.map((file) => `- ${file}`).join('\n')}`);
+    }
+    if (handoff.tests_status) lines.push(`Tests status: ${handoff.tests_status}`);
+    if (handoff.blockers) lines.push(`Blockers: ${handoff.blockers}`);
+    if (handoff.next_step) lines.push(`Next step: ${handoff.next_step}`);
+    lines.push('', 'REQUIRED HANDOFF CHECKLIST');
+    if (items.length) {
+      lines.push(`Progress now: ${progress.label || `${items.length} items`}`);
+      items.forEach((item) => {
+        const ref = item.input_ref ? ` — ${item.input_ref}` : '';
+        lines.push(`- [${item.status}] ${item.item_key}: ${item.title}${ref}`);
+      });
+      lines.push(
+        `Update items through PATCH /v1/handoffs/${handoff.id}/items/{item_id} as each one is completed, skipped, or failed.`,
+        `Close only through POST /v1/handoffs/${handoff.id}/complete-checked after every required item is resolved.`,
+      );
+    } else {
+      lines.push(`No checklist items are currently recorded. Fetch GET /v1/handoffs/${handoff.id}/items before starting; if required items appear, process every item before closing.`);
+    }
+    lines.push(
+      '',
+      'Continue exactly from this frozen state. Do not reread the whole prior chat; inspect only the named repo/worktree/files needed to verify the state, then execute the next step. Before claiming completion, run the relevant tests and submit a Verification Proof Card with branch, commit SHA, diff stat, touched files, test command, and output excerpt.',
+    );
+    return lines.join('\n');
+  }
+
+  async function copyPickupPromptWithChecklist(handoffId, btn) {
+    btn.disabled = true;
+    try {
+      const { itemsData, handoff } = await reload(handoffId);
+      await writeClipboard(pickupPromptWithChecklist(handoff, itemsData));
+      notify('Pickup prompt copied with checklist');
+    } catch (err) {
+      notify(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function enhanceCard(card) {
     const handoffId = Number(card.dataset.handoffCard || 0);
     if (!handoffId || card.dataset.handoffItemsEnhanced === '1') return;
     card.dataset.handoffItemsEnhanced = '1';
     ensureStyles();
+    const copy = $('[data-hp-copy]', card);
+    if (copy && copy.dataset.handoffItemsCopy !== '1') {
+      copy.dataset.handoffItemsCopy = '1';
+      copy.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        copyPickupPromptWithChecklist(Number(copy.dataset.hpCopy || handoffId), copy);
+      }, true);
+    }
     const panel = node('section', 'hi-panel');
     panel.setAttribute('aria-label', 'Handoff Checklist');
     panel.dataset.handoffItemsFor = String(handoffId);
@@ -441,7 +543,10 @@
     if (pendingHandoffDraftSnapshot) {
       const currentWrap = document.querySelector('.hp-wrap');
       if (currentWrap && currentWrap !== pendingHandoffDraftSnapshot.wrap) {
-        restoreHandoffDrafts(pendingHandoffDraftSnapshot.fields);
+        restoreHandoffDrafts(latestHandoffDraftValues(
+          pendingHandoffDraftSnapshot.wrap,
+          pendingHandoffDraftSnapshot.fields,
+        ));
         pendingHandoffDraftSnapshot = null;
       }
     }

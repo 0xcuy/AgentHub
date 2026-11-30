@@ -1661,10 +1661,10 @@ paths:
       summary: Mark a picked-up handoff packet completed after checklist validation
       description: >
         The packet creator, its claimer, or the workspace admin (the human
-        owner's agent) may complete it. Completing an open packet, or
-        repeating completion of an already-completed packet, returns
-        409 `already_completed` — consistent with tasks and approvals. If the
-        packet has required checklist items, unresolved pending/in_progress
+        owner's agent) may complete it. Completing an open packet returns
+        409 `conflict`; repeating completion of an already-completed packet
+        returns 409 `already_completed` — consistent with tasks and approvals.
+        If the packet has required checklist items, unresolved pending/in_progress
         entries make this endpoint return 409 `incomplete_handoff`; use
         `/v1/handoffs/{id}/complete-checked` with admin `allow_incomplete`
         only for an intentional forced close.
