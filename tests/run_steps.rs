@@ -488,3 +488,75 @@ async fn checkpoint_details_are_owner_admin_only_and_summaries_omit_message_meta
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["steps"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn stale_resolution_cannot_approve_a_newer_external_attempt() {
+    let (router, db) = test_app_with_db();
+    let worker = register(&router, "stale-resolution-worker").await;
+    let worker_id = agent_id(&router, &worker).await;
+    let run_id = insert_run(&db, worker_id);
+
+    let (status, _) = begin_step(&router, &worker, run_id, "send_invoice", 1, true).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, v) = begin_step(&router, &worker, run_id, "send_invoice", 1, true).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["step"]["status"], "uncertain_needs_check");
+    assert_eq!(v["step"]["attempt_count"], 1);
+
+    // A forced retry starts attempt 2. A decision made against attempt 1 must
+    // not approve this newer external-effect attempt.
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/runs/{run_id}/steps/begin"),
+        Some(&worker),
+        Some(json!({
+            "step_key": "send_invoice",
+            "step_order": 1,
+            "has_external_effect": true,
+            "force_retry": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["action"], "execute");
+    assert_eq!(v["step"]["attempt_count"], 2);
+
+    for body in [
+        json!({ "resolution": "verified_safe_to_retry" }),
+        json!({ "resolution": "verified_safe_to_retry", "attempt_count": 1 }),
+    ] {
+        let (status, v) = call(
+            &router,
+            "POST",
+            &format!("/v1/runs/{run_id}/steps/send_invoice/resolve-check"),
+            Some(&worker),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    }
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/runs/{run_id}/steps/send_invoice/fail"),
+        Some(&worker),
+        Some(json!({ "ambiguous": true, "error_detail": "timeout in attempt 2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["step"]["status"], "uncertain_needs_check");
+    assert_eq!(v["step"]["attempt_count"], 2);
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/runs/{run_id}/steps/send_invoice/resolve-check"),
+        Some(&worker),
+        Some(json!({ "resolution": "verified_safe_to_retry", "attempt_count": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["step"]["status"], "verified_safe_to_retry");
+}

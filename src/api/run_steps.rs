@@ -112,6 +112,11 @@ pub struct ResolveCheck {
     pub output_ref: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Attempt this operator decision applies to. Omitted legacy clients mean
+    /// attempt 1; newer attempts require the explicit number so a stale click
+    /// cannot approve a side effect the operator never inspected.
+    #[serde(default)]
+    pub attempt_count: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -475,6 +480,10 @@ pub async fn resolve_check(
     }
     let output_ref = optional_trimmed(&input.output_ref, "output_ref", MAX_OUTPUT_REF)?;
     let note = optional_trimmed(&input.note, "note", MAX_OUTPUT_SUMMARY)?;
+    let decision_attempt = input.attempt_count.unwrap_or(1);
+    if decision_attempt < 1 {
+        return Err(ApiError::bad_request("attempt_count must be at least 1"));
+    }
     let ctx = load_context_for_agent(&state, &agent, run_id)?;
     require_operator(&state, &agent, ctx.owner_agent_id)?;
 
@@ -485,6 +494,11 @@ pub async fn resolve_check(
         if !resolvable {
             return Err(ApiError::conflict(
                 "only an uncertain external-effect step can be resolved",
+            ));
+        }
+        if decision_attempt != existing.attempt_count {
+            return Err(ApiError::conflict(
+                "resolution is for a stale step attempt; reload the run before deciding",
             ));
         }
         let now = now_iso();

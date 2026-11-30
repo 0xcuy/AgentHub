@@ -357,7 +357,7 @@
     try {
       await api(`/v1/runs/${step.run_id}/steps/${encodeURIComponent(step.step_key)}/resolve-check`, {
         method: 'POST',
-        body: JSON.stringify({ resolution }),
+        body: JSON.stringify({ resolution, attempt_count: step.attempt_count }),
       });
       toast(resolution === 'verified_completed' ? 'Step marked already completed' : 'Step marked safe to retry');
       state.resolving = '';
