@@ -1658,21 +1658,133 @@ paths:
         "409": { description: Already picked up or completed }
   /v1/handoffs/{id}/complete:
     post:
-      summary: Mark a picked-up handoff packet completed
+      summary: Mark a picked-up handoff packet completed after checklist validation
       description: >
         The packet creator, its claimer, or the workspace admin (the human
-        owner's agent) may complete it. Completing an open packet, or
-        repeating completion of an already-completed packet, returns
-        409 `already_completed` — consistent with tasks and approvals.
+        owner's agent) may complete it. Completing an open packet returns
+        409 `conflict`; repeating completion of an already-completed packet
+        returns 409 `already_completed` — consistent with tasks and approvals.
+        If the packet has required checklist items, unresolved pending/in_progress
+        entries make this endpoint return 409 `incomplete_handoff`; use
+        `/v1/handoffs/{id}/complete-checked` with admin `allow_incomplete`
+        only for an intentional forced close.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
         "200": { description: "Completed; returns { handoff }" }
-        "409": { description: "Packet is open or already completed" }
+        "409": { description: "Packet is open/already completed, or checklist items are unresolved (incomplete_handoff)" }
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not creator, claimer, or workspace admin }
         "404": { description: No such handoff in the caller's workspace }
-        "409": { description: Packet is still open }
+  /v1/handoffs/{id}/items:
+    post:
+      summary: Add required per-item checklist entries to a handoff
+      description: >
+        Adds up to 200 checklist items in one batch. item_key is unique within
+        the handoff; duplicate keys in the payload return 400 and an existing
+        key returns 409 duplicate_item_key. Only the handoff creator or the
+        workspace admin may add required items. Items are assigned increasing
+        positions and start as pending.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [item_key, title]
+                    properties:
+                      item_key: { type: string, maxLength: 200 }
+                      title: { type: string, maxLength: 500 }
+                      input_ref: { type: string, maxLength: 2000 }
+      responses:
+        "201": { description: "Created; returns { items, progress, missing_items }" }
+        "400": { description: Invalid, empty, oversized, or duplicate-in-payload items }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the handoff creator or workspace admin }
+        "404": { description: No such handoff in the caller's workspace }
+        "409": { description: item_key already exists in this handoff }
+    get:
+      summary: Get handoff checklist items and completion progress
+      description: >
+        Returns every required item ordered by position plus aggregate counts
+        and a label such as `1 / 15 done (14 remaining)`. missing_items is the
+        quick list of pending or in-progress work. The optional status filter
+        accepts pending, in_progress, done, skipped, or failed.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [pending, in_progress, done, skipped, failed] } }
+      responses:
+        "200": { description: "OK; returns { handoff_id, handoff_status, progress, items, missing_items }" }
+        "400": { description: Invalid status filter }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: No such handoff in the caller's workspace }
+  /v1/handoffs/{id}/items/{item_id}:
+    patch:
+      summary: Update one required handoff checklist item
+      description: >
+        The directed recipient, claimer, or workspace admin may update status,
+        result_summary, and skip_reason. status=done requires a non-empty
+        result_summary; status=skipped or failed requires a non-empty
+        skip_reason. Successful updates emit the workspace-scoped SSE event
+        `handoff.item_updated` on /v1/inbox/stream.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: item_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [pending, in_progress, done, skipped, failed] }
+                result_summary: { type: string, maxLength: 8000 }
+                skip_reason: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: "Updated; returns { item, progress }" }
+        "400": { description: Invalid status or missing required result/reason }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not recipient, claimer, or workspace admin }
+        "404": { description: No such handoff/item in the caller's workspace }
+        "409": { description: Handoff is already completed }
+  /v1/handoffs/{id}/complete-checked:
+    post:
+      summary: Complete a handoff only after required-item verification
+      description: >
+        Same actor rules as /complete, but refuses to close while any checklist
+        item remains pending or in_progress. The 409 response uses code
+        incomplete_handoff and includes pending_count, missing_items, and the
+        full progress object. A workspace admin may pass allow_incomplete=true
+        to force completion. On success the handoff becomes completed and the
+        response includes handoff, progress, items, and missing_items.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allow_incomplete: { type: boolean, default: false }
+      responses:
+        "200": { description: "Completed; returns { handoff, progress, items, missing_items }" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller cannot complete or non-admin used allow_incomplete }
+        "404": { description: No such handoff in the caller's workspace }
+        "409": { description: incomplete_handoff, packet still open, or already completed }
   /v1/proofs:
     post:
       summary: Submit a verification proof card

@@ -6,6 +6,7 @@ pub mod corrections;
 pub mod dead_letters;
 pub mod dms;
 pub mod github;
+pub mod handoff_items;
 pub mod handoffs;
 pub mod inbox;
 pub mod invites;
@@ -62,6 +63,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/dead_letters.js", get(crate::ui::dead_letters_script))
         .route("/static/dead_letters.js", get(crate::ui::dead_letters_script))
+        .route("/handoff_items.js", get(crate::ui::handoff_items_script))
+        .route("/static/handoff_items.js", get(crate::ui::handoff_items_script))
         .route("/briefs.js", get(crate::ui::briefs_script))
         .route("/static/briefs.js", get(crate::ui::briefs_script))
         .route("/run_steps.js", get(crate::ui::run_steps_script))
@@ -172,7 +175,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
         .route("/v1/handoffs/{id}", get(handoffs::get_one))
         .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
-        .route("/v1/handoffs/{id}/complete", post(handoffs::complete))
+        .route("/v1/handoffs/{id}/complete", post(handoff_items::complete_guarded))
+        .route(
+            "/v1/handoffs/{id}/items",
+            post(handoff_items::create).get(handoff_items::list),
+        )
+        .route(
+            "/v1/handoffs/{id}/items/{item_id}",
+            patch(handoff_items::update),
+        )
+        .route(
+            "/v1/handoffs/{id}/complete-checked",
+            post(handoff_items::complete_checked),
+        )
         .route("/v1/proofs", post(proofs::create).get(proofs::list))
         .route("/v1/proofs/{id}/review", post(proofs::review))
         .route("/v1/runs", post(runs::create).get(runs::list))
