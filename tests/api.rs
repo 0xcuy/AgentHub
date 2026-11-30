@@ -2141,7 +2141,12 @@ fn legacy_sha256_hash(password: &str) -> String {
     hasher.update(salt.as_bytes());
     hasher.update(b"$");
     hasher.update(password.as_bytes());
-    format!("{salt}${:x}", hasher.finalize())
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{salt}${digest}")
 }
 
 #[tokio::test]

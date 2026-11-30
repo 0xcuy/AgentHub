@@ -16,7 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.11"
-hmac = "0.12"
+hmac = "0.13"
 argon2 = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
