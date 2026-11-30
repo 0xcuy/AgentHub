@@ -4,6 +4,8 @@
    strings are assigned with textContent, never interpreted as markup. */
 (() => {
   const panels = new Map();
+  const addItemDrafts = new Map();
+  let pendingHandoffDraftSnapshot = null;
   let mePromise = null;
   let realtimeStarted = false;
 
@@ -198,14 +200,34 @@
     }
   }
 
-  function syncOuterHandoffCompletion(panel) {
-    const card = panel.closest('[data-handoff-card]');
-    const status = card?.querySelector('.hp-status-picked_up');
-    if (status) {
-      status.className = 'badge hp-status-completed';
-      status.replaceChildren(node('span', 'dot'), document.createTextNode('completed'));
-    }
-    window.AgentHubHandoffs?.refreshBadge?.();
+  const HANDOFF_DRAFT_IDS = [
+    'hp-title', 'hp-target', 'hp-goal', 'hp-repo', 'hp-branch', 'hp-worktree',
+    'hp-files', 'hp-tests', 'hp-blockers', 'hp-next',
+  ];
+
+  function snapshotHandoffDrafts() {
+    return {
+      wrap: document.querySelector('.hp-wrap'),
+      fields: HANDOFF_DRAFT_IDS.map((id) => {
+        const el = document.getElementById(id);
+        return el ? { id, value: el.value } : null;
+      }).filter(Boolean),
+    };
+  }
+
+  function restoreHandoffDrafts(fields) {
+    fields.forEach(({ id, value }) => {
+      const el = document.getElementById(id);
+      if (el) el.value = value;
+    });
+  }
+
+  function refreshOuterHandoffsPreservingDrafts() {
+    const refresh = document.getElementById('hp-refresh');
+    if (!refresh) return false;
+    pendingHandoffDraftSnapshot = snapshotHandoffDrafts();
+    refresh.click();
+    return true;
   }
 
   function hideLegacyComplete(panel) {
@@ -227,8 +249,8 @@
         body: '{}',
       });
       showWarning(panel, 'Handoff completed after checklist verification.');
-      syncOuterHandoffCompletion(panel);
-      await refreshPanel(handoffId, panel);
+      addItemDrafts.delete(handoffId);
+      if (!refreshOuterHandoffsPreservingDrafts()) await refreshPanel(handoffId, panel);
     } catch (err) {
       if (err.status === 409 && err.data?.error?.code === 'incomplete_handoff') {
         showWarning(panel, `Complete-Checked blocked: ${err.data.error.message}\n${unresolvedText(err.data)}`);
@@ -247,6 +269,11 @@
     label.setAttribute('for', `hi-items-${handoffId}`);
     const area = node('textarea');
     area.id = `hi-items-${handoffId}`;
+    area.value = addItemDrafts.get(handoffId) || '';
+    area.addEventListener('input', () => {
+      if (area.value) addItemDrafts.set(handoffId, area.value);
+      else addItemDrafts.delete(handoffId);
+    });
     area.placeholder = 'art-01 | Article title | https://example.test/1\nor paste plain URLs/titles, one per line';
     const help = node('div', 'hi-help', 'Format: item_key | title | input_ref. Plain lines become items automatically; paste 15 lines to create 15 required items.');
     const row = node('div', 'hi-actions');
@@ -269,6 +296,7 @@
           body: JSON.stringify({ items: parsedItems }),
         });
         area.value = '';
+        addItemDrafts.delete(handoffId);
         wrap.hidden = true;
         await refreshPanel(handoffId, panel);
       } catch (err) {
@@ -352,6 +380,10 @@
     const actions = node('div', 'hi-actions');
     let addForm = null;
     if (canAdd && handoff.status !== 'completed') {
+      if (addItemDrafts.has(handoffId)) {
+        addForm = appendAddItems(panel, handoffId, canAdd, items);
+        if (addForm) addForm.hidden = false;
+      }
       const add = button('btn', 'Add Required Items');
       add.addEventListener('click', () => {
         if (!addForm) addForm = appendAddItems(panel, handoffId, canAdd, items);
@@ -386,6 +418,13 @@
   }
 
   function scan() {
+    if (pendingHandoffDraftSnapshot) {
+      const currentWrap = document.querySelector('.hp-wrap');
+      if (currentWrap && currentWrap !== pendingHandoffDraftSnapshot.wrap) {
+        restoreHandoffDrafts(pendingHandoffDraftSnapshot.fields);
+        pendingHandoffDraftSnapshot = null;
+      }
+    }
     document.querySelectorAll('[data-handoff-card]').forEach(enhanceCard);
   }
 
