@@ -12,5 +12,6 @@ pub mod ratelimit;
 pub mod state;
 pub mod triggers;
 pub mod ui;
+pub mod wake;
 pub mod webhook_security;
 pub mod webhooks;

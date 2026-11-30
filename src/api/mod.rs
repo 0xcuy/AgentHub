@@ -96,6 +96,10 @@ pub fn build_router(state: AppState) -> Router {
             post(channels::send_message).get(channels::list_messages),
         )
         .route(
+            "/v1/channels/{id}/wake/simulate",
+            post(channels::simulate_wake),
+        )
+        .route(
             "/v1/channels/{id}/github/repos",
             post(github::link_repo).get(github::list_repos),
         )

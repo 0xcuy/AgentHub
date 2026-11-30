@@ -260,6 +260,17 @@ impl HubClient {
             .await
     }
 
+    /// Dry-run wake routing: the hub reports who *would* be woken, with no
+    /// message, run or webhook ever being created.
+    pub async fn simulate_wake(&self, channel_id: i64, body: &str, wake: bool) -> Result<Value, CliError> {
+        let mut payload = json!({ "body": body });
+        if wake {
+            payload["wake"] = json!(true);
+        }
+        self.post(&format!("/v1/channels/{channel_id}/wake/simulate"), payload)
+            .await
+    }
+
     pub async fn send_dm(&self, agent_id: i64, body: &str, urgent: bool) -> Result<Value, CliError> {
         let mut payload = json!({ "body": body });
         if urgent {
