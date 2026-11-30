@@ -139,9 +139,10 @@ fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<
         }
     }
 
+    let mut used_versions: HashSet<i64> = entries.iter().map(|(version, _)| *version).collect();
     let mut next_version = MIGRATIONS.len() as i64 + 1;
     let mut unknown_seen = HashSet::new();
-    for (_, name) in legacy_rows {
+    for (version, name) in legacy_rows {
         let is_canonical = MIGRATIONS
             .iter()
             .any(|(migration_name, _)| *migration_name == name);
@@ -151,8 +152,16 @@ fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<
         if is_canonical || is_superseded_alias || !unknown_seen.insert(name.clone()) {
             continue;
         }
-        entries.push((next_version, name));
-        next_version += 1;
+        let preserved_version = if used_versions.insert(version) {
+            version
+        } else {
+            while used_versions.contains(&next_version) {
+                next_version += 1;
+            }
+            used_versions.insert(next_version);
+            next_version
+        };
+        entries.push((preserved_version, name));
     }
 
     let tx = conn.transaction()?;
@@ -342,5 +351,47 @@ mod tests {
         assert_eq!(tables, (1, 1, 1));
         assert_eq!(names, (1, 1, 1));
         assert_eq!(ledger, (32, 33, 34));
+    }
+
+    #[test]
+    fn unknown_migration_versions_are_preserved_unless_colliding() {
+        let db = Db::open(":memory:").expect("open unknown migration fixture");
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            )?;
+            c.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (40, '9999_future_unknown')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (1, '9998_collision_unknown')",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed unknown migration fixture");
+
+        db.migrate().expect("reconciled migration");
+        db.migrate().expect("second migration is idempotent");
+
+        let (future, colliding) = db
+            .with(|c| {
+                Ok((
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = '9999_future_unknown'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = '9998_collision_unknown'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                ))
+            })
+            .expect("inspect unknown migration versions");
+        assert_eq!(future, 40);
+        assert_eq!(colliding, MIGRATIONS.len() as i64 + 1);
     }
 }
