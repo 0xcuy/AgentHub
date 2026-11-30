@@ -5,7 +5,6 @@
 (() => {
   const panels = new Map();
   const addItemDrafts = new Map();
-  const pickupPromptCache = new Map();
   let pendingHandoffDraftSnapshot = null;
   let mePromise = null;
   let realtimeStarted = false;
@@ -183,9 +182,9 @@
 
   async function refreshPanel(handoffId, panel) {
     if (!panel.isConnected) return;
+    clearReadyCopyActionForHandoff(handoffId);
     try {
       const [{ itemsData, handoff }, who] = await Promise.all([reload(handoffId), me()]);
-      pickupPromptCache.set(handoffId, pickupPromptWithChecklist(handoff, itemsData));
       if (panel.isConnected) renderChecklist(panel, handoffId, itemsData, handoff, who);
     } catch (err) {
       if (!panel.isConnected) return;
@@ -337,6 +336,7 @@
   }
 
   function renderChecklist(panel, handoffId, data, handoff, who) {
+    syncLegacyHandoffState(panel, handoff);
     panel.replaceChildren();
     const progress = data.progress || {};
     const items = data.items || [];
@@ -512,6 +512,28 @@
     return reload(handoffId).then(({ itemsData, handoff }) => pickupPromptWithChecklist(handoff, itemsData));
   }
 
+  function clearReadyCopyActionForHandoff(handoffId) {
+    document.querySelectorAll(`[data-hi-ready-copy="${handoffId}"]`).forEach((el) => el.remove());
+  }
+
+  function syncLegacyHandoffState(panel, handoff) {
+    const card = panel.closest('[data-handoff-card]');
+    if (!card) return;
+    if (['open', 'picked_up', 'completed'].includes(handoff.status)) {
+      const badge = card.querySelector('.hp-titleline .badge[class*="hp-status-"]');
+      if (badge) {
+        badge.className = `badge hp-status-${handoff.status}`;
+        badge.replaceChildren(node('span', 'dot'), document.createTextNode(handoff.status.replace('_', ' ')));
+      }
+    }
+    const pickup = card.querySelector('[data-hp-pickup]');
+    if (pickup && handoff.status !== 'open') {
+      pickup.disabled = true;
+      pickup.textContent = handoff.status === 'picked_up' ? 'Already picked up' : 'Handoff completed';
+      pickup.title = 'The latest live handoff state no longer allows pickup.';
+    }
+  }
+
   function writeClipboardSyncOrGesture(text) {
     const area = document.createElement('textarea');
     area.value = text;
@@ -548,7 +570,6 @@
       readyBtn.disabled = true;
       writeClipboardSyncOrGesture(text)
         .then(() => {
-          pickupPromptCache.set(handoffId, text);
           readyBtn.remove();
           notify('Pickup prompt copied with checklist');
         })
@@ -568,7 +589,6 @@
     clearReadyCopyAction(btn);
     const promptPromise = loadPickupPrompt(handoffId);
     promptPromise.then((text) => {
-      pickupPromptCache.set(handoffId, text);
     }).catch(() => { /* the visible copy flow reports the failure */ });
 
     const finish = (promise) => {
