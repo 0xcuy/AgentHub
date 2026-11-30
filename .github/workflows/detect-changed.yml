@@ -1,0 +1,52 @@
+name: Detect changed areas
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run detect-changed.sh
+        id: detect
+        run: .github/scripts/detect-changed.sh > "$RUNNER_TEMP/detect-areas.json"
+        env:
+          # actions/checkout with fetch-depth: 0 exposes the PR target
+          # branch as origin/<name>; fall back to main for same-repo
+          # events where base_ref is empty.
+          BASE_REF: origin/${{ github.base_ref || 'main' }}
+
+      - name: Write job summary
+        run: |
+          {
+            echo "## Detect changed areas"
+            echo ""
+            echo "Base ref: \`${{ steps.detect.outputs.base }}\` — merge-base: \`${{ steps.detect.outputs.merge-base }}\` — changed files: ${{ steps.detect.outputs.changed-files-count }}"
+            echo ""
+            echo "Changed areas: **${{ steps.detect.outputs.changed-areas }}**"
+            echo ""
+            echo "| Area | Changed | Files |"
+            echo "|-------|---------|-------|"
+            echo "| rust-src | ${{ steps.detect.outputs.rust-src == 'true' && 'yes' || 'no' }} | ${{ steps.detect.outputs.rust-src-count }} |"
+            echo "| ui-static | ${{ steps.detect.outputs.ui-static == 'true' && 'yes' || 'no' }} | ${{ steps.detect.outputs.ui-static-count }} |"
+            echo "| workflows | ${{ steps.detect.outputs.workflows == 'true' && 'yes' || 'no' }} | ${{ steps.detect.outputs.workflows-count }} |"
+            echo "| docs | ${{ steps.detect.outputs.docs == 'true' && 'yes' || 'no' }} | ${{ steps.detect.outputs.docs-count }} |"
+            echo "| e2e-tests | ${{ steps.detect.outputs.e2e-tests == 'true' && 'yes' || 'no' }} | ${{ steps.detect.outputs.e2e-tests-count }} |"
+            echo ""
+            echo "<details><summary>Full JSON output</summary>"
+            echo ""
+            echo '```json'
+            cat "$RUNNER_TEMP/detect-areas.json"
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
