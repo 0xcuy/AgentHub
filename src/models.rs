@@ -217,6 +217,17 @@ pub struct EditMessage {
     pub body: String,
 }
 
+/// Dry-run wake routing: same shape as a channel message, but nothing is
+/// sent and nothing wakes — the hub only reports who *would* be woken.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimulateWake {
+    pub body: String,
+    /// Preview the effect of the sender's explicit wake=true flag.
+    #[serde(default)]
+    pub wake: Option<bool>,
+}
+
 /// `status: null` (or an omitted field) clears the task status.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
