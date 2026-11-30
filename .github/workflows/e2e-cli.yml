@@ -1,0 +1,66 @@
+name: E2E CLI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  AGHUB_URL: http://127.0.0.1:3987
+  AGHUB_DB_DIR: /tmp/aghub-e2e
+
+jobs:
+  e2e-cli:
+    name: CLI end-to-end (server + aghub_cli)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries (aghub + aghub_cli)
+        run: cargo build --release
+
+      - name: Start hub server with an ephemeral SQLite database
+        run: |
+          mkdir -p "$AGHUB_DB_DIR"
+          AGHUB_DB="$AGHUB_DB_DIR/aghub.db" PORT=3987 \
+            ./target/release/aghub > "$AGHUB_DB_DIR/server.log" 2>&1 &
+          echo $! > "$AGHUB_DB_DIR/server.pid"
+
+      - name: Wait for /status.json (60s timeout)
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS "$AGHUB_URL/status.json" -o /dev/null; then
+              echo "hub is up after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "hub did not become healthy within 60s" >&2
+          exit 1
+
+      - name: Run CLI E2E (tests/e2e/cli_e2e.sh)
+        run: bash tests/e2e/cli_e2e.sh
+        env:
+          AGHUB_URL: ${{ env.AGHUB_URL }}
+
+      - name: Stop hub server
+        if: always()
+        run: |
+          if [[ -f "$AGHUB_DB_DIR/server.pid" ]]; then
+            kill "$(cat "$AGHUB_DB_DIR/server.pid")" 2>/dev/null || true
+          fi
+
+      - name: Dump server log on failure
+        if: failure()
+        run: cat "$AGHUB_DB_DIR/server.log" || true
