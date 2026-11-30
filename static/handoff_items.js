@@ -583,10 +583,22 @@
       readyBtn.disabled = true;
       writeClipboardSyncOrGesture(text)
         .then(() => {
+          if (copyPromptEpoch(handoffId) !== epoch) {
+            readyBtn.remove();
+            prepareFreshReadyCopyAction(handoffId, btn);
+            notify('The checklist changed while copying; the copied prompt may be outdated. Use the refreshed copy action.', 'err');
+            return;
+          }
           readyBtn.remove();
           notify('Pickup prompt copied with checklist');
         })
         .catch((err) => {
+          if (copyPromptEpoch(handoffId) !== epoch) {
+            readyBtn.remove();
+            prepareFreshReadyCopyAction(handoffId, btn);
+            notify('The checklist changed while copying. A fresh "Copy ready prompt" action is being prepared.', 'err');
+            return;
+          }
           readyBtn.disabled = false;
           notify(err?.message || 'clipboard copy failed', 'err');
         });
