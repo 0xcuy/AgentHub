@@ -636,7 +636,8 @@ pub async fn recent_runs(
                     (SELECT COUNT(*) FROM run_step_receipts s
                       WHERE s.run_id = r.id AND s.status IN ('completed', 'verified_completed')),
                     (SELECT COUNT(*) FROM run_step_receipts s
-                      WHERE s.run_id = r.id AND s.status = 'uncertain_needs_check')
+                      WHERE s.run_id = r.id AND (s.status = 'uncertain_needs_check'
+                        OR (s.status = 'in_progress' AND s.has_external_effect = 1)))
              FROM agent_runs r
              JOIN agents a ON a.id = r.agent_id
              WHERE a.workspace_id = ?1 AND (?2 = 0 OR r.id < ?2)
