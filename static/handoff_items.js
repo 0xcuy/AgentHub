@@ -110,18 +110,32 @@
     return `${missing.length} item still unresolved:\n${names}${extra}`;
   }
 
-  function parseItemLines(raw) {
-    return raw.split('\n').map((line) => line.trim()).filter(Boolean).map((line, index) => {
+  function parseItemLines(raw, existingKeys = []) {
+    const usedKeys = new Set(existingKeys);
+    let nextAuto = 1;
+    const autoKey = () => {
+      let key = `item-${String(nextAuto).padStart(2, '0')}`;
+      while (usedKeys.has(key)) {
+        nextAuto += 1;
+        key = `item-${String(nextAuto).padStart(2, '0')}`;
+      }
+      usedKeys.add(key);
+      nextAuto += 1;
+      return key;
+    };
+    return raw.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
       const parts = line.split('|').map((part) => part.trim());
       if (parts.length > 1) {
+        const itemKey = parts[0] || autoKey();
+        usedKeys.add(itemKey);
         return {
-          item_key: parts[0] || `item-${String(index + 1).padStart(2, '0')}`,
+          item_key: itemKey,
           title: parts[1] || parts[0],
           input_ref: parts.slice(2).join(' | '),
         };
       }
       return {
-        item_key: `item-${String(index + 1).padStart(2, '0')}`,
+        item_key: autoKey(),
         title: line,
         input_ref: /^https?:\/\//i.test(line) ? line : '',
       };
@@ -204,7 +218,7 @@
     }
   }
 
-  function appendAddItems(panel, handoffId, canAdd) {
+  function appendAddItems(panel, handoffId, canAdd, existingItems) {
     if (!canAdd) return;
     const wrap = node('div', 'hi-add');
     wrap.hidden = true;
@@ -221,8 +235,8 @@
     wrap.append(label, area, help, row);
     cancel.addEventListener('click', () => { wrap.hidden = true; });
     submit.addEventListener('click', async () => {
-      const items = parseItemLines(area.value);
-      if (!items.length) {
+      const parsedItems = parseItemLines(area.value, existingItems.map((item) => item.item_key));
+      if (!parsedItems.length) {
         showWarning(panel, 'Paste at least one item first.');
         return;
       }
@@ -231,7 +245,7 @@
       try {
         await api(`/v1/handoffs/${handoffId}/items`, {
           method: 'POST',
-          body: JSON.stringify({ items }),
+          body: JSON.stringify({ items: parsedItems }),
         });
         area.value = '';
         wrap.hidden = true;
@@ -318,7 +332,7 @@
     if (canAdd && handoff.status !== 'completed') {
       const add = button('btn', 'Add Required Items');
       add.addEventListener('click', () => {
-        if (!addForm) addForm = appendAddItems(panel, handoffId, canAdd);
+        if (!addForm) addForm = appendAddItems(panel, handoffId, canAdd, items);
         if (addForm) {
           addForm.hidden = !addForm.hidden;
           if (!addForm.hidden) $('textarea', addForm)?.focus();
