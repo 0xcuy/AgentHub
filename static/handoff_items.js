@@ -5,6 +5,7 @@
 (() => {
   const panels = new Map();
   const addItemDrafts = new Map();
+  const copyPromptEpochs = new Map();
   let pendingHandoffDraftSnapshot = null;
   let mePromise = null;
   let realtimeStarted = false;
@@ -182,7 +183,7 @@
 
   async function refreshPanel(handoffId, panel) {
     if (!panel.isConnected) return;
-    clearReadyCopyActionForHandoff(handoffId);
+    invalidateCopyPromptState(handoffId);
     try {
       const [{ itemsData, handoff }, who] = await Promise.all([reload(handoffId), me()]);
       if (panel.isConnected) renderChecklist(panel, handoffId, itemsData, handoff, who);
@@ -512,7 +513,12 @@
     return reload(handoffId).then(({ itemsData, handoff }) => pickupPromptWithChecklist(handoff, itemsData));
   }
 
-  function clearReadyCopyActionForHandoff(handoffId) {
+  function copyPromptEpoch(handoffId) {
+    return copyPromptEpochs.get(handoffId) || 0;
+  }
+
+  function invalidateCopyPromptState(handoffId) {
+    copyPromptEpochs.set(handoffId, copyPromptEpoch(handoffId) + 1);
     document.querySelectorAll(`[data-hi-ready-copy="${handoffId}"]`).forEach((el) => el.remove());
   }
 
@@ -562,11 +568,18 @@
     card?.querySelectorAll('[data-hi-ready-copy]').forEach((el) => el.remove());
   }
 
-  function showReadyCopyAction(handoffId, text, btn) {
+  function showReadyCopyAction(handoffId, text, btn, epoch) {
+    if (copyPromptEpoch(handoffId) !== epoch) return false;
     clearReadyCopyAction(btn);
     const readyBtn = button('btn btn-primary', 'Copy ready prompt');
     readyBtn.dataset.hiReadyCopy = String(handoffId);
+    readyBtn.dataset.hiCopyEpoch = String(epoch);
     readyBtn.addEventListener('click', () => {
+      if (copyPromptEpoch(handoffId) !== epoch) {
+        readyBtn.remove();
+        notify('The checklist changed before this prompt could be copied. Copy the pickup prompt again.', 'err');
+        return;
+      }
       readyBtn.disabled = true;
       writeClipboardSyncOrGesture(text)
         .then(() => {
@@ -579,22 +592,52 @@
         });
     });
     const host = btn.parentElement || btn.closest('[data-handoff-card]') || panels.get(handoffId);
-    if (host) host.insertBefore(readyBtn, btn.nextSibling);
+    if (!host) return false;
+    host.insertBefore(readyBtn, btn.nextSibling);
     const panel = panels.get(handoffId);
     if (panel) showWarning(panel, 'Latest prompt loaded. Click "Copy ready prompt" to copy it.');
+    return true;
+  }
+
+  function prepareFreshReadyCopyAction(handoffId, btn, attempt = 0) {
+    const epoch = copyPromptEpoch(handoffId);
+    loadPickupPrompt(handoffId)
+      .then((freshText) => {
+        if (copyPromptEpoch(handoffId) !== epoch) {
+          if (attempt < 2) {
+            prepareFreshReadyCopyAction(handoffId, btn, attempt + 1);
+            return;
+          }
+          const panel = panels.get(handoffId);
+          if (panel) showWarning(panel, 'The checklist is still changing. Click "Copy Pickup Prompt" again after it settles.');
+          return;
+        }
+        showReadyCopyAction(handoffId, freshText, btn, epoch);
+      })
+      .catch((err) => {
+        const panel = panels.get(handoffId);
+        if (panel) showWarning(panel, `Could not prepare the latest prompt: ${err.message}`);
+      });
   }
 
   function copyPickupPromptWithChecklist(handoffId, btn) {
     btn.disabled = true;
     clearReadyCopyAction(btn);
+    const copyEpoch = copyPromptEpoch(handoffId);
     const promptPromise = loadPickupPrompt(handoffId);
-    promptPromise.then((text) => {
+    promptPromise.then(() => {
     }).catch(() => { /* the visible copy flow reports the failure */ });
 
     const finish = (promise) => {
       promise
         .then(() => {
           const panel = panels.get(handoffId);
+          if (copyPromptEpoch(handoffId) !== copyEpoch) {
+            prepareFreshReadyCopyAction(handoffId, btn);
+            if (panel) showWarning(panel, 'The checklist changed while copying. A fresh prompt is being prepared.');
+            notify('The checklist changed while copying; the copied prompt may be outdated. Use the refreshed copy action.', 'err');
+            return;
+          }
           if (panel) showWarning(panel, '');
           notify('Pickup prompt copied with checklist');
         })
@@ -602,12 +645,20 @@
         .finally(() => { btn.disabled = false; });
     };
 
+    const blockedCopyFallback = (text) => {
+      if (copyPromptEpoch(handoffId) !== copyEpoch) {
+        prepareFreshReadyCopyAction(handoffId, btn);
+        return 'The checklist changed while copying. A fresh "Copy ready prompt" action is being prepared.';
+      }
+      showReadyCopyAction(handoffId, text, btn, copyEpoch);
+      return 'Latest prompt loaded, but the browser blocked clipboard access after fetching. Click "Copy ready prompt" to copy it.';
+    };
+
     const fallbackCopy = () => promptPromise.then(async (text) => {
       try {
         await writeClipboard(text);
       } catch (_) {
-        showReadyCopyAction(handoffId, text, btn);
-        throw new Error('Latest prompt loaded, but the browser blocked clipboard access after fetching. Click "Copy ready prompt" to copy it.');
+        throw new Error(blockedCopyFallback(text));
       }
     });
 
@@ -624,10 +675,7 @@
       if (writePromise) {
         finish(writePromise.catch(async (err) => {
           const text = await promptPromise.catch(() => null);
-          if (text) {
-            showReadyCopyAction(handoffId, text, btn);
-            throw new Error('Latest prompt loaded, but clipboard write was blocked. Click "Copy ready prompt" to copy it.');
-          }
+          if (text) throw new Error(blockedCopyFallback(text));
           throw err;
         }));
         return;
