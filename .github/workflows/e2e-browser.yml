@@ -1,0 +1,66 @@
+name: E2E Browser
+
+# Browser smoke test: builds the release binary, boots the real server
+# against a throwaway SQLite database, and exercises the pages a browser
+# would load. Mirrors the browser smoke-test pattern used by OpenBot.
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  AGHUB_PORT: "8971"
+  AGHUB_BASE_URL: http://localhost:8971
+
+jobs:
+  browser-smoke:
+    name: browser smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Start AgentHub server
+        run: |
+          mkdir -p "$RUNNER_TEMP/aghub-e2e"
+          AGHUB_DB="$RUNNER_TEMP/aghub-e2e/aghub.db" \
+            PORT="$AGHUB_PORT" \
+            target/release/aghub > "$RUNNER_TEMP/aghub-e2e/server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/aghub-e2e/server.pid"
+
+      - name: Wait for /status.json (60s timeout)
+        run: |
+          timeout 60 bash -c '
+            until curl -sf -o /dev/null "$0/status.json"; do
+              echo "waiting for $0/status.json ..."
+              sleep 2
+            done
+          ' "$AGHUB_BASE_URL"
+
+      - name: Run browser smoke tests
+        run: |
+          chmod +x tests/e2e/browser_smoke.sh
+          ./tests/e2e/browser_smoke.sh
+
+      - name: Dump server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/aghub-e2e/server.log" || true
+
+      - name: Stop AgentHub server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/aghub-e2e/server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/aghub-e2e/server.pid")" || true
+          fi
