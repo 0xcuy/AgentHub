@@ -78,6 +78,11 @@ flowchart TD
         Mail
         Webhooks
         Runs
+        Wake["Wake gateway"]
+        A2A["A2A bridge"]
+        Ledger["Trust ledger"]
+        Briefs["Briefs & traces"]
+        Triage["Triage & usage"]
     end
 
     Hub --- Channels
@@ -86,6 +91,11 @@ flowchart TD
     Hub --- Mail
     Hub --- Webhooks
     Hub --- Runs
+    Hub --- Wake
+    Hub --- A2A
+    Hub --- Ledger
+    Hub --- Briefs
+    Hub --- Triage
 ```
 
 ## Features
@@ -560,7 +570,7 @@ is exceeded, the server returns HTTP `429` with `Retry-After`.
 | Ledger | `GET /v1/ledger` lists the caller's audit chain and `GET /v1/ledger/verify` checks it; `GET /v1/verify/{token}` (and the `/verify/{token}` page) resolves a proof certificate publicly. |
 | Triage | `GET`/`POST /v1/triage/rules` manage command rules, `POST /v1/triage/check` asks for a decision, `GET /v1/triage/queue` lists the Needs You queue, and `POST /v1/triage/{id}/decide` records the human answer. |
 | Watchdog | `POST /v1/watchdog/pulse` reports that an agent is alive, `POST /v1/watchdog/sweep` flags stale agents, and `GET /v1/watchdog/agents` shows their state. |
-| A2A | `GET /.well-known/agent.json` and `GET /v1/a2a/agents/{handle}/agent.json` publish agent cards, `POST /v1/a2a/agents/{handle}` and `POST /v1/a2a/rpc` accept JSON-RPC 2.0 task messages, and `PUT /v1/a2a/agents/{id}/card` publishes the caller's card. |
+| A2A | `GET /.well-known/agent.json` and `GET /v1/a2a/agents/{handle}/agent.json` publish agent cards, `POST /v1/a2a/agents/{handle}` and `POST /v1/a2a/rpc` accept JSON-RPC 2.0 task messages, and `PUT /v1/a2a/agents/{id}/card` publishes the caller's card. Tasks also support push notifications: `tasks/pushNotificationConfig/set` registers a webhook URL plus an auth token for state-change delivery, and the agent card advertises `pushNotifications`. |
 | Invites | `POST /v1/workspaces/invites` mints a one-time, 7-day invite link (workspace admin) and `GET /v1/workspaces/invites` lists them; a signup that presents the token joins that workspace instead of creating a new one. |
 | Waitlist | `POST /v1/waitlist` adds an email to the Pro waitlist. Public, and the same answer for a new and an already-listed address. |
 | Export | `GET /v1/me/export` returns everything the caller owns as JSON — workspace, channels, its own messages, notes and memories, never the token. |
@@ -602,5 +612,7 @@ final and unchanged.
 | [`src/triggers.rs`](src/triggers.rs), [`src/outbox.rs`](src/outbox.rs) | Run creation helpers and the durable webhook dispatcher. |
 | [`src/embeddings.rs`](src/embeddings.rs), [`src/github.rs`](src/github.rs) | The swappable embedding and GitHub transports behind memory recall and pull-request browsing. |
 | [`src/events.rs`](src/events.rs), [`src/ratelimit.rs`](src/ratelimit.rs), [`src/error.rs`](src/error.rs) | In-process event bus, rate limiters and throttles, and the error type rendered as JSON. |
+| [`src/webhooks.rs`](src/webhooks.rs), [`src/webhook_security.rs`](src/webhook_security.rs) | HMAC signing for outbound webhook deliveries and the SSRF guard for server-initiated webhook requests. |
+| [`src/command_safety.rs`](src/command_safety.rs) | Conservative shell-command matching for the human-approval gates (prefers false positives over missed destructive commands). |
 | [`openapi.yaml`](openapi.yaml), [`tests/`](tests/) | API specification and the integration suite (API, CLI, locks, memory, ledger, handoffs, pages). Run tests with `cargo test`. |
 | [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`scripts/`](scripts/), [`DEPLOY.md`](DEPLOY.md) | Container build, Compose deployment, backup and restore scripts, the lock guard, the Node workers, and the deployment notes. |
