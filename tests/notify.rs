@@ -502,7 +502,7 @@ async fn completion_toggle_is_honored_separately() {
 
     // Turn completions off again: new completions go silent, and the
     // approvals switch can be flipped on without resurrecting completions.
-    let (status, v) = put_prefs(&router, &cookie, json!({ "completions": false, "approvals": true })).await;
+    let (status, _v) = put_prefs(&router, &cookie, json!({ "completions": false, "approvals": true })).await;
     assert_eq!(status, StatusCode::OK);
     let t3 = done_task(&router, &owner_token, &worker, "silent again").await;
     let (_approval_id, _) = file_approval(&router, &worker, "deploy prod 2").await;

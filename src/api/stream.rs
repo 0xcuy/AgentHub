@@ -99,6 +99,12 @@ impl Tickets {
     }
 }
 
+impl Default for Tickets {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// POST /v1/stream/ticket — exchange a bearer token for a one-use,
 /// short-lived stream ticket (for SSE clients that cannot set headers).
 pub async fn issue_ticket(
@@ -160,7 +166,7 @@ fn mentions_handle(body: &str, handle: &str) -> bool {
         let boundary_ok = hay[end..]
             .chars()
             .next()
-            .map_or(true, |c| !(c.is_alphanumeric() || c == '-' || c == '_'));
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'));
         if boundary_ok {
             return true;
         }

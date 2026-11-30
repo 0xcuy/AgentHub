@@ -158,6 +158,7 @@ async fn add_agent(
 /// `X-Aghub-Signature` header it arrived with.
 async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<(String, Option<String>)>>>) {
     let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    #[allow(clippy::type_complexity)]
     let hits: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
     let recv = received.clone();
     let seen = hits.clone();
