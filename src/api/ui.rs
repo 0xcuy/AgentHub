@@ -82,7 +82,11 @@ fn verify_password(password: &str, stored: &str) -> bool {
     hasher.update(salt.as_bytes());
     hasher.update(b"$");
     hasher.update(password.as_bytes());
-    let actual = format!("{:x}", hasher.finalize());
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     // Constant-time compare (legacy hashes only; Argon2id path above is
     // already constant-time inside the crate).
     if actual.len() != expected.len() {
@@ -559,7 +563,12 @@ mod password_tests {
         hasher.update(salt.as_bytes());
         hasher.update(b"$");
         hasher.update(password.as_bytes());
-        format!("{salt}${:x}", hasher.finalize())
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("{salt}${digest}")
     }
 
     #[test]
