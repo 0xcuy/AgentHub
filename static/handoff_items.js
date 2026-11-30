@@ -8,6 +8,7 @@
   let pendingHandoffDraftSnapshot = null;
   let mePromise = null;
   let realtimeStarted = false;
+  let visibilityObserver = null;
 
   const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -160,6 +161,22 @@
   function showWarning(panel, message) {
     const box = $('.hi-warning', panel);
     if (box) box.textContent = message || '';
+  }
+
+  function checklistVisibilityObserver() {
+    if (!window.IntersectionObserver) return null;
+    if (!visibilityObserver) {
+      visibilityObserver = new IntersectionObserver((entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const panel = entry.target;
+          visibilityObserver.unobserve(panel);
+          const handoffId = Number(panel.dataset.handoffItemsFor || 0);
+          if (handoffId && panel.isConnected) refreshPanel(handoffId, panel);
+        });
+      }, { rootMargin: '240px 0px' });
+    }
+    return visibilityObserver;
   }
 
   async function refreshPanel(handoffId, panel) {
@@ -409,12 +426,15 @@
     ensureStyles();
     const panel = node('section', 'hi-panel');
     panel.setAttribute('aria-label', 'Handoff Checklist');
+    panel.dataset.handoffItemsFor = String(handoffId);
     panel.appendChild(node('div', 'hi-loading', 'Loading checklist…'));
     const actions = $('.hp-actions', card);
     if (actions) card.insertBefore(panel, actions);
     else card.appendChild(panel);
     panels.set(handoffId, panel);
-    refreshPanel(handoffId, panel);
+    const observer = checklistVisibilityObserver();
+    if (observer) observer.observe(panel);
+    else refreshPanel(handoffId, panel);
   }
 
   function scan() {
