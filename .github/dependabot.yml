@@ -1,0 +1,15 @@
+# Dependabot: automatic PRs for dependency + GitHub Actions updates.
+# Security updates are also enabled at the repo level (Dependabot alerts
+# + automated security fixes), so known vulnerabilities get a fix PR.
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

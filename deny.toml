@@ -1,0 +1,29 @@
+# cargo-deny: license + dependency policy for AgentHub (AGPL-3.0).
+# Allowlist below = the exact SPDX licenses present in the dependency tree
+# on 2026-11-30 (verified with `cargo-deny list`). Anything not listed is
+# denied. Vulnerability advisories are covered by `cargo audit` (CI job
+# "cargo audit"), so this config checks licenses + bans only.
+
+[licenses]
+allow = [
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+# Duplicate versions of the same crate are reported but do not fail the
+# check (the tree currently carries base64 0.22.1 + 0.23.1; Dependabot
+# cleans those up over time). Flip to "deny" once the tree is deduped.
+multiple-versions = "warn"
+wildcards = "allow"
