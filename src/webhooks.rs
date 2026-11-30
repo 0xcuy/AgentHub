@@ -22,8 +22,8 @@ pub fn sign_delivery(secret: &str, body: &[u8]) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     type HmacSha256 = Hmac<Sha256>;
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .expect("HMAC accepts keys of any length");
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
     mac.update(body);
     let hex: String = mac
         .finalize()
@@ -42,10 +42,7 @@ mod tests {
     fn signs_a_known_vector() {
         // Known HMAC-SHA256 vector: key "key", message "The quick brown fox
         // jumps over the lazy dog" → f7bc83f430538424b13298e6aa6fb143…
-        let sig = sign_delivery(
-            "key",
-            b"The quick brown fox jumps over the lazy dog",
-        );
+        let sig = sign_delivery("key", b"The quick brown fox jumps over the lazy dog");
         assert_eq!(
             sig,
             "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"

@@ -605,7 +605,16 @@ pub async fn decide(
             params![id, agent.workspace_id],
             map_approval_row,
         )?;
-        super::ledger::append_ledger_event_conn(&tx, &state.ledger_key, approval.workspace_id, "approval.decided", Some(agent.id), Some("approval"), Some(&approval.id.to_string()), serde_json::to_value(&approval).unwrap_or_default())?;
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            approval.workspace_id,
+            "approval.decided",
+            Some(agent.id),
+            Some("approval"),
+            Some(&approval.id.to_string()),
+            serde_json::to_value(&approval).unwrap_or_default(),
+        )?;
         tx.commit()?;
         Ok(Some(approval))
     })?;

@@ -32,8 +32,7 @@ fn visibility_where() -> &'static str {
 
 fn map_memory_row(r: &rusqlite::Row) -> rusqlite::Result<Memory> {
     let tags_raw: String = r.get(7)?;
-    let tags: Vec<String> =
-        serde_json::from_str(&tags_raw).unwrap_or_default();
+    let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
     Ok(Memory {
         id: r.get(0)?,
         agent_id: r.get(1)?,
@@ -90,7 +89,9 @@ pub async fn create(
     }
     let scope = input.scope.clone().unwrap_or_else(|| "private".into());
     if !valid_memory_scope(&scope) {
-        return Err(ApiError::bad_request("scope must be 'private' or 'channel'"));
+        return Err(ApiError::bad_request(
+            "scope must be 'private' or 'channel'",
+        ));
     }
     let mut tags: Vec<String> = input
         .tags
@@ -108,11 +109,15 @@ pub async fn create(
     }
     let channel_id = match (scope.as_str(), input.channel_id) {
         ("channel", None) => {
-            return Err(ApiError::bad_request("channel_id is required when scope is 'channel'"))
+            return Err(ApiError::bad_request(
+                "channel_id is required when scope is 'channel'",
+            ))
         }
         ("channel", Some(id)) => Some(id),
         ("private", Some(_)) => {
-            return Err(ApiError::bad_request("channel_id is only valid when scope is 'channel'"))
+            return Err(ApiError::bad_request(
+                "channel_id is only valid when scope is 'channel'",
+            ))
         }
         ("private", None) => None,
         _ => unreachable!(),
@@ -254,7 +259,10 @@ pub async fn create(
         }
     }
 
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "memory": memory }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "memory": memory })),
+    ))
 }
 
 pub async fn search(
@@ -273,7 +281,9 @@ pub async fn search(
     }
     if let Some(scope) = &q.scope {
         if !valid_memory_scope(scope) {
-            return Err(ApiError::bad_request("scope must be 'private' or 'channel'"));
+            return Err(ApiError::bad_request(
+                "scope must be 'private' or 'channel'",
+            ));
         }
     }
 
@@ -293,7 +303,10 @@ pub async fn search(
     }
     if let Some(cid) = q.channel_id {
         vals.push(cid.into());
-        filters.push_str(&format!(" AND m.scope = 'channel' AND m.channel_id = ?{}", vals.len()));
+        filters.push_str(&format!(
+            " AND m.scope = 'channel' AND m.channel_id = ?{}",
+            vals.len()
+        ));
     }
 
     let query = q.query.as_deref().map(str::trim).unwrap_or("");
@@ -450,7 +463,10 @@ pub async fn search(
         .map(|(score, memory)| {
             let mut v = serde_json::to_value(&memory).unwrap_or(serde_json::Value::Null);
             if let Some(obj) = v.as_object_mut() {
-                obj.insert("score".into(), ((score * 10_000.0).round() / 10_000.0).into());
+                obj.insert(
+                    "score".into(),
+                    ((score * 10_000.0).round() / 10_000.0).into(),
+                );
             }
             v
         })

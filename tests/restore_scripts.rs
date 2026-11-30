@@ -3,14 +3,29 @@ use std::process::{Command, Stdio};
 
 #[test]
 fn ledger_env_fingerprint_preserves_multiline_key_bytes() {
-    if Command::new("python3").arg("--version").output().is_err() { return; }
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
     let mut child = Command::new("python3")
         .arg("scripts/ledger_env_fingerprint.py")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.as_mut().unwrap().write_all(br#"["AGHUB_LEDGER_KEY=line1\nline2","AGHUB_LEDGER_KEY_FILE=/k","AGHUB_DB=/db"]"#).unwrap();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            br#"["AGHUB_LEDGER_KEY=line1\nline2","AGHUB_LEDGER_KEY_FILE=/k","AGHUB_DB=/db"]"#,
+        )
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "683376e290829b482c2655745caffa7a1dccfa10afaa62dac2b42dd6c68d0f83\n/k\n/db\n");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "683376e290829b482c2655745caffa7a1dccfa10afaa62dac2b42dd6c68d0f83\n/k\n/db\n"
+    );
 }
 
 /// End-to-end proof that a backup made by scripts/backup.sh can be restored
@@ -28,7 +43,9 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     use std::sync::atomic::{AtomicU32, Ordering};
     use tower::util::Oneshot;
 
-    if Command::new("python3").arg("--version").output().is_err() { return; }
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
 
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -48,38 +65,77 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     let st = aghub::state::AppState::with_ledger_key(db, reqwest::Client::new(), key);
     let app = aghub::api::build_router(st.clone());
 
-    async fn call(app: axum::Router, method: &str, uri: String, tok: Option<String>, body: Option<Value>) -> (StatusCode, Value) {
-        let mut b = Request::builder().method(method).uri(uri).header("content-type", "application/json");
-        if let Some(t) = tok { b = b.header("authorization", format!("Bearer {t}")); }
-        let res = Oneshot::new(app.clone(), b.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default())).unwrap()).await.unwrap();
+    async fn call(
+        app: axum::Router,
+        method: &str,
+        uri: String,
+        tok: Option<String>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json");
+        if let Some(t) = tok {
+            b = b.header("authorization", format!("Bearer {t}"));
+        }
+        let res = Oneshot::new(
+            app.clone(),
+            b.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (status, if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) })
+        (
+            status,
+            if bytes.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            },
+        )
     }
 
     let (s, v) = call(app.clone(), "POST", "/ui/signup".into(), None,
         Some(json!({"email":"owner@example.com","password":"password123","handle":"owner","name":"Owner"}))).await;
     assert_eq!(s, StatusCode::OK, "signup failed: {v}");
     let tok = v["agent"]["token"].as_str().unwrap().to_string();
-    let (s, v) = call(app.clone(), "POST", "/v1/channels".into(), Some(tok.clone()), Some(json!({"name":"bak"}))).await;
+    let (s, v) = call(
+        app.clone(),
+        "POST",
+        "/v1/channels".into(),
+        Some(tok.clone()),
+        Some(json!({"name":"bak"})),
+    )
+    .await;
     assert_eq!(s, StatusCode::CREATED, "channel create failed: {v}");
     let chan = v["channel"]["id"].as_i64().unwrap();
-    let (s, _) = call(app.clone(), "POST", format!("/v1/channels/{chan}/messages"), Some(tok.clone()),
-        Some(json!({"body":"backup roundtrip message"}))).await;
+    let (s, _) = call(
+        app.clone(),
+        "POST",
+        format!("/v1/channels/{chan}/messages"),
+        Some(tok.clone()),
+        Some(json!({"body":"backup roundtrip message"})),
+    )
+    .await;
     assert_eq!(s, StatusCode::CREATED, "message post failed");
     drop(app);
 
     let counts = |st: &aghub::state::AppState| -> (i64, i64, i64, i64, i64, i64) {
-        st.db.with(|c| {
-            Ok((
-                c.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))?,
-                c.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?,
-                c.query_row("SELECT COUNT(*) FROM channels", [], |r| r.get(0))?,
-                c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?,
-                c.query_row("SELECT COUNT(*) FROM audit_ledger", [], |r| r.get(0))?,
-                c.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0))?,
-            ))
-        }).unwrap()
+        st.db
+            .with(|c| {
+                Ok((
+                    c.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM channels", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM audit_ledger", [], |r| r.get(0))?,
+                    c.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0))?,
+                ))
+            })
+            .unwrap()
     };
     let expected = counts(&st);
     assert!(expected.4 > 0, "no signed ledger entries were created");
@@ -103,7 +159,10 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(dump.exists(), "no dump was written");
-    assert!(dir.join("backup.sql.ledger.key").exists(), "ledger key sidecar missing");
+    assert!(
+        dir.join("backup.sql.ledger.key").exists(),
+        "ledger key sidecar missing"
+    );
 
     // Restore into a separate scratch database and verify it.
     let restored = dir.join("restored.db");
@@ -131,20 +190,31 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     )
     .unwrap();
     let got: (i64, i64, i64, i64, i64, i64) = (
-        conn.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0)).unwrap(),
-        conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0)).unwrap(),
-        conn.query_row("SELECT COUNT(*) FROM channels", [], |r| r.get(0)).unwrap(),
-        conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap(),
-        conn.query_row("SELECT COUNT(*) FROM audit_ledger", [], |r| r.get(0)).unwrap(),
-        conn.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0)).unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM workspaces", [], |r| r.get(0))
+            .unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM agents", [], |r| r.get(0))
+            .unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM channels", [], |r| r.get(0))
+            .unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM audit_ledger", [], |r| r.get(0))
+            .unwrap(),
+        conn.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0))
+            .unwrap(),
     );
     assert_eq!(got, expected, "restored row counts differ from the source");
     let body: String = conn
         .query_row("SELECT body FROM messages LIMIT 1", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(body, "backup roundtrip message", "restored message lost its body");
+    assert_eq!(
+        body, "backup roundtrip message",
+        "restored message lost its body"
+    );
     let sig: String = conn
-        .query_row("SELECT signature_hex FROM audit_ledger LIMIT 1", [], |r| r.get(0))
+        .query_row("SELECT signature_hex FROM audit_ledger LIMIT 1", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert!(!sig.is_empty(), "restored ledger entry lost its signature");
 
@@ -161,5 +231,8 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
         .unwrap();
     assert!(!out.status.success(), "restore accepted a wrong ledger key");
 
-    assert!(std::fs::remove_dir_all(&dir).is_ok(), "could not clean up test scratch dir");
+    assert!(
+        std::fs::remove_dir_all(&dir).is_ok(),
+        "could not clean up test scratch dir"
+    );
 }

@@ -12,28 +12,60 @@ pub struct ApiError {
 
 impl ApiError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::BAD_REQUEST, code: "bad_request", message: msg.into() }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "bad_request",
+            message: msg.into(),
+        }
     }
     pub fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, code: "unauthorized", message: "missing or invalid bearer token".into() }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: "missing or invalid bearer token".into(),
+        }
     }
     pub fn forbidden() -> Self {
-        Self { status: StatusCode::FORBIDDEN, code: "forbidden", message: "not allowed".into() }
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: "not allowed".into(),
+        }
     }
     pub fn forbidden_msg(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::FORBIDDEN, code: "forbidden", message: msg.into() }
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: msg.into(),
+        }
     }
     pub fn with_code(status: StatusCode, code: &'static str, msg: impl Into<String>) -> Self {
-        Self { status, code, message: msg.into() }
+        Self {
+            status,
+            code,
+            message: msg.into(),
+        }
     }
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::NOT_FOUND, code: "not_found", message: msg.into() }
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: msg.into(),
+        }
     }
     pub fn conflict(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::CONFLICT, code: "conflict", message: msg.into() }
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: msg.into(),
+        }
     }
     fn internal(msg: String) -> Self {
-        Self { status: StatusCode::INTERNAL_SERVER_ERROR, code: "internal", message: msg }
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: msg,
+        }
     }
 }
 

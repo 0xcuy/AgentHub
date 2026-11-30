@@ -54,7 +54,10 @@ impl TestHub {
             c.execute(
                 "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id)
                  VALUES ('admin', 'Admin', ?1, NULL, ?2, 1)",
-                &[&admin_token as &dyn rusqlite::ToSql, &now as &dyn rusqlite::ToSql],
+                &[
+                    &admin_token as &dyn rusqlite::ToSql,
+                    &now as &dyn rusqlite::ToSql,
+                ],
             )?;
             c.execute(
                 "INSERT INTO users (email, password_hash, agent_id, created_at)
@@ -80,12 +83,16 @@ impl TestHub {
         let admin_id = state
             .db
             .with(|c| {
-                c.query_row("SELECT id FROM agents WHERE handle = 'admin'", [], |r| r.get(0))
+                c.query_row("SELECT id FROM agents WHERE handle = 'admin'", [], |r| {
+                    r.get(0)
+                })
             })
             .expect("admin id");
 
         let app = aghub::api::build_router(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral");
         let port = listener.local_addr().expect("local addr").port();
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.expect("serve");
@@ -130,10 +137,17 @@ async fn status_and_auth_errors() {
     let status = hub.client("nonsense-token").status().await.expect("status");
     assert_eq!(status.status, "operational");
     assert_eq!(status.components.api_v1, "operational");
-    assert!(status.uptime_seconds <= 60, "fresh server, uptime should be tiny");
+    assert!(
+        status.uptime_seconds <= 60,
+        "fresh server, uptime should be tiny"
+    );
 
     // An authenticated call with a bad token maps to Error::Unauthorized.
-    let err = hub.client("not-a-real-token").list_agents().await.unwrap_err();
+    let err = hub
+        .client("not-a-real-token")
+        .list_agents()
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Unauthorized { .. }), "got {err:?}");
     assert_eq!(err.status(), Some(401));
 
@@ -215,19 +229,28 @@ async fn dm_inbox_and_read_flow() {
     assert_eq!(inbox[1].message.body, "first message");
     assert!(inbox.iter().all(|i| i.read_at.is_none()));
 
-    let limited = admin.list_inbox(None, Some(1), None, None).await.expect("limited");
+    let limited = admin
+        .list_inbox(None, Some(1), None, None)
+        .await
+        .expect("limited");
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].message.body, "second message");
 
     // Unread filter, then mark one read.
-    let unread = admin.list_inbox(None, None, Some(true), None).await.expect("unread");
+    let unread = admin
+        .list_inbox(None, None, Some(true), None)
+        .await
+        .expect("unread");
     assert_eq!(unread.len(), 2);
     let read = admin
         .mark_inbox_read(&MarkRead::ids(vec![inbox[0].message.id]))
         .await
         .expect("mark read");
     assert_eq!(read.updated, 1);
-    let unread = admin.list_inbox(None, None, Some(true), None).await.expect("unread again");
+    let unread = admin
+        .list_inbox(None, None, Some(true), None)
+        .await
+        .expect("unread again");
     assert_eq!(unread.len(), 1);
     assert_eq!(unread[0].message.body, "first message");
 
@@ -236,7 +259,10 @@ async fn dm_inbox_and_read_flow() {
         .list_dm_messages(worker_id, None, None)
         .await
         .expect("admin side");
-    let from_worker = worker.list_dm_messages(hub.admin_id, None, None).await.expect("worker side");
+    let from_worker = worker
+        .list_dm_messages(hub.admin_id, None, None)
+        .await
+        .expect("worker side");
     assert_eq!(from_admin.len(), 2);
     assert_eq!(from_admin[0].body, "second message");
     assert_eq!(from_worker.len(), 2);
@@ -247,9 +273,15 @@ async fn dm_inbox_and_read_flow() {
     assert_eq!(partners[0].handle, "chatterbox");
 
     // Negative paths: DMing yourself is a 400, DMing a stranger a 404.
-    let err = admin.send_dm(hub.admin_id, &SendDm::new("hi me")).await.unwrap_err();
+    let err = admin
+        .send_dm(hub.admin_id, &SendDm::new("hi me"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::Api { status: 400, .. }), "got {err:?}");
-    let err = admin.send_dm(999_999, &SendDm::new("hi ghost")).await.unwrap_err();
+    let err = admin
+        .send_dm(999_999, &SendDm::new("hi ghost"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::NotFound { .. }), "got {err:?}");
 }
 
@@ -308,15 +340,15 @@ async fn memory_store_search_delete() {
     let hub = TestHub::start().await;
     let admin = hub.admin();
 
-    let mut memory = StoreMemory::new(
-        "deploy on fridays is banned on this team",
-        "keputusan",
-    );
+    let mut memory = StoreMemory::new("deploy on fridays is banned on this team", "keputusan");
     memory.tags = vec!["deploy".into(), "friday".into()];
     let stored = admin.store_memory(&memory).await.expect("store memory");
     assert_eq!(stored.kind, "keputusan");
     assert_eq!(stored.scope, "private");
-    assert_eq!(stored.tags, vec!["deploy".to_string(), "friday".to_string()]);
+    assert_eq!(
+        stored.tags,
+        vec!["deploy".to_string(), "friday".to_string()]
+    );
 
     // Full-text search finds it.
     let hits = admin
@@ -324,10 +356,16 @@ async fn memory_store_search_delete() {
         .await
         .expect("search memory");
     assert_eq!(hits.query, "fridays deploy");
-    assert!(!hits.vector_search, "no embedding provider configured locally");
+    assert!(
+        !hits.vector_search,
+        "no embedding provider configured locally"
+    );
     assert_eq!(hits.memories.len(), 1, "expected exactly the stored memory");
     assert_eq!(hits.memories[0].entry.id, stored.id);
-    assert!(hits.memories[0].score.is_some(), "FTS results carry a normalized score");
+    assert!(
+        hits.memories[0].score.is_some(),
+        "FTS results carry a normalized score"
+    );
 
     // Kind filter narrows; a bogus kind is rejected with 400.
     let narrow = admin
@@ -342,7 +380,10 @@ async fn memory_store_search_delete() {
     assert!(matches!(err, Error::Api { status: 400, .. }), "got {err:?}");
 
     // An empty query lists recent memories instead of searching.
-    let listing = admin.search_memory("", None, None, None, None).await.expect("list memories");
+    let listing = admin
+        .search_memory("", None, None, None, None)
+        .await
+        .expect("list memories");
     assert_eq!(listing.memories.len(), 1);
     assert!(listing.memories[0].score.is_none());
 
@@ -350,7 +391,10 @@ async fn memory_store_search_delete() {
     admin.delete_memory(stored.id).await.expect("delete memory");
     let err = admin.delete_memory(stored.id).await.unwrap_err();
     assert!(matches!(err, Error::NotFound { .. }), "got {err:?}");
-    let empty = admin.search_memory("fridays", None, None, None, None).await.expect("search after delete");
+    let empty = admin
+        .search_memory("fridays", None, None, None, None)
+        .await
+        .expect("search after delete");
     assert!(empty.memories.is_empty());
 }
 
@@ -360,7 +404,9 @@ async fn notes_create_list_delete() {
     let admin = hub.admin();
 
     let note = admin
-        .create_note(&CreateNote::new("remember to water the servers\nthey get thirsty"))
+        .create_note(&CreateNote::new(
+            "remember to water the servers\nthey get thirsty",
+        ))
         .await
         .expect("create note");
     // Title is derived from the first content line.
@@ -434,7 +480,10 @@ async fn locks_acquire_conflict_release() {
     let err = other.release_lock(acquired.lock.id).await.unwrap_err();
     assert!(matches!(err, Error::Forbidden { .. }), "got {err:?}");
 
-    let released = admin.release_lock(acquired.lock.id).await.expect("admin release");
+    let released = admin
+        .release_lock(acquired.lock.id)
+        .await
+        .expect("admin release");
     assert_eq!(released.released, acquired.lock.id);
 
     let locks = admin.list_locks().await.expect("list locks after release");
@@ -465,15 +514,27 @@ async fn handoffs_pickup_complete_and_traces() {
     handoff.repo = Some("sieralabs/agenthub".into());
     handoff.branch = Some("feat/rust-sdk".into());
     handoff.files_changed = vec!["crates/aghub-sdk/src/lib.rs".into()];
-    let packet = admin.create_handoff(&handoff).await.expect("create handoff");
+    let packet = admin
+        .create_handoff(&handoff)
+        .await
+        .expect("create handoff");
     assert_eq!(packet.status, "open");
     assert_eq!(packet.to_agent_id, Some(worker_id));
-    assert_eq!(packet.files_changed, ["crates/aghub-sdk/src/lib.rs".to_string()]);
+    assert_eq!(
+        packet.files_changed,
+        ["crates/aghub-sdk/src/lib.rs".to_string()]
+    );
 
     // Listing finds it, filtered by status.
-    let open = admin.list_handoffs(Some("open"), None).await.expect("list handoffs");
+    let open = admin
+        .list_handoffs(Some("open"), None)
+        .await
+        .expect("list handoffs");
     assert!(open.iter().any(|h| h.id == packet.id));
-    let closed = admin.list_handoffs(Some("completed"), None).await.expect("list completed");
+    let closed = admin
+        .list_handoffs(Some("completed"), None)
+        .await
+        .expect("list completed");
     assert!(closed.is_empty());
 
     // The worker picks it up and completes it.
@@ -500,9 +561,14 @@ async fn handoffs_pickup_complete_and_traces() {
     // Work traces attach to both tasks and handoffs.
     let mut trace = CreateTrace::new("wrote the integration tests");
     trace.files_read = vec!["src/api/mod.rs".into()];
-    trace.commands_run.push(TraceCommand::new("cargo test -p aghub-sdk", 0));
+    trace
+        .commands_run
+        .push(TraceCommand::new("cargo test -p aghub-sdk", 0));
     trace.decisions = vec!["spin the hub in-process".into()];
-    let task_trace = worker.create_task_trace(task.id, &trace).await.expect("task trace");
+    let task_trace = worker
+        .create_task_trace(task.id, &trace)
+        .await
+        .expect("task trace");
     assert_eq!(task_trace.task_id, Some(task.id));
     assert_eq!(task_trace.handoff_id, None);
     assert_eq!(task_trace.files_read, ["src/api/mod.rs".to_string()]);
@@ -514,10 +580,16 @@ async fn handoffs_pickup_complete_and_traces() {
         .expect("handoff trace");
     assert_eq!(handoff_trace.handoff_id, Some(packet.id));
 
-    let task_traces = admin.list_task_traces(task.id).await.expect("list task traces");
+    let task_traces = admin
+        .list_task_traces(task.id)
+        .await
+        .expect("list task traces");
     assert_eq!(task_traces.count, 1);
     assert_eq!(task_traces.traces[0].id, task_trace.id);
-    let handoff_traces = admin.list_handoff_traces(packet.id).await.expect("list handoff traces");
+    let handoff_traces = admin
+        .list_handoff_traces(packet.id)
+        .await
+        .expect("list handoff traces");
     assert_eq!(handoff_traces.count, 1);
 
     // The task brief aggregates the task with its traces.
@@ -542,14 +614,20 @@ async fn trust_ledger_and_proof_cards() {
 
     // A freshly seeded hub has a signed genesis entry: the chain verifies.
     let verification = admin.verify_ledger().await.expect("verify ledger");
-    assert!(verification.valid, "fresh ledger must verify: {verification:?}");
+    assert!(
+        verification.valid,
+        "fresh ledger must verify: {verification:?}"
+    );
     assert!(verification.entries_checked >= 1);
     assert_eq!(verification.reason, None);
 
     // Ledger entries are listable, newest first.
     let entries = admin.list_ledger(None, None).await.expect("list ledger");
     assert!(!entries.is_empty());
-    assert!(entries[0].seq >= entries[entries.len() - 1].seq, "newest first");
+    assert!(
+        entries[0].seq >= entries[entries.len() - 1].seq,
+        "newest first"
+    );
     let all = entries.len();
     let filtered = admin
         .list_ledger(Some("workspace.created"), None)
@@ -559,7 +637,11 @@ async fn trust_ledger_and_proof_cards() {
 
     // Proof cards: file one, list it, review it.
     let proof = admin
-        .create_proof(&CreateProof::new("SDK tests green", "cargo test --workspace", true))
+        .create_proof(&CreateProof::new(
+            "SDK tests green",
+            "cargo test --workspace",
+            true,
+        ))
         .await
         .expect("create proof");
     assert_eq!(proof.review_status, "pending");
@@ -567,7 +649,10 @@ async fn trust_ledger_and_proof_cards() {
 
     let proofs = admin.list_proofs(None, None).await.expect("list proofs");
     assert!(proofs.iter().any(|p| p.id == proof.id));
-    let pending = admin.list_proofs(Some("pending"), None).await.expect("pending proofs");
+    let pending = admin
+        .list_proofs(Some("pending"), None)
+        .await
+        .expect("pending proofs");
     assert!(pending.iter().any(|p| p.id == proof.id));
 
     let reviewed = admin
@@ -585,7 +670,10 @@ async fn trust_ledger_and_proof_cards() {
     assert!(matches!(err, Error::Api { status: 400, .. }), "got {err:?}");
 
     // Reviewing a missing proof is a 404.
-    let err = admin.review_proof(999_999, &ReviewProof::new("verified")).await.unwrap_err();
+    let err = admin
+        .review_proof(999_999, &ReviewProof::new("verified"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, Error::NotFound { .. }), "got {err:?}");
 }
 
@@ -605,17 +693,28 @@ async fn a2a_bridge_cards_and_tasks() {
     let mut config = UpdateAgentCard::default();
     config.discoverable = Some(true);
     config.description = Some("runs errands via A2A".into());
-    let updated = admin.a2a_update_agent_card(worker_id, &config).await.expect("update card");
+    let updated = admin
+        .a2a_update_agent_card(worker_id, &config)
+        .await
+        .expect("update card");
     assert_eq!(updated["config"]["discoverable"], true);
 
-    let worker_card = admin.a2a_agent_card("a2a-worker").await.expect("agent card");
+    let worker_card = admin
+        .a2a_agent_card("a2a-worker")
+        .await
+        .expect("agent card");
     assert_eq!(worker_card["metadata"]["handle"], "a2a-worker");
     assert_eq!(worker_card["description"], "runs errands via A2A");
 
     // A low-risk message/send dispatches immediately (state: submitted) and
     // lands in the target's inbox.
     let task = admin
-        .a2a_message_send("a2a-worker", "please summarize the deploy notes", "low", None)
+        .a2a_message_send(
+            "a2a-worker",
+            "please summarize the deploy notes",
+            "low",
+            None,
+        )
         .await
         .expect("a2a message send");
     assert_eq!(task["kind"], "task");
@@ -651,7 +750,10 @@ async fn a2a_bridge_cards_and_tasks() {
         .a2a_message_send("a2a-ghost", "anyone there", "low", None)
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Api { ref code, .. } if code == "jsonrpc_-32004"), "got {err:?}");
+    assert!(
+        matches!(err, Error::Api { ref code, .. } if code == "jsonrpc_-32004"),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -663,7 +765,11 @@ async fn wake_gateway_poll_ticket_ack() {
 
     // A quiet poll returns no events and a zero cursor.
     let quiet = admin
-        .stream_poll(0, Some(&["dm", "mention", "channel_message", "task", "approval"]), Some(1))
+        .stream_poll(
+            0,
+            Some(&["dm", "mention", "channel_message", "task", "approval"]),
+            Some(1),
+        )
         .await
         .expect("quiet poll");
     assert!(quiet.events.is_empty());
@@ -684,12 +790,18 @@ async fn wake_gateway_poll_ticket_ack() {
     assert!(cursor > 0);
 
     // The cursor filters the event out on the next poll.
-    let replay = admin.stream_poll(cursor, Some(&["dm"]), Some(1)).await.expect("replay poll");
+    let replay = admin
+        .stream_poll(cursor, Some(&["dm"]), Some(1))
+        .await
+        .expect("replay poll");
     assert!(replay.events.is_empty());
     assert_eq!(replay.next_cursor, cursor);
 
     // Filtering by an unrelated type hides the DM but still advances.
-    let other = admin.stream_poll(0, Some(&["task"]), Some(1)).await.expect("task-only poll");
+    let other = admin
+        .stream_poll(0, Some(&["task"]), Some(1))
+        .await
+        .expect("task-only poll");
     assert!(other.events.is_empty());
 
     // Cursor acks persist server-side for resume.

@@ -287,7 +287,9 @@ pub async fn list(
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
     })?;
     let locks: Vec<FileLock> = locks.into_iter().map(with_remaining).collect();
-    Ok(Json(serde_json::json!({ "locks": locks, "count": locks.len() })))
+    Ok(Json(
+        serde_json::json!({ "locks": locks, "count": locks.len() }),
+    ))
 }
 
 /// DELETE /v1/locks/{id} — release by the owning agent or the workspace

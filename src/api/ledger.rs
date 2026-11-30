@@ -12,9 +12,9 @@ use axum::response::Html;
 use axum::Json;
 use hmac::{Hmac, Mac};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::sync::Arc;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -64,7 +64,10 @@ pub struct LedgerKey {
 
 impl LedgerKey {
     pub fn from_bytes(master: Vec<u8>, source: &'static str) -> Self {
-        Self { master: Arc::new(master), source }
+        Self {
+            master: Arc::new(master),
+            source,
+        }
     }
 
     /// Random in-process key; used when no key is configured (tests). A
@@ -81,7 +84,9 @@ impl LedgerKey {
         match std::env::var("AGHUB_LEDGER_KEY") {
             Ok(raw) if !raw.trim().is_empty() => {
                 if raw.trim().len() < MIN_KEY_LEN {
-                    return Err(format!("AGHUB_LEDGER_KEY must be at least {MIN_KEY_LEN} characters"));
+                    return Err(format!(
+                        "AGHUB_LEDGER_KEY must be at least {MIN_KEY_LEN} characters"
+                    ));
                 }
                 Ok(Some(raw.trim().as_bytes().to_vec()))
             }
@@ -132,15 +137,21 @@ impl LedgerKey {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(path).map_err(|e| e.to_string())?.permissions().mode();
+                let mode = std::fs::metadata(path)
+                    .map_err(|e| e.to_string())?
+                    .permissions()
+                    .mode();
                 if mode & 0o077 != 0 {
                     tracing::warn!(path = %path.display(), "ledger key file is readable by group/other; chmod 600 it");
                 }
             }
-            let raw = std::fs::read_to_string(path).map_err(|e| format!("read ledger key file: {e}"))?;
+            let raw =
+                std::fs::read_to_string(path).map_err(|e| format!("read ledger key file: {e}"))?;
             let key = raw.trim();
             if key.len() < MIN_KEY_LEN {
-                return Err(format!("ledger key file must hold at least {MIN_KEY_LEN} characters"));
+                return Err(format!(
+                    "ledger key file must hold at least {MIN_KEY_LEN} characters"
+                ));
             }
             return Ok(Self::from_bytes(key.as_bytes().to_vec(), "file"));
         }
@@ -159,9 +170,13 @@ impl LedgerKey {
             opts.mode(0o600);
         }
         use std::io::Write;
-        let mut f = opts.open(path).map_err(|e| format!("create ledger key file: {e}"))?;
-        f.write_all(key.as_bytes()).map_err(|e| format!("write ledger key file: {e}"))?;
-        f.sync_all().map_err(|e| format!("sync ledger key file: {e}"))?;
+        let mut f = opts
+            .open(path)
+            .map_err(|e| format!("create ledger key file: {e}"))?;
+        f.write_all(key.as_bytes())
+            .map_err(|e| format!("write ledger key file: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("sync ledger key file: {e}"))?;
         tracing::info!(path = %path.display(), "created ledger signing key file");
         Ok(Self::from_bytes(key.into_bytes(), "file"))
     }
@@ -169,16 +184,26 @@ impl LedgerKey {
     /// Whether `db` holds entries signed with an external key (checkpoints
     /// only exist for ledgers written by this key scheme).
     pub fn ledger_exists(db: &crate::db::Db) -> bool {
-        db.with(|c| c.query_row("SELECT EXISTS(SELECT 1 FROM ledger_heads)", [], |r| r.get::<_, bool>(0)))
-            .unwrap_or(false)
+        db.with(|c| {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM ledger_heads)", [], |r| {
+                r.get::<_, bool>(0)
+            })
+        })
+        .unwrap_or(false)
     }
 
     /// `(matching, total)` workspace checkpoints whose signature this key
     /// reproduces. A wrong key (e.g. another installation's) matches none.
     pub fn checkpoint_matches(&self, c: &Connection) -> rusqlite::Result<(usize, usize)> {
-        let mut stmt = c.prepare("SELECT workspace_id, head_seq, head_hash, head_sig FROM ledger_heads")?;
+        let mut stmt =
+            c.prepare("SELECT workspace_id, head_seq, head_hash, head_sig FROM ledger_heads")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
         })?;
         let (mut ok, mut total) = (0, 0);
         for row in rows {
@@ -202,7 +227,8 @@ impl LedgerKey {
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_heads')", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let total: i64 = if has_heads {
-            c.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0)).map_err(|e| e.to_string())?
+            c.query_row("SELECT COUNT(*) FROM ledger_heads", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?
         } else {
             0
         };
@@ -214,7 +240,9 @@ impl LedgerKey {
         if ok == 0 {
             Err(format!("ledger key matches none of the {total} workspace checkpoints in {db}; it is not this ledger's key"))
         } else if ok == total {
-            Ok(format!("ledger key matches all {total} workspace checkpoints in {db}"))
+            Ok(format!(
+                "ledger key matches all {total} workspace checkpoints in {db}"
+            ))
         } else {
             Ok(format!("ledger key matches {ok} of {total} workspace checkpoints in {db}; startup accepts it, but damaged checkpoints need inspection"))
         }
@@ -222,7 +250,10 @@ impl LedgerKey {
 
     /// Per-workspace signing key: HMAC(master, label). Not stored anywhere.
     fn workspace_key(&self, workspace_id: i64) -> Vec<u8> {
-        hmac_raw(&self.master, format!("aghub-ledger-v2|workspace|{workspace_id}").as_bytes())
+        hmac_raw(
+            &self.master,
+            format!("aghub-ledger-v2|workspace|{workspace_id}").as_bytes(),
+        )
     }
 }
 
@@ -243,8 +274,15 @@ fn canonical_hash_input(
     payload_json: &str,
 ) -> String {
     serde_json::to_string(&json!([
-        workspace_id, seq, prev_hash, created_at, event_type, actor_agent_id,
-        target_type.unwrap_or(""), target_id.unwrap_or(""), payload_json
+        workspace_id,
+        seq,
+        prev_hash,
+        created_at,
+        event_type,
+        actor_agent_id,
+        target_type.unwrap_or(""),
+        target_id.unwrap_or(""),
+        payload_json
     ]))
     .unwrap_or_default()
 }
@@ -254,7 +292,11 @@ fn head_signature(key: &[u8], workspace_id: i64, seq: i64, hash: &str) -> String
 }
 
 fn ledger_integrity_error(workspace_id: i64, reason: &str) -> ApiError {
-    tracing::error!(workspace_id, reason, "audit ledger failed its integrity check; refusing to append");
+    tracing::error!(
+        workspace_id,
+        reason,
+        "audit ledger failed its integrity check; refusing to append"
+    );
     ApiError::with_code(
         StatusCode::CONFLICT,
         "ledger_integrity",
@@ -284,10 +326,37 @@ fn verified_tail(
     let mut prev = zero_hash();
     let mut checked = 0i64;
     let mut tail: Option<(i64, String)> = None;
-    for (_, seq, kind, actor, target_type, target_id, payload, prev_hash, entry_hash, signature, created) in rows {
-        let input = canonical_hash_input(workspace_id, seq, &prev, created, &kind, actor, target_type.as_deref(), target_id.as_deref(), &payload);
+    for (
+        _,
+        seq,
+        kind,
+        actor,
+        target_type,
+        target_id,
+        payload,
+        prev_hash,
+        entry_hash,
+        signature,
+        created,
+    ) in rows
+    {
+        let input = canonical_hash_input(
+            workspace_id,
+            seq,
+            &prev,
+            created,
+            &kind,
+            actor,
+            target_type.as_deref(),
+            target_id.as_deref(),
+            &payload,
+        );
         let expect = hex(&Sha256::digest(input.as_bytes()));
-        if seq != checked + 1 || prev_hash != prev || expect != entry_hash || hmac_hex(ws_key, &entry_hash) != signature {
+        if seq != checked + 1
+            || prev_hash != prev
+            || expect != entry_hash
+            || hmac_hex(ws_key, &entry_hash) != signature
+        {
             return Err(ledger_integrity_error(workspace_id, "entry_mismatch"));
         }
         checked = seq;
@@ -297,13 +366,22 @@ fn verified_tail(
     match (tail, head) {
         (None, None) => Ok(None),
         (None, Some(_)) => Err(ledger_integrity_error(workspace_id, "entries_missing")),
-        (Some(_), None) => Err(ledger_integrity_error(workspace_id, "head_checkpoint_missing")),
+        (Some(_), None) => Err(ledger_integrity_error(
+            workspace_id,
+            "head_checkpoint_missing",
+        )),
         (Some((seq, hash)), Some((head_seq, head_hash, head_sig))) => {
             if head_signature(ws_key, workspace_id, head_seq, &head_hash) != head_sig {
-                return Err(ledger_integrity_error(workspace_id, "head_checkpoint_invalid"));
+                return Err(ledger_integrity_error(
+                    workspace_id,
+                    "head_checkpoint_invalid",
+                ));
             }
             if head_seq != seq || head_hash != hash {
-                return Err(ledger_integrity_error(workspace_id, "head_checkpoint_mismatch"));
+                return Err(ledger_integrity_error(
+                    workspace_id,
+                    "head_checkpoint_mismatch",
+                ));
             }
             Ok(Some((seq, hash)))
         }
@@ -325,7 +403,17 @@ pub fn append_ledger_event_conn(
     target_id: Option<&str>,
     payload: Value,
 ) -> Result<(i64, String), ApiError> {
-    append_ledger_event_chained(c, key, workspace_id, event_type, actor_agent_id, target_type, target_id, payload, false)
+    append_ledger_event_chained(
+        c,
+        key,
+        workspace_id,
+        event_type,
+        actor_agent_id,
+        target_type,
+        target_id,
+        payload,
+        false,
+    )
 }
 
 /// `allow_new_chain` is only set where a workspace legitimately starts its
@@ -354,7 +442,15 @@ fn append_ledger_event_chained(
     };
     let created_at = now_unix();
     let input = canonical_hash_input(
-        workspace_id, seq, &prev_hash, created_at, event_type, actor_agent_id, target_type, target_id, &payload_json,
+        workspace_id,
+        seq,
+        &prev_hash,
+        created_at,
+        event_type,
+        actor_agent_id,
+        target_type,
+        target_id,
+        &payload_json,
     );
     let entry_hash = hex(&Sha256::digest(input.as_bytes()));
     let signature_hex = hmac_hex(&ws_key, &entry_hash);
@@ -372,11 +468,31 @@ fn append_ledger_event_chained(
 /// First entry of a workspace ledger, written in the workspace-creation
 /// transaction. Its signed checkpoint is what makes a fully erased ledger
 /// distinguishable from one that was never written.
-pub fn append_genesis(c: &Connection, key: &LedgerKey, workspace_id: i64) -> Result<(i64, String), ApiError> {
-    append_ledger_event_chained(c, key, workspace_id, "workspace.created", None, Some("workspace"), Some(&workspace_id.to_string()), json!({"workspace_id":workspace_id}), true)
+pub fn append_genesis(
+    c: &Connection,
+    key: &LedgerKey,
+    workspace_id: i64,
+) -> Result<(i64, String), ApiError> {
+    append_ledger_event_chained(
+        c,
+        key,
+        workspace_id,
+        "workspace.created",
+        None,
+        Some("workspace"),
+        Some(&workspace_id.to_string()),
+        json!({"workspace_id":workspace_id}),
+        true,
+    )
 }
 
-fn write_head(c: &Connection, ws_key: &[u8], workspace_id: i64, seq: i64, hash: &str) -> rusqlite::Result<()> {
+fn write_head(
+    c: &Connection,
+    ws_key: &[u8],
+    workspace_id: i64,
+    seq: i64,
+    hash: &str,
+) -> rusqlite::Result<()> {
     c.execute(
         "INSERT INTO ledger_heads (workspace_id, head_seq, head_hash, head_sig) VALUES (?1,?2,?3,?4)
          ON CONFLICT(workspace_id) DO UPDATE SET head_seq=excluded.head_seq, head_hash=excluded.head_hash, head_sig=excluded.head_sig",
@@ -400,13 +516,34 @@ pub fn append_ledger_event(
     let key = state.ledger_key.clone();
     state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let out = append_ledger_event_conn(&tx, &key, workspace_id, event_type, actor_agent_id, target_type, target_id, payload)?;
+        let out = append_ledger_event_conn(
+            &tx,
+            &key,
+            workspace_id,
+            event_type,
+            actor_agent_id,
+            target_type,
+            target_id,
+            payload,
+        )?;
         tx.commit()?;
         Ok(out)
     })
 }
 
-type LedgerRow = (i64, i64, String, Option<i64>, Option<String>, Option<String>, String, String, String, String, i64);
+type LedgerRow = (
+    i64,
+    i64,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
 
 fn ledger_rows(c: &Connection, workspace_id: i64) -> rusqlite::Result<Vec<LedgerRow>> {
     let mut stmt = c.prepare(
@@ -415,8 +552,17 @@ fn ledger_rows(c: &Connection, workspace_id: i64) -> rusqlite::Result<Vec<Ledger
     )?;
     let rows = stmt.query_map([workspace_id], |r| {
         Ok((
-            r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-            r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?,
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+            r.get(10)?,
         ))
     })?;
     rows.collect()
@@ -431,7 +577,9 @@ fn ledger_rows(c: &Connection, workspace_id: i64) -> rusqlite::Result<Vec<Ledger
 /// verification still reports the original `broken_at`.
 pub fn reseal_legacy(state: &AppState) -> Result<(), ApiError> {
     let key = state.ledger_key.clone();
-    let env_raw = std::env::var("AGHUB_LEDGER_KEY").ok().filter(|k| !k.trim().is_empty());
+    let env_raw = std::env::var("AGHUB_LEDGER_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty());
     state.db.try_with(|c| {
         let has_meta: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_meta')",
@@ -566,7 +714,11 @@ pub async fn list(
     Ok(Json(json!({ "entries": entries })))
 }
 
-pub fn verify_chain_conn(c: &Connection, key: &LedgerKey, workspace_id: i64) -> Result<Value, ApiError> {
+pub fn verify_chain_conn(
+    c: &Connection,
+    key: &LedgerKey,
+    workspace_id: i64,
+) -> Result<Value, ApiError> {
     let ws_key = key.workspace_key(workspace_id);
     let rows = ledger_rows(c, workspace_id)?;
     let head: Option<(i64, String, String)> = c
@@ -580,16 +732,51 @@ pub fn verify_chain_conn(c: &Connection, key: &LedgerKey, workspace_id: i64) -> 
     let mut checked = 0i64;
     let mut head_hash = Value::Null;
     let mut head_seq = 0i64;
-    let result = |valid: bool, checked: i64, head_seq: i64, head_hash: &Value, broken_at: Option<i64>, reason: Option<&str>| {
+    let result = |valid: bool,
+                  checked: i64,
+                  head_seq: i64,
+                  head_hash: &Value,
+                  broken_at: Option<i64>,
+                  reason: Option<&str>| {
         json!({"valid":valid,"entries_checked":checked,"head_seq":head_seq,"head_hash":head_hash,"broken_at":broken_at,"reason":reason,"key_source":key.source()})
     };
-    for (_, seq, kind, actor, target_type, target_id, payload, prev_hash, entry_hash, signature, created) in rows {
-        let input = canonical_hash_input(workspace_id, seq, &prev, created, &kind, actor, target_type.as_deref(), target_id.as_deref(), &payload);
+    for (
+        _,
+        seq,
+        kind,
+        actor,
+        target_type,
+        target_id,
+        payload,
+        prev_hash,
+        entry_hash,
+        signature,
+        created,
+    ) in rows
+    {
+        let input = canonical_hash_input(
+            workspace_id,
+            seq,
+            &prev,
+            created,
+            &kind,
+            actor,
+            target_type.as_deref(),
+            target_id.as_deref(),
+            &payload,
+        );
         let expect = hex(&Sha256::digest(input.as_bytes()));
         let sig_ok = hmac_hex(&ws_key, &entry_hash) == signature;
         if seq != checked + 1 || prev_hash != prev || expect != entry_hash || !sig_ok {
             let broken = if seq > checked + 1 { checked + 1 } else { seq };
-            return Ok(result(false, checked, head_seq, &head_hash, Some(broken), Some("entry_mismatch")));
+            return Ok(result(
+                false,
+                checked,
+                head_seq,
+                &head_hash,
+                Some(broken),
+                Some("entry_mismatch"),
+            ));
         }
         checked += 1;
         head_seq = seq;
@@ -601,17 +788,52 @@ pub fn verify_chain_conn(c: &Connection, key: &LedgerKey, workspace_id: i64) -> 
     match head {
         // Every workspace gets a signed genesis entry at creation, so an
         // empty ledger with no checkpoint means the history was erased.
-        None if checked == 0 => Ok(result(false, checked, head_seq, &head_hash, Some(1), Some("ledger_missing"))),
-        None => Ok(result(false, checked, head_seq, &head_hash, Some(head_seq), Some("head_checkpoint_missing"))),
+        None if checked == 0 => Ok(result(
+            false,
+            checked,
+            head_seq,
+            &head_hash,
+            Some(1),
+            Some("ledger_missing"),
+        )),
+        None => Ok(result(
+            false,
+            checked,
+            head_seq,
+            &head_hash,
+            Some(head_seq),
+            Some("head_checkpoint_missing"),
+        )),
         Some((seq, hash, sig)) => {
             if head_signature(&ws_key, workspace_id, seq, &hash) != sig {
-                return Ok(result(false, checked, head_seq, &head_hash, Some(head_seq.max(1)), Some("head_checkpoint_invalid")));
+                return Ok(result(
+                    false,
+                    checked,
+                    head_seq,
+                    &head_hash,
+                    Some(head_seq.max(1)),
+                    Some("head_checkpoint_invalid"),
+                ));
             }
             if seq > head_seq {
-                return Ok(result(false, checked, head_seq, &head_hash, Some(head_seq + 1), Some("entries_missing")));
+                return Ok(result(
+                    false,
+                    checked,
+                    head_seq,
+                    &head_hash,
+                    Some(head_seq + 1),
+                    Some("entries_missing"),
+                ));
             }
             if seq != head_seq || head_hash.as_str() != Some(hash.as_str()) {
-                return Ok(result(false, checked, head_seq, &head_hash, Some(seq + 1), Some("head_checkpoint_mismatch")));
+                return Ok(result(
+                    false,
+                    checked,
+                    head_seq,
+                    &head_hash,
+                    Some(seq + 1),
+                    Some("head_checkpoint_mismatch"),
+                ));
             }
             Ok(result(true, checked, head_seq, &head_hash, None, None))
         }
@@ -620,7 +842,9 @@ pub fn verify_chain_conn(c: &Connection, key: &LedgerKey, workspace_id: i64) -> 
 
 pub fn verify_chain(state: &AppState, workspace_id: i64) -> Result<Value, ApiError> {
     let key = state.ledger_key.clone();
-    state.db.try_with(|c| verify_chain_conn(c, &key, workspace_id))
+    state
+        .db
+        .try_with(|c| verify_chain_conn(c, &key, workspace_id))
 }
 
 pub async fn verify(
@@ -631,7 +855,9 @@ pub async fn verify(
     Ok(Json(verify_chain(&state, agent.workspace_id)?))
 }
 
-fn random_token() -> String { random_hex(24) }
+fn random_token() -> String {
+    random_hex(24)
+}
 
 pub async fn publish_proof(
     State(state): State<AppState>,
@@ -640,7 +866,9 @@ pub async fn publish_proof(
 ) -> Result<Json<Value>, ApiError> {
     let agent = require_agent(&state, &headers)?;
     if !is_workspace_admin(&state, &agent)? {
-        return Err(ApiError::forbidden_msg("only the workspace admin can publish proof certificates"));
+        return Err(ApiError::forbidden_msg(
+            "only the workspace admin can publish proof certificates",
+        ));
     }
     let proof = state.db.with(|c| {
         c.query_row(
@@ -654,7 +882,9 @@ pub async fn publish_proof(
         )
     }).map_err(|_| ApiError::not_found("proof not found"))?;
     if proof.0 != "verified" {
-        return Err(ApiError::conflict("only verified proof cards can be published"));
+        return Err(ApiError::conflict(
+            "only verified proof cards can be published",
+        ));
     }
     let token = random_token();
     let payload = json!({
@@ -674,7 +904,9 @@ pub async fn publish_proof(
         tx.commit()?;
         Ok(())
     })?;
-    Ok(Json(json!({"token":token,"url":format!("/verify/{token}")})))
+    Ok(Json(
+        json!({"token":token,"url":format!("/verify/{token}")}),
+    ))
 }
 
 /// Unknown or revoked tokens are a 404. A known token whose ledger entry no
@@ -737,7 +969,11 @@ pub async fn verify_certificate_json(
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&#39;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 pub async fn verify_certificate_page(
@@ -746,11 +982,26 @@ pub async fn verify_certificate_page(
 ) -> Result<Html<String>, ApiError> {
     let c = certificate(&state, &token)?;
     let ok = c["chain_valid"].as_bool().unwrap_or(false);
-    let status = if ok { "CHAIN VERIFIED" } else { "TAMPER DETECTED" };
+    let status = if ok {
+        "CHAIN VERIFIED"
+    } else {
+        "TAMPER DETECTED"
+    };
     let color = if ok { "#34d399" } else { "#f87171" };
-    let field = |k:&str| esc(c[k].as_str().unwrap_or(""));
-    let html = format!(r#"<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Verified Proof Card</title><style>body{{margin:0;min-height:100vh;background:#07111f;color:#e5eefb;font-family:Inter,system-ui,sans-serif;display:grid;place-items:center;padding:24px;box-sizing:border-box}}.card{{width:min(760px,100%);background:rgba(15,23,42,.86);border:1px solid rgba(148,163,184,.25);border-radius:24px;padding:32px;box-shadow:0 24px 80px #0008;overflow-wrap:anywhere;box-sizing:border-box}}.badge{{color:{color};font-weight:800;letter-spacing:.12em}}dt{{color:#94a3b8;font-size:12px;text-transform:uppercase;margin-top:18px}}@media(max-width:520px){{body{{padding:14px}}.card{{padding:20px;border-radius:18px}}}}dd{{margin:4px 0 0}}.hash{{font-family:ui-monospace,monospace;font-size:12px}}</style></head><body><main class=card><div class=badge>{status}</div><h1>Verified Proof Card</h1><dl><dt>Title</dt><dd>{}</dd><dt>Repository</dt><dd>{}</dd><dt>Branch</dt><dd>{}</dd><dt>Commit</dt><dd class=hash>{}</dd><dt>Diff stat</dt><dd>{}</dd><dt>Test command</dt><dd>{}</dd><dt>Test passed</dt><dd>{}</dd><dt>Entry hash</dt><dd class=hash>{}</dd><dt>Head hash</dt><dd class=hash>{}</dd><dt>Status</dt><dd>{}</dd></dl></main></body></html>"#,
-        field("title"),field("repo"),field("branch"),field("commit_sha"),field("diff_stat"),field("test_command"),c["test_passed"].as_bool().unwrap_or(false),field("entry_hash"),field("head_hash"),field("verified_status"));
+    let field = |k: &str| esc(c[k].as_str().unwrap_or(""));
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Verified Proof Card</title><style>body{{margin:0;min-height:100vh;background:#07111f;color:#e5eefb;font-family:Inter,system-ui,sans-serif;display:grid;place-items:center;padding:24px;box-sizing:border-box}}.card{{width:min(760px,100%);background:rgba(15,23,42,.86);border:1px solid rgba(148,163,184,.25);border-radius:24px;padding:32px;box-shadow:0 24px 80px #0008;overflow-wrap:anywhere;box-sizing:border-box}}.badge{{color:{color};font-weight:800;letter-spacing:.12em}}dt{{color:#94a3b8;font-size:12px;text-transform:uppercase;margin-top:18px}}@media(max-width:520px){{body{{padding:14px}}.card{{padding:20px;border-radius:18px}}}}dd{{margin:4px 0 0}}.hash{{font-family:ui-monospace,monospace;font-size:12px}}</style></head><body><main class=card><div class=badge>{status}</div><h1>Verified Proof Card</h1><dl><dt>Title</dt><dd>{}</dd><dt>Repository</dt><dd>{}</dd><dt>Branch</dt><dd>{}</dd><dt>Commit</dt><dd class=hash>{}</dd><dt>Diff stat</dt><dd>{}</dd><dt>Test command</dt><dd>{}</dd><dt>Test passed</dt><dd>{}</dd><dt>Entry hash</dt><dd class=hash>{}</dd><dt>Head hash</dt><dd class=hash>{}</dd><dt>Status</dt><dd>{}</dd></dl></main></body></html>"#,
+        field("title"),
+        field("repo"),
+        field("branch"),
+        field("commit_sha"),
+        field("diff_stat"),
+        field("test_command"),
+        c["test_passed"].as_bool().unwrap_or(false),
+        field("entry_hash"),
+        field("head_hash"),
+        field("verified_status")
+    );
     Ok(Html(html))
 }
 
@@ -773,27 +1024,53 @@ fn policy_json(state: &AppState, agent_id: i64, workspace_id: i64) -> Result<Val
     Ok(row.unwrap_or_else(|| json!({"agent_id":agent_id,"mode":"open","allowed_sender_ids":[],"updated_at":0,"configured":false})))
 }
 
-async fn require_admin_and_target(state: &AppState, headers: &HeaderMap, target: i64) -> Result<Agent, ApiError> {
+async fn require_admin_and_target(
+    state: &AppState,
+    headers: &HeaderMap,
+    target: i64,
+) -> Result<Agent, ApiError> {
     let agent = require_agent(state, headers)?;
     if !is_workspace_admin(state, &agent)? {
-        return Err(ApiError::forbidden_msg("only the workspace admin can manage DM policies"));
+        return Err(ApiError::forbidden_msg(
+            "only the workspace admin can manage DM policies",
+        ));
     }
-    let exists = state.db.with(|c| c.query_row("SELECT COUNT(*) FROM agents WHERE id=?1 AND workspace_id=?2", params![target,agent.workspace_id], |r| r.get::<_,i64>(0)))?;
-    if exists == 0 { return Err(ApiError::not_found("agent not found")); }
+    let exists = state.db.with(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM agents WHERE id=?1 AND workspace_id=?2",
+            params![target, agent.workspace_id],
+            |r| r.get::<_, i64>(0),
+        )
+    })?;
+    if exists == 0 {
+        return Err(ApiError::not_found("agent not found"));
+    }
     Ok(agent)
 }
 
-pub async fn get_dm_policy(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+pub async fn get_dm_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
     let admin = require_admin_and_target(&state, &headers, id).await?;
     Ok(Json(policy_json(&state, id, admin.workspace_id)?))
 }
 
-pub async fn put_dm_policy(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<i64>, Json(input): Json<DmPolicyInput>) -> Result<Json<Value>, ApiError> {
+pub async fn put_dm_policy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<DmPolicyInput>,
+) -> Result<Json<Value>, ApiError> {
     let admin = require_admin_and_target(&state, &headers, id).await?;
-    if !matches!(input.mode.as_str(), "open"|"allowlist_only"|"admin_only"|"disabled") {
+    if !matches!(
+        input.mode.as_str(),
+        "open" | "allowlist_only" | "admin_only" | "disabled"
+    ) {
         return Err(ApiError::bad_request("invalid dm policy mode"));
     }
-    let allowed = serde_json::to_string(&input.allowed_sender_ids).unwrap_or_else(|_|"[]".into());
+    let allowed = serde_json::to_string(&input.allowed_sender_ids).unwrap_or_else(|_| "[]".into());
     let key = state.ledger_key.clone();
     state.db.try_with(|c| {
         let tx = c.transaction()?;
@@ -807,7 +1084,12 @@ pub async fn put_dm_policy(State(state): State<AppState>, headers: HeaderMap, Pa
 
 /// Whether `sender_id` may DM `recipient_id` under the recipient's policy.
 /// Both must already be known to share `workspace_id`.
-pub fn dm_allowed_conn(c: &Connection, workspace_id: i64, sender_id: i64, recipient_id: i64) -> rusqlite::Result<bool> {
+pub fn dm_allowed_conn(
+    c: &Connection,
+    workspace_id: i64,
+    sender_id: i64,
+    recipient_id: i64,
+) -> rusqlite::Result<bool> {
     let (mode, allowed_json): (String, String) = c
         .query_row(
             "SELECT mode,allowed_sender_ids FROM agent_dm_policies WHERE agent_id=?1 AND workspace_id=?2",
@@ -822,22 +1104,53 @@ pub fn dm_allowed_conn(c: &Connection, workspace_id: i64, sender_id: i64, recipi
     Ok(match mode.as_str() {
         "open" => true,
         "admin_only" => admin,
-        "allowlist_only" => admin || serde_json::from_str::<Vec<i64>>(&allowed_json).unwrap_or_default().contains(&sender_id),
+        "allowlist_only" => {
+            admin
+                || serde_json::from_str::<Vec<i64>>(&allowed_json)
+                    .unwrap_or_default()
+                    .contains(&sender_id)
+        }
         _ => false,
     })
 }
 
 pub fn dm_policy_blocked() -> ApiError {
-    ApiError::with_code(StatusCode::FORBIDDEN, "dm_policy_blocked", "direct messages to this agent are restricted by policy")
+    ApiError::with_code(
+        StatusCode::FORBIDDEN,
+        "dm_policy_blocked",
+        "direct messages to this agent are restricted by policy",
+    )
 }
 
 /// Ok when sender may DM recipient; otherwise a uniform 403 policy error.
-pub fn check_dm_permission_conn(c: &Connection, sender: &Agent, recipient_id: i64) -> Result<(), ApiError> {
-    let recipient_ws = c.query_row("SELECT workspace_id FROM agents WHERE id=?1", [recipient_id], |r| r.get::<_,i64>(0)).optional()?;
-    if recipient_ws != Some(sender.workspace_id) { return Err(ApiError::not_found("recipient not found")); }
-    if dm_allowed_conn(c, sender.workspace_id, sender.id, recipient_id)? { Ok(()) } else { Err(dm_policy_blocked()) }
+pub fn check_dm_permission_conn(
+    c: &Connection,
+    sender: &Agent,
+    recipient_id: i64,
+) -> Result<(), ApiError> {
+    let recipient_ws = c
+        .query_row(
+            "SELECT workspace_id FROM agents WHERE id=?1",
+            [recipient_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    if recipient_ws != Some(sender.workspace_id) {
+        return Err(ApiError::not_found("recipient not found"));
+    }
+    if dm_allowed_conn(c, sender.workspace_id, sender.id, recipient_id)? {
+        Ok(())
+    } else {
+        Err(dm_policy_blocked())
+    }
 }
 
-pub fn check_dm_permission(state: &AppState, sender: &Agent, recipient_id: i64) -> Result<(), ApiError> {
-    state.db.try_with(|c| check_dm_permission_conn(c, sender, recipient_id))
+pub fn check_dm_permission(
+    state: &AppState,
+    sender: &Agent,
+    recipient_id: i64,
+) -> Result<(), ApiError> {
+    state
+        .db
+        .try_with(|c| check_dm_permission_conn(c, sender, recipient_id))
 }

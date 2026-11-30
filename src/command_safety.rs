@@ -96,7 +96,10 @@ fn split_command_segments(text: &str) -> Vec<Vec<String>> {
     let mut current = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if matches!(c, '&' | '|' | ';' | '\n' | '\r' | '<' | '>' | '`' | '$' | '(' | ')') {
+        if matches!(
+            c,
+            '&' | '|' | ';' | '\n' | '\r' | '<' | '>' | '`' | '$' | '(' | ')'
+        ) {
             if matches!(c, '&' | '|') && chars.peek() == Some(&c) {
                 chars.next();
             }
@@ -115,7 +118,9 @@ fn split_command_segments(text: &str) -> Vec<Vec<String>> {
                 .split_whitespace()
                 .map(|token| {
                     token
-                        .trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | '[' | ']'))
+                        .trim_matches(|c| {
+                            matches!(c, '"' | '\'' | '(' | ')' | '{' | '}' | '[' | ']')
+                        })
                         .to_string()
                 })
                 .filter(|token| !token.is_empty())
@@ -303,7 +308,9 @@ mod tests {
             "rm dynamic expansion"
         );
         assert_eq!(
-            builtin_require_human_match("git push origin +$branch").unwrap().0,
+            builtin_require_human_match("git push origin +$branch")
+                .unwrap()
+                .0,
             "git push dynamic expansion"
         );
     }

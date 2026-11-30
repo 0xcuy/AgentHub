@@ -1,7 +1,7 @@
 use super::require_agent;
 use crate::error::ApiError;
 use crate::events::LiveEvent;
-use crate::models::{now_iso, CreateMail, MailMessage, Page, page_params};
+use crate::models::{now_iso, page_params, CreateMail, MailMessage, Page};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -84,8 +84,14 @@ pub async fn send(
         )
         .map_err(ApiError::from)
     })?;
-    state.events.publish(LiveEvent::Mail { agent_id: recipient_id, mail: mail.clone() });
-    Ok((axum::http::StatusCode::CREATED, Json(serde_json::json!({ "mail": mail }))))
+    state.events.publish(LiveEvent::Mail {
+        agent_id: recipient_id,
+        mail: mail.clone(),
+    });
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(serde_json::json!({ "mail": mail })),
+    ))
 }
 
 pub async fn list(

@@ -254,9 +254,9 @@ impl McpServer {
                 Ok(json!({ "count": items.len(), "items": items }))
             }
             "hub_mark_read" => {
-                let ids = args["message_ids"].as_array().map(|a| {
-                    a.iter().filter_map(|v| v.as_i64()).collect::<Vec<_>>()
-                });
+                let ids = args["message_ids"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_i64()).collect::<Vec<_>>());
                 let all = args["all"].as_bool().unwrap_or(false);
                 if ids.is_none() && !all {
                     return Err(CliError::local("pass message_ids or all: true"));
@@ -272,10 +272,7 @@ impl McpServer {
             }
             "hub_heartbeat" => {
                 let status = arg_str(args, "status")?;
-                if !matches!(
-                    status,
-                    "idle" | "coding" | "blocked" | "waiting_approval"
-                ) {
+                if !matches!(status, "idle" | "coding" | "blocked" | "waiting_approval") {
                     return Err(CliError::local(
                         "status must be one of 'idle', 'coding', 'blocked', 'waiting_approval'",
                     ));
@@ -283,10 +280,7 @@ impl McpServer {
                 let task = args["current_task"].as_str();
                 let repo = args["repo"].as_str();
                 let branch = args["branch"].as_str();
-                let res = self
-                    .client
-                    .heartbeat(status, task, repo, branch)
-                    .await?;
+                let res = self.client.heartbeat(status, task, repo, branch).await?;
                 Ok(res)
             }
             "hub_list_agents" => {
@@ -311,10 +305,7 @@ impl McpServer {
                 let path = arg_str(args, "path")?;
                 let ttl = args["ttl_secs"].as_i64();
                 let reason = args["reason"].as_str();
-                let res = self
-                    .client
-                    .acquire_lock(repo, path, reason, ttl)
-                    .await?;
+                let res = self.client.acquire_lock(repo, path, reason, ttl).await?;
                 Ok(res)
             }
             "hub_unlock_file" => {
@@ -331,10 +322,7 @@ impl McpServer {
                 let title = arg_str(args, "title")?;
                 let desc = args["description"].as_str();
                 let assigned = args["assigned_to"].as_i64();
-                let res = self
-                    .client
-                    .create_task(title, desc, assigned)
-                    .await?;
+                let res = self.client.create_task(title, desc, assigned).await?;
                 Ok(res)
             }
             "hub_claim_task" => {

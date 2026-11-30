@@ -1,6 +1,6 @@
+use super::ledger::check_dm_permission_conn;
 use super::messages::{map_message_row, MESSAGE_COLUMNS, MESSAGE_JOINS};
 use super::{extract_id, require_agent};
-use super::ledger::check_dm_permission_conn;
 use crate::error::ApiError;
 use crate::models::{
     now_iso, page_params, reply_snippet, CreateMessage, Message, MessageReply, Page,
@@ -49,7 +49,6 @@ pub async fn send(
     if input.body.trim().is_empty() {
         return Err(ApiError::bad_request("body must not be empty"));
     }
-
 
     let idem_key: Option<String> = headers
         .get("idempotency-key")
@@ -145,17 +144,22 @@ pub async fn send(
     })?;
 
     if let Some(receipt_id) = receipt_id {
-        state.events.publish(crate::events::LiveEvent::InboxMessage {
-            agent_id: recipient_id,
-            receipt_id,
-            message: message.clone(),
-        });
+        state
+            .events
+            .publish(crate::events::LiveEvent::InboxMessage {
+                agent_id: recipient_id,
+                receipt_id,
+                message: message.clone(),
+            });
     }
     if !run_ids.is_empty() {
         // Runs are queued in SQLite; the outbox dispatcher delivers them.
         state.outbox_notify.notify_waiters();
     }
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "message": message }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "message": message })),
+    ))
 }
 
 pub async fn list(
@@ -187,14 +191,21 @@ pub async fn list(
              ORDER BY msg.id DESC LIMIT ?4"
         ))?;
         let messages = stmt
-            .query_map(params![agent.id, other_id, after_id, limit], map_message_row)
+            .query_map(
+                params![agent.id, other_id, after_id, limit],
+                map_message_row,
+            )
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?;
         let msg_ids: Vec<i64> = messages.iter().map(|m| m.id).collect();
         let mut reactions = std::collections::HashMap::new();
         super::reactions::attach_reactions(c, &msg_ids, agent.id, &mut reactions)?;
         let mut read_by = std::collections::HashMap::new();
         super::reactions::attach_read_by(c, &msg_ids, &mut read_by)?;
-        Ok(super::reactions::decorate(messages, reactions, Some(read_by)))
+        Ok(super::reactions::decorate(
+            messages,
+            reactions,
+            Some(read_by),
+        ))
     })?;
     Ok(Json(serde_json::json!({ "messages": messages })))
 }

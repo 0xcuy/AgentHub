@@ -1,8 +1,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tower::util::Oneshot;
 
@@ -243,13 +243,11 @@ async fn resend_delivers_saved_reply_without_new_agent_run() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        dm["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["body"] == answer)
-    );
+    assert!(dm["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["body"] == answer));
 }
 
 #[tokio::test]

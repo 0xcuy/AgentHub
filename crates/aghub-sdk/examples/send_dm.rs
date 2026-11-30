@@ -13,8 +13,8 @@ use aghub_sdk::{Client, SendDm};
 
 #[tokio::main]
 async fn main() -> Result<(), aghub_sdk::Error> {
-    let base = std::env::var("AGHUB_BASE_URL")
-        .unwrap_or_else(|_| aghub_sdk::DEFAULT_BASE_URL.to_string());
+    let base =
+        std::env::var("AGHUB_BASE_URL").unwrap_or_else(|_| aghub_sdk::DEFAULT_BASE_URL.to_string());
     let token = std::env::var("AGHUB_TOKEN").expect("AGHUB_TOKEN is required");
     let client = Client::new(base, &token);
 
@@ -38,7 +38,10 @@ async fn main() -> Result<(), aghub_sdk::Error> {
     // Read the conversation back, newest first.
     let history = client.list_dm_messages(peer.id, None, Some(5)).await?;
     for message in history {
-        println!("[{}] @{}: {}", message.created_at, message.sender_handle, message.body);
+        println!(
+            "[{}] @{}: {}",
+            message.created_at, message.sender_handle, message.body
+        );
     }
     Ok(())
 }

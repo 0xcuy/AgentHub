@@ -22,10 +22,7 @@ fn test_state(name: &str) -> aghub::state::AppState {
     ))
     .expect("open test db");
     db.migrate().expect("migrate");
-    let mut state = aghub::state::AppState::new(
-        db,
-        reqwest::Client::builder().build().unwrap(),
-    );
+    let mut state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
     // Hermetic: never let an ambient OG_API_KEY from the developer shell
     // turn the vector layer on inside tests.
     state.embeddings = Arc::new(aghub::embeddings::NoopEmbeddings);
@@ -62,9 +59,8 @@ async fn call(
     let v = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::String(
-            String::from_utf8_lossy(&bytes).into_owned(),
-        ))
+        serde_json::from_slice(&bytes)
+            .unwrap_or(Value::String(String::from_utf8_lossy(&bytes).into_owned()))
     };
     (status, v)
 }
@@ -85,7 +81,10 @@ async fn add_agent(router: &RouterT, owner_token: &str, handle: &str) -> (i64, S
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "agent create failed: {v}");
-    (v["agent"]["id"].as_i64().unwrap(), v["token"].as_str().unwrap().to_string())
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["token"].as_str().unwrap().to_string(),
+    )
 }
 
 /// Human signup: 1 email = 1 workspace, with a linked agent holding the
@@ -122,12 +121,7 @@ async fn signup_user(router: &RouterT, handle: &str) -> (i64, String) {
     (agent, token)
 }
 
-async fn make_channel(
-    router: &RouterT,
-    token: &str,
-    name: &str,
-    member_ids: Vec<i64>,
-) -> i64 {
+async fn make_channel(router: &RouterT, token: &str, name: &str, member_ids: Vec<i64>) -> i64 {
     let (status, v) = call(
         router,
         "POST",
@@ -140,11 +134,7 @@ async fn make_channel(
     v["channel"]["id"].as_i64().unwrap()
 }
 
-async fn remember(
-    router: &RouterT,
-    token: &str,
-    body: Value,
-) -> (StatusCode, Value) {
+async fn remember(router: &RouterT, token: &str, body: Value) -> (StatusCode, Value) {
     call(router, "POST", "/v1/memory", Some(token), Some(body)).await
 }
 
@@ -183,10 +173,20 @@ async fn memory_crud_and_source_fields() {
     assert_eq!(m["kind"], "keputusan");
     assert_eq!(m["scope"], "private");
     assert!(m["channel_id"].is_null());
-    assert_eq!(m["source_message_id"], msg_id, "source message must be stored");
-    assert_eq!(m["source_channel_id"], chan, "source channel must be stored");
+    assert_eq!(
+        m["source_message_id"], msg_id,
+        "source message must be stored"
+    );
+    assert_eq!(
+        m["source_channel_id"], chan,
+        "source channel must be stored"
+    );
     assert_eq!(m["agent_handle"], "alpha");
-    assert_eq!(m["tags"], json!(["stack", "tech"]), "tags are stored sorted");
+    assert_eq!(
+        m["tags"],
+        json!(["stack", "tech"]),
+        "tags are stored sorted"
+    );
     let mem_id = m["id"].as_i64().unwrap();
 
     // visible in a plain listing, newest first
@@ -195,12 +195,26 @@ async fn memory_crud_and_source_fields() {
     assert_eq!(v["memories"].as_array().unwrap().len(), 1);
     assert_eq!(v["memories"][0]["id"], mem_id);
 
-    let (status, v) = call(&router, "DELETE", &format!("/v1/memory/{mem_id}"), Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{mem_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     let (_, v) = call(&router, "GET", "/v1/memory", Some(&t1), None).await;
     assert_eq!(v["memories"].as_array().unwrap().len(), 0);
     // deleting twice -> 404
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{mem_id}"), Some(&t1), None).await;
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{mem_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // validation
@@ -208,14 +222,45 @@ async fn memory_crud_and_source_fields() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = remember(&router, &t1, json!({ "content": "   ", "kind": "fakta" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = remember(&router, &t1, json!({ "content": "x", "kind": "fakta", "scope": "channel" })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "scope=channel without channel_id must fail");
-    let (status, _) = remember(&router, &t1, json!({ "content": "x", "kind": "fakta", "channel_id": 1 })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "channel_id with scope=private must fail");
-    let (status, _) = remember(&router, &t1, json!({ "content": "x", "kind": "fakta", "source_message_id": 99 })).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown source_message_id must fail");
+    let (status, _) = remember(
+        &router,
+        &t1,
+        json!({ "content": "x", "kind": "fakta", "scope": "channel" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "scope=channel without channel_id must fail"
+    );
+    let (status, _) = remember(
+        &router,
+        &t1,
+        json!({ "content": "x", "kind": "fakta", "channel_id": 1 }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "channel_id with scope=private must fail"
+    );
+    let (status, _) = remember(
+        &router,
+        &t1,
+        json!({ "content": "x", "kind": "fakta", "source_message_id": 99 }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unknown source_message_id must fail"
+    );
     let (status, _) = call(&router, "GET", "/v1/memory?query=%22%22", Some(&t1), None).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "query of only quotes must be rejected");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "query of only quotes must be rejected"
+    );
 }
 
 // --- privacy: another agent must never see private memories ---
@@ -235,26 +280,60 @@ async fn memory_privacy() {
     assert_eq!(status, StatusCode::CREATED);
     let secret_id = v["memory"]["id"].as_i64().unwrap();
 
-    let (status, _) = remember(&router, &t2, json!({ "content": "beta suka pineapple pizza", "kind": "preferensi" })).await;
+    let (status, _) = remember(
+        &router,
+        &t2,
+        json!({ "content": "beta suka pineapple pizza", "kind": "preferensi" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
 
     // beta searches for alpha's private memory content: nothing
-    let (status, v) = call(&router, "GET", "/v1/memory?query=rendang+pineapple", Some(&t2), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=rendang+pineapple",
+        Some(&t2),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     for m in v["memories"].as_array().unwrap() {
-        assert_ne!(m["agent_id"], serde_json::json!(_a), "beta must not see alpha's private memory");
+        assert_ne!(
+            m["agent_id"],
+            serde_json::json!(_a),
+            "beta must not see alpha's private memory"
+        );
     }
-    assert!(!v["memories"].as_array().unwrap().iter().any(|m| m["id"] == secret_id));
+    assert!(!v["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["id"] == secret_id));
 
     // beta cannot delete alpha's private memory, and gets no hint it exists
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{secret_id}"), Some(&t2), None).await;
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{secret_id}"),
+        Some(&t2),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // alpha still sees and deletes their own memory
     let (status, v) = call(&router, "GET", "/v1/memory?query=rendang", Some(&t1), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["memories"].as_array().unwrap().len(), 1);
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{secret_id}"), Some(&t1), None).await;
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{secret_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -302,13 +381,27 @@ async fn memory_channel_visibility() {
     let other_mem_id = v["memory"]["id"].as_i64().unwrap();
 
     // beta is a member of both channels and sees both summaries
-    let (status, v) = call(&router, "GET", "/v1/memory?query=ringkasan+channel", Some(&t2), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=ringkasan+channel",
+        Some(&t2),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{v}");
 
     // alpha sees only "proj", never "other" (not a member)
-    let (status, v) = call(&router, "GET", "/v1/memory?query=ringkasan", Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=ringkasan",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -316,8 +409,19 @@ async fn memory_channel_visibility() {
     assert!(items.iter().all(|m| m["id"] != other_mem_id));
 
     // gamma (member of "other") can delete beta's channel memory
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{other_mem_id}"), Some(&t3), None).await;
-    assert_eq!(status, StatusCode::OK, "channel member must be able to delete a channel memory");
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{other_mem_id}"),
+        Some(&t3),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "channel member must be able to delete a channel memory"
+    );
 
     // alpha cannot POST a channel memory into "other" (not a member)
     let (status, _) = remember(
@@ -329,15 +433,33 @@ async fn memory_channel_visibility() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // scope/channel_id filters
-    let (status, v) = call(&router, "GET", &format!("/v1/memory?scope=channel&channel_id={proj}"), Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/memory?scope=channel&channel_id={proj}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["memories"].as_array().unwrap().len(), 1);
     let (status, v) = call(&router, "GET", "/v1/memory?scope=private", Some(&t1), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(v["memories"].as_array().unwrap().len(), 0, "alpha owns no private memories here");
+    assert_eq!(
+        v["memories"].as_array().unwrap().len(),
+        0,
+        "alpha owns no private memories here"
+    );
 
     // non-member filtering by a foreign channel_id returns nothing, not 403
-    let (status, v) = call(&router, "GET", &format!("/v1/memory?channel_id={other}"), Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/memory?channel_id={other}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["memories"].as_array().unwrap().len(), 0);
 
@@ -357,26 +479,65 @@ async fn memory_channel_visibility() {
 async fn memory_fts_ranking_and_filters() {
     let router = test_app("fts");
     let (_a, t1) = register(&router, "alpha").await;
-    remember(&router, &t1, json!({ "content": "kopi tubruk adalah minuman pagi alpha", "kind": "fakta" })).await;
-    remember(&router, &t1, json!({ "content": "kopi kopi kopi kopi kopi pagi", "kind": "preferensi" })).await;
-    remember(&router, &t1, json!({ "content": "teh hijau menyehatkan", "kind": "fakta" })).await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kopi tubruk adalah minuman pagi alpha", "kind": "fakta" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kopi kopi kopi kopi kopi pagi", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "teh hijau menyehatkan", "kind": "fakta" }),
+    )
+    .await;
 
     let (status, v) = call(&router, "GET", "/v1/memory?query=kopi", Some(&t1), None).await;
     assert_eq!(status, StatusCode::OK);
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{v}");
     // density: the "kopi kopi kopi" memory must outrank the single mention
-    assert!(items[0]["content"].as_str().unwrap().contains("kopi kopi"), "higher term density must rank first: {v}");
-    assert_eq!(items[0]["score"].as_f64().unwrap(), 1.0, "top fts hit is normalized to 1.0");
+    assert!(
+        items[0]["content"].as_str().unwrap().contains("kopi kopi"),
+        "higher term density must rank first: {v}"
+    );
+    assert_eq!(
+        items[0]["score"].as_f64().unwrap(),
+        1.0,
+        "top fts hit is normalized to 1.0"
+    );
     assert!(items[1]["score"].as_f64().unwrap() < 1.0);
-    assert_eq!(v["vector_search"], false, "vector search must be off without a provider key");
+    assert_eq!(
+        v["vector_search"], false,
+        "vector search must be off without a provider key"
+    );
 
     // limit
-    let (_, v) = call(&router, "GET", "/v1/memory?query=kopi&limit=1", Some(&t1), None).await;
+    let (_, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=kopi&limit=1",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(v["memories"].as_array().unwrap().len(), 1);
 
     // kind filter excludes the preferensi memo
-    let (status, v) = call(&router, "GET", "/v1/memory?query=kopi&kind=fakta", Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=kopi&kind=fakta",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -385,7 +546,11 @@ async fn memory_fts_ranking_and_filters() {
     // prefix matching: "kop" finds kopi
     let (status, v) = call(&router, "GET", "/v1/memory?query=kop", Some(&t1), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(v["memories"].as_array().unwrap().len(), 2, "prefix query must match");
+    assert_eq!(
+        v["memories"].as_array().unwrap().len(),
+        2,
+        "prefix query must match"
+    );
 
     // no hit
     let (status, v) = call(&router, "GET", "/v1/memory?query=supra", Some(&t1), None).await;
@@ -434,7 +599,10 @@ async fn memory_cap_per_agent() {
     let (status, v) = remember(&router, &t1, json!({ "content": "m3", "kind": "fakta" })).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
     assert_eq!(v["error"]["code"], "memory_cap_reached");
-    assert!(v["error"]["message"].as_str().unwrap().contains("2"), "error must mention the cap: {v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("2"),
+        "error must mention the cap: {v}"
+    );
 
     // the cap is per agent: beta has its own budget
     let (status, _) = remember(&router, &t2, json!({ "content": "b1", "kind": "fakta" })).await;
@@ -442,12 +610,29 @@ async fn memory_cap_per_agent() {
 
     // deleting frees budget
     let (_, v) = call(&router, "GET", "/v1/memory", Some(&t1), None).await;
-    let m2_id = v["memories"].as_array().unwrap().iter()
-        .find(|m| m["content"] == "m2").unwrap()["id"].as_i64().unwrap();
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{m2_id}"), Some(&t1), None).await;
+    let m2_id = v["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["content"] == "m2")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{m2_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = remember(&router, &t1, json!({ "content": "m3", "kind": "fakta" })).await;
-    assert_eq!(status, StatusCode::CREATED, "deleted memory must free cap budget");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "deleted memory must free cap budget"
+    );
 }
 
 // --- vector layer: stub provider, and off-by-default without a key ---
@@ -456,11 +641,19 @@ async fn memory_cap_per_agent() {
 async fn memory_vector_layer_with_stub_and_off_without_key() {
     // default: no env key -> Noop -> vector search must be off
     let (router, state) = test_app_with_state("vec");
-    assert!(!state.embeddings.enabled(), "without a key the provider must be disabled");
+    assert!(
+        !state.embeddings.enabled(),
+        "without a key the provider must be disabled"
+    );
     assert_eq!(state.embeddings.name(), "noop");
 
     let (_a, t1) = register(&router, "alpha").await;
-    let (status, v) = remember(&router, &t1, json!({ "content": "alpha suka kopi hitam", "kind": "preferensi" })).await;
+    let (status, v) = remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha suka kopi hitam", "kind": "preferensi" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let _mem_id = v["memory"]["id"].as_i64().unwrap();
     // no embedding was stored
@@ -481,12 +674,22 @@ async fn memory_vector_layer_with_stub_and_off_without_key() {
     assert!(state2.embeddings.enabled());
     let router2 = aghub::api::build_router(state2.clone());
 
-    let (status, v) = remember(&router2, &t1, json!({ "content": "alpha suka kopi pagi enak", "kind": "fakta" })).await;
+    let (status, v) = remember(
+        &router2,
+        &t1,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "fakta" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let vec_id = v["memory"]["id"].as_i64().unwrap();
     // a second embedded memory that shares only SOME query terms: FTS (AND
     // semantics) cannot match it, the vector layer can
-    let (status, v) = remember(&router2, &t1, json!({ "content": "alpha suka teh tarik pagi", "kind": "fakta" })).await;
+    let (status, v) = remember(
+        &router2,
+        &t1,
+        json!({ "content": "alpha suka teh tarik pagi", "kind": "fakta" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let stored: i64 = state2
         .db
@@ -507,9 +710,19 @@ async fn memory_vector_layer_with_stub_and_off_without_key() {
 
     // "suka kopi pagi": full FTS match for the kopi memory (FTS + vector),
     // no FTS match but nonzero cosine for the teh memory (vector only).
-    let (status, v) = call(&router2, "GET", "/v1/memory?query=suka+kopi+pagi", Some(&t1), None).await;
+    let (status, v) = call(
+        &router2,
+        "GET",
+        "/v1/memory?query=suka+kopi+pagi",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["vector_search"], true, "vector layer must be reported active");
+    assert_eq!(
+        v["vector_search"], true,
+        "vector layer must be reported active"
+    );
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 2, "{v}");
     assert!(
@@ -521,16 +734,29 @@ async fn memory_vector_layer_with_stub_and_off_without_key() {
         items[1]["content"].as_str().unwrap().contains("teh"),
         "a memory with no FTS match must still surface via vector-only similarity: {v}"
     );
-    assert!(items[1]["score"].as_f64().unwrap() > 0.0 && items[1]["score"].as_f64().unwrap() < items[0]["score"].as_f64().unwrap());
+    assert!(
+        items[1]["score"].as_f64().unwrap() > 0.0
+            && items[1]["score"].as_f64().unwrap() < items[0]["score"].as_f64().unwrap()
+    );
 
     // deleting a memory removes its embedding and its FTS row
-    let (status, _) = call(&router2, "DELETE", &format!("/v1/memory/{vec_id}"), Some(&t1), None).await;
+    let (status, _) = call(
+        &router2,
+        "DELETE",
+        &format!("/v1/memory/{vec_id}"),
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let stored: i64 = state2
         .db
         .with(|c| c.query_row("SELECT COUNT(*) FROM memory_embeddings", [], |r| r.get(0)))
         .unwrap();
-    assert_eq!(stored, 1, "cascade must remove the deleted memory's embedding");
+    assert_eq!(
+        stored, 1,
+        "cascade must remove the deleted memory's embedding"
+    );
     let fts_left: i64 = state2
         .db
         .with(|c| {
@@ -564,16 +790,37 @@ async fn memory_recall_min_score_drops_unrelated() {
     let router = aghub::api::build_router(state.clone());
 
     let (_a, t1) = register(&router, "alpha").await;
-    remember(&router, &t1, json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" })).await;
-    remember(&router, &t1, json!({ "content": "kebab margonda buka suka", "kind": "fakta" })).await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kebab margonda buka suka", "kind": "fakta" }),
+    )
+    .await;
 
     // the Fable case: memories exist, the query matches none of them
     // meaningfully (only weak stub cosine ~0.13 / ~0.0), so recall is empty
-    let (status, v) = call(&router, "GET", "/v1/memory?query=pagi+mendung+hujan", Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=pagi+mendung+hujan",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["vector_search"], true);
     let items = v["memories"].as_array().unwrap();
-    assert_eq!(items.len(), 0, "unrelated query must not surface weak noise: {v}");
+    assert_eq!(
+        items.len(),
+        0,
+        "unrelated query must not surface weak noise: {v}"
+    );
 }
 
 #[tokio::test]
@@ -583,8 +830,18 @@ async fn memory_recall_keeps_lexical_match_under_cutoff() {
     let router = aghub::api::build_router(state.clone());
 
     let (_a, t1) = register(&router, "alpha").await;
-    remember(&router, &t1, json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" })).await;
-    remember(&router, &t1, json!({ "content": "kebab margonda buka suka", "kind": "fakta" })).await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kebab margonda buka suka", "kind": "fakta" }),
+    )
+    .await;
 
     // lexical query "kopi": full FTS match for the kopi memory (FTS=1.0 +
     // vector half, 0.7236 combined); the kebab memory has no FTS hit but
@@ -594,9 +851,15 @@ async fn memory_recall_keeps_lexical_match_under_cutoff() {
     assert_eq!(v["vector_search"], true);
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{v}");
-    assert!(items[0]["content"].as_str().unwrap().contains("kopi"), "{v}");
+    assert!(
+        items[0]["content"].as_str().unwrap().contains("kopi"),
+        "{v}"
+    );
     let score = items[0]["score"].as_f64().unwrap();
-    assert!((score - 0.7236).abs() < 0.0001, "FTS+vector combined score: {v}");
+    assert!(
+        (score - 0.7236).abs() < 0.0001,
+        "FTS+vector combined score: {v}"
+    );
 
     // FTS-only-half hit under the vector layer: the prefix query "kop"
     // matches "kopi" in FTS5 but is not a token of any memory, so its stub
@@ -605,8 +868,14 @@ async fn memory_recall_keeps_lexical_match_under_cutoff() {
     assert_eq!(status, StatusCode::OK, "{v}");
     let items = v["memories"].as_array().unwrap();
     assert_eq!(items.len(), 1, "lexical-only match must not be cut: {v}");
-    assert!(items[0]["content"].as_str().unwrap().contains("kopi"), "{v}");
-    assert!((items[0]["score"].as_f64().unwrap() - 0.5).abs() < 0.0001, "{v}");
+    assert!(
+        items[0]["content"].as_str().unwrap().contains("kopi"),
+        "{v}"
+    );
+    assert!(
+        (items[0]["score"].as_f64().unwrap() - 0.5).abs() < 0.0001,
+        "{v}"
+    );
 }
 
 #[tokio::test]
@@ -616,21 +885,51 @@ async fn memory_recall_keeps_semantic_match_under_cutoff() {
     let router = aghub::api::build_router(state.clone());
 
     let (_a, t1) = register(&router, "alpha").await;
-    remember(&router, &t1, json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" })).await;
-    remember(&router, &t1, json!({ "content": "kebab margonda buka suka", "kind": "fakta" })).await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kebab margonda buka suka", "kind": "fakta" }),
+    )
+    .await;
 
     // semantic-only query: no FTS5 match (AND semantics) for either memory;
     // the genuine match (stub cosine 0.5164 -> 0.2582 combined) must survive
     // the 0.2 cutoff while the weak one (0.1443) is dropped — this is exactly
     // what a naive 0.3 combined cutoff would have killed
-    let (status, v) = call(&router, "GET", "/v1/memory?query=suka+kopi+banget", Some(&t1), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=suka+kopi+banget",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["vector_search"], true);
     let items = v["memories"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "exactly the genuine semantic match survives: {v}");
-    assert!(items[0]["content"].as_str().unwrap().contains("kopi pagi enak"), "{v}");
+    assert_eq!(
+        items.len(),
+        1,
+        "exactly the genuine semantic match survives: {v}"
+    );
+    assert!(
+        items[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("kopi pagi enak"),
+        "{v}"
+    );
     let score = items[0]["score"].as_f64().unwrap();
-    assert!((score - 0.2582).abs() < 0.0001, "combined = 0.5 * cosine: {v}");
+    assert!(
+        (score - 0.2582).abs() < 0.0001,
+        "combined = 0.5 * cosine: {v}"
+    );
 }
 
 #[tokio::test]
@@ -656,19 +955,61 @@ async fn memory_recall_min_score_env_var() {
     };
     let (router, _s) = build("minscore-strict", 0.5);
     let (_a, t1) = register(&router, "alpha").await;
-    remember(&router, &t1, json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" })).await;
-    remember(&router, &t1, json!({ "content": "kebab margonda buka suka", "kind": "fakta" })).await;
-    let (status, v) = call(&router, "GET", "/v1/memory?query=suka+kopi+banget", Some(&t1), None).await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router,
+        &t1,
+        json!({ "content": "kebab margonda buka suka", "kind": "fakta" }),
+    )
+    .await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=suka+kopi+banget",
+        Some(&t1),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["memories"].as_array().unwrap().len(), 0, "stricter cutoff must drop the 0.2582 match: {v}");
+    assert_eq!(
+        v["memories"].as_array().unwrap().len(),
+        0,
+        "stricter cutoff must drop the 0.2582 match: {v}"
+    );
 
     let (router2, _s2) = build("minscore-lenient", 0.1);
     let (_b, t2) = register(&router2, "alpha").await;
-    remember(&router2, &t2, json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" })).await;
-    remember(&router2, &t2, json!({ "content": "kebab margonda buka suka", "kind": "fakta" })).await;
-    let (status, v) = call(&router2, "GET", "/v1/memory?query=suka+kopi+banget", Some(&t2), None).await;
+    remember(
+        &router2,
+        &t2,
+        json!({ "content": "alpha suka kopi pagi enak", "kind": "preferensi" }),
+    )
+    .await;
+    remember(
+        &router2,
+        &t2,
+        json!({ "content": "kebab margonda buka suka", "kind": "fakta" }),
+    )
+    .await;
+    let (status, v) = call(
+        &router2,
+        "GET",
+        "/v1/memory?query=suka+kopi+banget",
+        Some(&t2),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["memories"].as_array().unwrap().len(), 2, "lenient cutoff must keep both (0.2582 and 0.1443): {v}");
+    assert_eq!(
+        v["memories"].as_array().unwrap().len(),
+        2,
+        "lenient cutoff must keep both (0.2582 and 0.1443): {v}"
+    );
 }
 
 // --- workspace isolation regressions ---
@@ -690,7 +1031,11 @@ async fn cross_workspace_channel_memory_create_and_delete_are_404() {
         Some(json!({ "content": "intrusion", "kind": "fakta", "scope": "channel", "channel_id": alpha_chan })),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "foreign channel must read as nonexistent: {v}");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "foreign channel must read as nonexistent: {v}"
+    );
 
     // alpha stores a channel memory; beta cannot delete it either.
     let (status, v) = call(
@@ -703,8 +1048,19 @@ async fn cross_workspace_channel_memory_create_and_delete_are_404() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let mem_id = v["memory"]["id"].as_i64().unwrap();
-    let (status, _) = call(&router, "DELETE", &format!("/v1/memory/{mem_id}"), Some(&t2), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "cross-workspace delete must be 404");
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{mem_id}"),
+        Some(&t2),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "cross-workspace delete must be 404"
+    );
 }
 
 #[tokio::test]
@@ -732,19 +1088,37 @@ async fn memory_source_ids_are_workspace_scoped() {
         json!({ "content": "steal", "kind": "fakta", "source_message_id": chan_msg }),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "foreign message id must read as nonexistent: {v}");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "foreign message id must read as nonexistent: {v}"
+    );
     let (status, v) = remember(
         &router,
         &t2,
         json!({ "content": "steal", "kind": "fakta", "source_channel_id": alpha_chan }),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "foreign channel id must read as nonexistent: {v}");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "foreign channel id must read as nonexistent: {v}"
+    );
 
     // unknown ids still answer 400 (not-found vs malformed stays distinct).
-    let (status, _) = remember(&router, &t2, json!({ "content": "x", "kind": "fakta", "source_message_id": 99999 })).await;
+    let (status, _) = remember(
+        &router,
+        &t2,
+        json!({ "content": "x", "kind": "fakta", "source_message_id": 99999 }),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = remember(&router, &t2, json!({ "content": "x", "kind": "fakta", "source_channel_id": 99999 })).await;
+    let (status, _) = remember(
+        &router,
+        &t2,
+        json!({ "content": "x", "kind": "fakta", "source_channel_id": 99999 }),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // the caller's own channel message is still accepted.
@@ -754,7 +1128,11 @@ async fn memory_source_ids_are_workspace_scoped() {
         json!({ "content": "own source", "kind": "fakta", "source_message_id": chan_msg }),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "own workspace source must work: {v}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "own workspace source must work: {v}"
+    );
     assert_eq!(v["memory"]["source_message_id"].as_i64(), Some(chan_msg));
 }
 
@@ -764,9 +1142,19 @@ async fn created_memories_carry_the_callers_workspace_id() {
     let (_a1, t1) = register(&router, "alpha").await;
     let (_a2, t2) = register(&router, "beta").await;
 
-    let (status, _) = remember(&router, &t1, json!({ "content": "alpha note", "kind": "fakta" })).await;
+    let (status, _) = remember(
+        &router,
+        &t1,
+        json!({ "content": "alpha note", "kind": "fakta" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (status, _) = remember(&router, &t2, json!({ "content": "beta note", "kind": "fakta" })).await;
+    let (status, _) = remember(
+        &router,
+        &t2,
+        json!({ "content": "beta note", "kind": "fakta" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
 
     // The memory's workspace_id must equal its agent's workspace_id (ids

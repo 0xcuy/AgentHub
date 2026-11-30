@@ -566,7 +566,10 @@ mod password_tests {
     #[test]
     fn argon2id_hashes_verify_with_the_right_password_only() {
         let stored = hash_password("correct horse battery");
-        assert!(stored.starts_with("$argon2id$"), "new hashes must be Argon2id PHC strings: {stored}");
+        assert!(
+            stored.starts_with("$argon2id$"),
+            "new hashes must be Argon2id PHC strings: {stored}"
+        );
         assert!(!password_needs_upgrade(&stored));
         assert!(verify_password("correct horse battery", &stored));
         assert!(!verify_password("wrong password", &stored));
@@ -575,7 +578,10 @@ mod password_tests {
     #[test]
     fn legacy_sha256_hashes_still_verify() {
         let stored = legacy_hash("old password 8");
-        assert!(password_needs_upgrade(&stored), "legacy hash must be flagged for upgrade");
+        assert!(
+            password_needs_upgrade(&stored),
+            "legacy hash must be flagged for upgrade"
+        );
         assert!(verify_password("old password 8", &stored));
         assert!(!verify_password("other password", &stored));
     }

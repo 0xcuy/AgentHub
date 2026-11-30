@@ -31,10 +31,8 @@ fn test_app_with_db() -> (axum::Router, aghub::db::Db) {
         Ok(())
     })
     .expect("seed bootstrap workspace admin");
-    let state = aghub::state::AppState::new(
-        db.clone(),
-        reqwest::Client::builder().build().unwrap(),
-    );
+    let state =
+        aghub::state::AppState::new(db.clone(), reqwest::Client::builder().build().unwrap());
     // The seeded workspace stands in for one created through the API, which
     // always starts its audit chain with a signed genesis entry.
     db.try_with(|c| {

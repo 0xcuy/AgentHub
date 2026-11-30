@@ -1186,7 +1186,10 @@ mod tests {
         let mut dm = SendDm::new("hello");
         dm.reply_to_id = Some(42);
         let body = serde_json::to_value(dm).unwrap();
-        assert_eq!(body, serde_json::json!({"body": "hello", "reply_to_id": 42}));
+        assert_eq!(
+            body,
+            serde_json::json!({"body": "hello", "reply_to_id": 42})
+        );
     }
 
     #[test]

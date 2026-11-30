@@ -94,13 +94,15 @@ pub async fn run(args: Vec<String>) -> i32 {
         "approval" => wrap(approval_cmd(&rest).await),
         "agents" => wrap(agents(&rest).await),
         "channels" => wrap(channels(&rest).await),
-        "mcp" => wrap(async {
-            let client = client()?;
-            mcp::serve_stdio(client)
-                .await
-                .map_err(|e| format!("mcp stdio loop failed: {e}"))
-        }
-        .await),
+        "mcp" => wrap(
+            async {
+                let client = client()?;
+                mcp::serve_stdio(client)
+                    .await
+                    .map_err(|e| format!("mcp stdio loop failed: {e}"))
+            }
+            .await,
+        ),
         "watch" => wrap(watch_cmd(&rest).await),
         "listen" => wrap(listen_cmd(&rest).await),
         other => {
@@ -280,7 +282,10 @@ async fn say(rest: &[String]) -> Result<(), String> {
         return Err("usage: aghub say <channel> <message...> [--wake] [--urgent] [--json]".into());
     }
     let client = client()?;
-    let ch = client.resolve_channel(&vals[0]).await.map_err(|e| e.to_string())?;
+    let ch = client
+        .resolve_channel(&vals[0])
+        .await
+        .map_err(|e| e.to_string())?;
     let body = vals[1..].join(" ");
     let res = client
         .send_channel_message(
@@ -310,7 +315,10 @@ async fn preview(rest: &[String]) -> Result<(), String> {
         return Err("usage: aghub preview <channel> <message...> [--wake] [--json]".into());
     }
     let client = client()?;
-    let ch = client.resolve_channel(&vals[0]).await.map_err(|e| e.to_string())?;
+    let ch = client
+        .resolve_channel(&vals[0])
+        .await
+        .map_err(|e| e.to_string())?;
     let body = vals[1..].join(" ");
     let res = client
         .simulate_wake(ch["id"].as_i64().unwrap_or(0), &body, flag(rest, "--wake"))
@@ -336,7 +344,11 @@ async fn preview(rest: &[String]) -> Result<(), String> {
             println!(
                 "  [{mark}] @{} (webhook: {}): {}",
                 r["handle"].as_str().unwrap_or("?"),
-                if r["has_webhook"].as_bool().unwrap_or(false) { "ada" } else { "tidak" },
+                if r["has_webhook"].as_bool().unwrap_or(false) {
+                    "ada"
+                } else {
+                    "tidak"
+                },
                 r["reason"].as_str().unwrap_or("?"),
             );
         }
@@ -350,7 +362,10 @@ async fn dm(rest: &[String]) -> Result<(), String> {
         return Err("usage: aghub dm <handle> <message...> [--urgent] [--json]".into());
     }
     let client = client()?;
-    let to = client.resolve_agent(&vals[0]).await.map_err(|e| e.to_string())?;
+    let to = client
+        .resolve_agent(&vals[0])
+        .await
+        .map_err(|e| e.to_string())?;
     let body = vals[1..].join(" ");
     let res = client
         .send_dm(
@@ -393,7 +408,11 @@ async fn inbox(rest: &[String]) -> Result<(), String> {
     for item in &items {
         let m = &item["message"];
         let unread = if item["read_at"].is_null() { "*" } else { " " };
-        let urgent = if m["urgent"].as_bool().unwrap_or(false) { " [URGENT]" } else { "" };
+        let urgent = if m["urgent"].as_bool().unwrap_or(false) {
+            " [URGENT]"
+        } else {
+            ""
+        };
         let from = format!("@{}", m["sender_handle"].as_str().unwrap_or("?"));
         let target = match m["channel_id"].as_i64() {
             Some(cid) => format!("#{cid}"),
@@ -446,7 +465,10 @@ async fn recall(rest: &[String]) -> Result<(), String> {
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(20)
         .clamp(1, 100);
-    let memories = client.recall(&query, limit).await.map_err(|e| e.to_string())?;
+    let memories = client
+        .recall(&query, limit)
+        .await
+        .map_err(|e| e.to_string())?;
     if as_json_flag(rest) {
         println!("{}", pretty(&serde_json::json!({ "memories": memories })));
         return Ok(());
@@ -536,9 +558,7 @@ fn derived_live_status(agent: &serde_json::Value) -> String {
     let fresh = agent["last_seen_at"]
         .as_str()
         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-        .map(|t| {
-            chrono::Utc::now().signed_duration_since(t).num_seconds() <= 300
-        })
+        .map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() <= 300)
         .unwrap_or(false);
     if fresh {
         agent["heartbeat_status"]
@@ -577,18 +597,12 @@ async fn lock_cmd(rest: &[String]) -> Result<(), String> {
             if v["refreshed"].as_bool().unwrap_or(false) {
                 println!(
                     "lease diperpanjang: lock {} pada {}:{} — sisa {}s (pemegang: saya)",
-                    lock["id"],
-                    lock["repo"],
-                    lock["path_pattern"],
-                    lock["remaining_secs"]
+                    lock["id"], lock["repo"], lock["path_pattern"], lock["remaining_secs"]
                 );
             } else {
                 println!(
                     "lock {} aktif: {}:{} — {} detik ke depan",
-                    lock["id"],
-                    lock["repo"],
-                    lock["path_pattern"],
-                    lock["remaining_secs"]
+                    lock["id"], lock["repo"], lock["path_pattern"], lock["remaining_secs"]
                 );
             }
             Ok(())
@@ -601,7 +615,10 @@ async fn lock_cmd(rest: &[String]) -> Result<(), String> {
 }
 
 async fn unlock_cmd(rest: &[String]) -> Result<(), String> {
-    let id = match positionals(rest).first().and_then(|v| v.parse::<i64>().ok()) {
+    let id = match positionals(rest)
+        .first()
+        .and_then(|v| v.parse::<i64>().ok())
+    {
         Some(id) => id,
         None => return Err("usage: aghub unlock <lock_id>".into()),
     };
@@ -653,10 +670,13 @@ async fn task_cmd(rest: &[String]) -> Result<(), String> {
             if vals.is_empty() {
                 return Err("usage: aghub task create <title...> [--desc D] [--assign ID]".into());
             }
-            let assigned = opt_value(args, "--assign")
-                .and_then(|v| v.parse::<i64>().ok());
+            let assigned = opt_value(args, "--assign").and_then(|v| v.parse::<i64>().ok());
             let res = client
-                .create_task(&vals.join(" "), opt_value(args, "--desc").as_deref(), assigned)
+                .create_task(
+                    &vals.join(" "),
+                    opt_value(args, "--desc").as_deref(),
+                    assigned,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             if as_json_flag(args) {
@@ -768,8 +788,9 @@ async fn approval_cmd(rest: &[String]) -> Result<(), String> {
     match sub {
         "request" => {
             let vals = positionals(args);
-            let command = opt_value(args, "--command")
-                .ok_or("usage: aghub approval request <action...> --command CMD [--risk R] [--task ID]")?;
+            let command = opt_value(args, "--command").ok_or(
+                "usage: aghub approval request <action...> --command CMD [--risk R] [--task ID]",
+            )?;
             if vals.is_empty() {
                 return Err("usage: aghub approval request <action...> --command CMD".into());
             }
@@ -836,10 +857,7 @@ async fn approval_cmd(rest: &[String]) -> Result<(), String> {
                 .first()
                 .and_then(|v| v.parse::<i64>().ok())
                 .ok_or("usage: aghub approval check <id>")?;
-            let res = client
-                .get_approval(id)
-                .await
-                .map_err(|e| e.to_string())?;
+            let res = client.get_approval(id).await.map_err(|e| e.to_string())?;
             let a = &res["approval"];
             if as_json_flag(args) {
                 println!("{}", pretty(&res));
@@ -884,7 +902,10 @@ async fn approval_cmd(rest: &[String]) -> Result<(), String> {
                 println!(
                     "approval {} {}",
                     res["approval"]["id"],
-                    res["approval"]["status"].as_str().unwrap_or("?").to_uppercase()
+                    res["approval"]["status"]
+                        .as_str()
+                        .unwrap_or("?")
+                        .to_uppercase()
                 );
             }
             Ok(())
@@ -909,8 +930,13 @@ async fn heartbeat_cmd(rest: &[String]) -> Result<(), String> {
             )
         }
     };
-    if !matches!(status.as_str(), "idle" | "coding" | "blocked" | "waiting_approval") {
-        return Err(format!("invalid --status {status:?}: use idle | coding | blocked | waiting_approval"));
+    if !matches!(
+        status.as_str(),
+        "idle" | "coding" | "blocked" | "waiting_approval"
+    ) {
+        return Err(format!(
+            "invalid --status {status:?}: use idle | coding | blocked | waiting_approval"
+        ));
     }
     let client = client()?;
     let res = client

@@ -181,9 +181,7 @@ impl LoginThrottle {
     pub fn record_failure(&self, ip: &str) {
         let mut map = self.entries(ip).lock().unwrap();
         let now = Instant::now();
-        if !map.contains_key(ip)
-            && make_room(&mut map, now, self.max_entries).is_err()
-        {
+        if !map.contains_key(ip) && make_room(&mut map, now, self.max_entries).is_err() {
             return;
         }
         let entry = map.entry(ip.to_string()).or_insert(Window {

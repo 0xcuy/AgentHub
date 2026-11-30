@@ -130,11 +130,9 @@ mod tests {
         // The email is stored trimmed and lowercased, with a timestamp.
         let row = db
             .with(|c| {
-                c.query_row(
-                    "SELECT email, created_at FROM waitlist",
-                    [],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
+                c.query_row("SELECT email, created_at FROM waitlist", [], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
             })
             .expect("waitlist row");
         assert_eq!(row.0, "founder@example.com");
@@ -166,7 +164,11 @@ mod tests {
             "a b@example.com",
         ] {
             let (status, v) = post(&router, json!({ "email": bad })).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "expected 400 for {bad:?}: {v}");
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "expected 400 for {bad:?}: {v}"
+            );
         }
     }
 }
