@@ -96,8 +96,8 @@ fn iso_from_unix(ts: i64) -> String {
 }
 
 fn uuid_v4() -> String {
-    use rand::Rng;
-    let mut bytes: [u8; 16] = rand::thread_rng().gen();
+    use rand::RngExt;
+    let mut bytes: [u8; 16] = rand::rng().random();
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();

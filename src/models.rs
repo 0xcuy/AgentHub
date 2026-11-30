@@ -489,8 +489,8 @@ pub fn now_plus(d: std::time::Duration) -> String {
 }
 
 pub fn gen_token() -> String {
-    use rand::Rng;
-    let bytes: [u8; 32] = rand::thread_rng().gen();
+    use rand::RngExt;
+    let bytes: [u8; 32] = rand::rng().random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
