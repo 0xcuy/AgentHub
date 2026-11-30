@@ -28,6 +28,7 @@
     notify: () => showNotifications(),
     runs: () => showRuns(),
     handoffs: () => showHandoffs(),
+    deadletters: () => showDeadLetters(),
     github: () => showGithub(),
     notes: () => showNotes(),
     usage: () => showUsage(),
@@ -1003,6 +1004,20 @@
       return;
     }
     await window.AgentHubHandoffs.show({ active: () => state.view?.kind === 'handoffs' });
+  }
+
+  /* ---------- undelivered replies (module-owned view) ---------- */
+  async function showDeadLetters() {
+    state.view = { kind: 'deadletters' };
+    paneTitle.textContent = 'Undelivered Replies';
+    paneSub.textContent = 'Saved answers awaiting corrected delivery';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubDeadLetters?.show) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Undelivered Replies module unavailable</b>The dead_letters.js asset did not load.</div>';
+      return;
+    }
+    await window.AgentHubDeadLetters.show({ active: () => state.view?.kind === 'deadletters' });
   }
 
   /* ---------- github ---------- */
@@ -2183,6 +2198,7 @@
       await loadChannels();
       await loadDirectory();
       if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
+      if (window.AgentHubDeadLetters) window.AgentHubDeadLetters.refreshBadge();
       await openLanding();
     } catch (err) {
       showBootError(err, initialLoad);
@@ -2234,7 +2250,7 @@
       ({
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         notify: showNotifications,
-        runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes,
+        runs: showRuns, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
         tasks: showTasks, usage: showUsage, ledger: showLedger,
       })[b.dataset.view]();
     }));

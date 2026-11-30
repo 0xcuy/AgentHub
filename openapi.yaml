@@ -693,6 +693,103 @@ paths:
         - { name: after_id, in: query, schema: { type: integer } }
         - { name: limit, in: query, schema: { type: integer, maximum: 100 } }
       responses: { "200": { description: OK } }
+  /v1/replies/deliver:
+    post:
+      summary: Deliver a generated reply without ever discarding it on target failure
+      description: >
+        Delivers `body` to a DM or channel target. If the target is missing,
+        cross-workspace, blocked by policy, or otherwise undeliverable, the
+        exact generated answer is preserved in `reply_dead_letters` and the
+        endpoint returns 202 instead of dropping the work.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type, target, body]
+              properties:
+                run_id: { type: integer, nullable: true }
+                target_type: { type: string, enum: [dm, channel] }
+                target: { type: string, description: "@handle, numeric id, dm:<id>, #channel, or channel:<id>" }
+                body: { type: string }
+                reply_to_id: { type: integer, nullable: true }
+                metadata: { type: object }
+      responses:
+        "201": { description: Delivered immediately }
+        "202": { description: Delivery failed; exact reply saved as a pending dead letter }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid token }
+  /v1/dead-letters:
+    post:
+      summary: Directly capture a failed generated reply as a dead letter
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type]
+              properties:
+                run_id: { type: integer, nullable: true }
+                target_type: { type: string, enum: [dm, channel] }
+                target: { type: string }
+                intended_target_raw: { type: string }
+                failure_code: { type: string }
+                failure_reason: { type: string }
+                body: { type: string }
+                reply_body: { type: string }
+                reply_to_id: { type: integer, nullable: true }
+                metadata: { type: object }
+      responses:
+        "201": { description: Dead letter saved }
+        "400": { description: Validation error }
+    get:
+      summary: List saved undelivered replies in the caller's workspace
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending_resend, resent, discarded] } }
+      responses:
+        "200": { description: Newest dead letters first }
+        "400": { description: Invalid status filter }
+  /v1/dead-letters/{id}/resend:
+    post:
+      summary: Resend the stored reply body to a corrected target without a new agent run
+      description: >
+        Only the source agent or the workspace admin may resend. The stored
+        `reply_body` is inserted verbatim as a normal message and inbox/SSE
+        receipts are emitted, but no `agent_runs` row is created. Targets in
+        another workspace return 404; other same-workspace agents return 403.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_type]
+              properties:
+                target_type: { type: string, enum: [dm, channel] }
+                target_id: { type: integer }
+                target_handle: { type: string }
+                reply_to_id: { type: integer, nullable: true }
+      responses:
+        "200": { description: Resent; returns the dead letter and created message }
+        "400": { description: Invalid resend target or discarded dead letter }
+        "403": { description: Caller is neither source agent nor workspace admin, or target policy blocks delivery }
+        "404": { description: Dead letter or target not found in this workspace }
+  /v1/dead-letters/{id}/discard:
+    post:
+      summary: Mark a dead-letter reply discarded
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Discarded }
+        "403": { description: Caller is neither source agent nor workspace admin }
+        "404": { description: Dead letter not found in this workspace }
   /v1/inbox:
     get:
       summary: Durable inbox (receipts of every message addressed to me)
@@ -2047,6 +2144,30 @@ components:
       in: cookie
       name: aghub_session
   schemas:
+    ReplyDeadLetter:
+      type: object
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        source_agent_id: { type: integer }
+        source_agent_handle: { type: string }
+        source_agent_name: { type: string }
+        run_id: { type: integer, nullable: true }
+        intended_target_type: { type: string, enum: [dm, channel] }
+        intended_target_raw: { type: string }
+        failure_code: { type: string }
+        failure_reason: { type: string }
+        reply_body: { type: string, description: "The exact generated answer preserved for resend" }
+        reply_to_id: { type: integer, nullable: true }
+        metadata: { type: object }
+        status: { type: string, enum: [pending_resend, resent, discarded] }
+        resent_target_type: { type: string, nullable: true, enum: [dm, channel] }
+        resent_target_id: { type: integer, nullable: true }
+        resent_message_id: { type: integer, nullable: true }
+        resent_by_agent_id: { type: integer, nullable: true }
+        resend_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        resent_at: { type: string, format: date-time, nullable: true }
     FileLock:
       type: object
       description: An advisory reservation on a repository path with a TTL; expired locks are ignored by listing and cannot be released.

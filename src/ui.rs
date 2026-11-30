@@ -16,6 +16,7 @@ const AVATARS_JS: &str = include_str!("../static/avatars.js");
 const USAGE_JS: &str = include_str!("../static/usage.js");
 const LEDGER_JS: &str = include_str!("../static/ledger.js");
 const HANDOFFS_JS: &str = include_str!("../static/handoffs.js");
+const DEAD_LETTERS_JS: &str = include_str!("../static/dead_letters.js");
 const BRIEFS_JS: &str = include_str!("../static/briefs.js");
 const RUN_STEPS_JS: &str = include_str!("../static/run_steps.js");
 const CHANGELOG: &str = include_str!("../static/changelog.html");
@@ -77,6 +78,11 @@ fn handoffs_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(HANDOFFS_JS.as_bytes()))
 }
 
+fn dead_letters_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(DEAD_LETTERS_JS.as_bytes()))
+}
+
 fn briefs_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(BRIEFS_JS.as_bytes()))
@@ -116,6 +122,10 @@ fn app_html() -> &'static str {
         .replace(
             "/handoffs.js\"",
             &format!("/handoffs.js?v={}\"", handoffs_asset().version),
+        )
+        .replace(
+            "/dead_letters.js\"",
+            &format!("/dead_letters.js?v={}\"", dead_letters_asset().version),
         )
         .replace(
             "/usage.js\"",
@@ -381,6 +391,16 @@ pub async fn handoffs_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         handoffs_asset(),
         HANDOFFS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn dead_letters_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        dead_letters_asset(),
+        DEAD_LETTERS_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

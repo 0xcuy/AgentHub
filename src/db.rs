@@ -95,6 +95,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../migrations/0033_personal_notifications.sql"),
     ),
     (
+        "0034_reply_dead_letters",
+        include_str!("../migrations/0034_reply_dead_letters.sql"),
+    ),
+    (
         "0035_run_step_receipts",
         include_str!("../migrations/0035_run_step_receipts.sql"),
     ),

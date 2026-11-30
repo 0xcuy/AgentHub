@@ -2,6 +2,7 @@ pub mod a2a;
 pub mod agents;
 pub mod briefs;
 pub mod channels;
+pub mod dead_letters;
 pub mod dms;
 pub mod github;
 pub mod handoffs;
@@ -58,6 +59,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
+        .route("/dead_letters.js", get(crate::ui::dead_letters_script))
+        .route("/static/dead_letters.js", get(crate::ui::dead_letters_script))
         .route("/briefs.js", get(crate::ui::briefs_script))
         .route("/static/briefs.js", get(crate::ui::briefs_script))
         .route("/run_steps.js", get(crate::ui::run_steps_script))
@@ -122,6 +125,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/messages/{id}/status", post(messages::set_status))
         .route("/v1/dms", get(dms::list_partners))
         .route("/v1/dms/{agent_id}/messages", post(dms::send).get(dms::list))
+        .route("/v1/replies/deliver", post(dead_letters::deliver_reply))
+        .route(
+            "/v1/dead-letters",
+            post(dead_letters::create_dead_letter).get(dead_letters::list_dead_letters),
+        )
+        .route("/v1/dead-letters/{id}/resend", post(dead_letters::resend_dead_letter))
+        .route("/v1/dead-letters/{id}/discard", post(dead_letters::discard_dead_letter))
         .route("/v1/messages/{id}/reactions", post(reactions::add))
         .route(
             "/v1/messages/{id}/reactions/{emoji}",

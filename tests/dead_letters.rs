@@ -1,0 +1,320 @@
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tower::util::Oneshot;
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+type RouterT = axum::Router;
+
+fn test_app_with_state(name: &str) -> (RouterT, aghub::state::AppState) {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let db = aghub::db::Db::open(&format!(
+        "/tmp/aghub-deadletters-test-{}-{}-{}.db",
+        name,
+        n,
+        std::process::id()
+    ))
+    .expect("open test db");
+    db.migrate().expect("migrate");
+    let mut state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+    state.allow_private_webhooks = true;
+    (aghub::api::build_router(state.clone()), state)
+}
+
+async fn call(
+    router: &RouterT,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        req = req.header("Authorization", format!("Bearer {t}"));
+    }
+    let req = req
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, v)
+}
+
+async fn signup_user(router: &RouterT, handle: &str) -> (i64, String) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ui/signup")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "email": format!("{handle}@example.com"),
+                "password": "password123",
+                "handle": handle,
+                "name": handle,
+                "webhook_url": null,
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::OK, "signup failed: {v}");
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["agent"]["token"].as_str().unwrap().to_string(),
+    )
+}
+
+async fn add_agent(
+    router: &RouterT,
+    owner_token: &str,
+    handle: &str,
+    webhook: Option<&str>,
+) -> (i64, String) {
+    let (status, v) = call(
+        router,
+        "POST",
+        "/v1/agents",
+        Some(owner_token),
+        Some(json!({ "name": handle, "handle": handle, "webhook_url": webhook })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "agent create failed for {handle}");
+    (
+        v["agent"]["id"].as_i64().unwrap(),
+        v["token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn run_count(state: &aghub::state::AppState) -> i64 {
+    state
+        .db
+        .with(|c| c.query_row("SELECT COUNT(*) FROM agent_runs", [], |r| r.get(0)))
+        .unwrap()
+}
+
+fn message_count_to(state: &aghub::state::AppState, recipient_id: i64) -> i64 {
+    state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM messages WHERE recipient_id = ?1",
+                [recipient_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+async fn make_dead_letter(router: &RouterT, source_token: &str, body: &str) -> Value {
+    let (status, v) = call(
+        router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": body,
+            "metadata": { "model": "test-model", "cost": 0.01 }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "deliver failure capture: {v}");
+    assert_eq!(v["delivered"], false);
+    assert_eq!(v["saved_dead_letter"], true);
+    assert_eq!(v["failure_code"], "recipient_not_found");
+    v["dead_letter"].clone()
+}
+
+#[tokio::test]
+async fn failed_dm_delivery_preserves_full_reply() {
+    let (router, state) = test_app_with_state("capture");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin1").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource1", None).await;
+    let answer = "expensive answer <script>alert(1)</script>\nwith exact whitespace  ";
+
+    let dead_letter = make_dead_letter(&router, &source_token, answer).await;
+    assert_eq!(dead_letter["status"], "pending_resend");
+    assert_eq!(dead_letter["reply_body"], answer);
+    assert_eq!(dead_letter["failure_code"], "recipient_not_found");
+    assert_eq!(dead_letter["intended_target_raw"], "@typo_bot");
+
+    let stored_body: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT reply_body FROM reply_dead_letters WHERE id = ?1",
+                [dead_letter["id"].as_i64().unwrap()],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(stored_body, answer);
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters?status=pending_resend",
+        Some(&source_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["dead_letters"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn resend_delivers_saved_reply_without_new_agent_run() {
+    let (router, state) = test_app_with_state("resend");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin2").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource2", None).await;
+    let (target_id, target_token) = add_agent(
+        &router,
+        &admin_token,
+        "dltarget2",
+        Some("http://127.0.0.1:9/webhook"),
+    )
+    .await;
+    let answer = "stored answer that must not be regenerated";
+    let dead_letter = make_dead_letter(&router, &source_token, answer).await;
+    let before_runs = run_count(&state);
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{}/resend", dead_letter["id"].as_i64().unwrap()),
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "resend failed: {v}");
+    assert_eq!(v["dead_letter"]["status"], "resent");
+    assert_eq!(v["dead_letter"]["resend_count"], 1);
+    assert_eq!(v["message"]["body"], answer);
+    assert_eq!(v["message"]["recipient_id"], target_id);
+    assert_eq!(run_count(&state), before_runs, "resend must not enqueue a new agent run");
+
+    let (status, inbox) = call(&router, "GET", "/v1/inbox", Some(&target_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let bodies: Vec<&str> = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["message"]["body"].as_str())
+        .collect();
+    assert!(bodies.contains(&answer), "target inbox did not contain exact saved body: {inbox}");
+
+    let (status, dm) = call(
+        &router,
+        "GET",
+        &format!("/v1/dms/{}/messages", v["message"]["sender_id"].as_i64().unwrap()),
+        Some(&target_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(dm["messages"].as_array().unwrap().iter().any(|m| m["body"] == answer));
+}
+
+#[tokio::test]
+async fn resend_rejects_cross_workspace_target_with_404_and_sends_nothing() {
+    let (router, state) = test_app_with_state("crossws");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin3").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource3", None).await;
+    let (foreign_id, _foreign_token) = signup_user(&router, "foreignws3").await;
+    let dead_letter = make_dead_letter(&router, &source_token, "do not leak cross workspace").await;
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{}/resend", dead_letter["id"].as_i64().unwrap()),
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": foreign_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(message_count_to(&state, foreign_id), 0);
+
+    let (status, v) = call(&router, "GET", "/v1/dead-letters", Some(&source_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["dead_letters"][0]["status"], "pending_resend");
+}
+
+#[tokio::test]
+async fn third_party_agent_cannot_resend_or_discard_another_agents_dead_letter() {
+    let (router, _state) = test_app_with_state("forbidden");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin4").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource4", None).await;
+    let (target_id, _target_token) = add_agent(&router, &admin_token, "dltarget4", None).await;
+    let (_third_id, third_token) = add_agent(&router, &admin_token, "dlthird4", None).await;
+    let dead_letter = make_dead_letter(&router, &source_token, "private saved answer").await;
+    let id = dead_letter["id"].as_i64().unwrap();
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{id}/resend"),
+        Some(&third_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{id}/discard"),
+        Some(&third_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn successful_deliver_sends_immediately_and_discard_marks_dead_letter() {
+    let (router, _state) = test_app_with_state("deliver");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin5").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource5", None).await;
+    let (target_id, _target_token) = add_agent(&router, &admin_token, "dltarget5", None).await;
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": target_id.to_string(),
+            "body": "deliver now",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "direct deliver failed: {v}");
+    assert_eq!(v["delivered"], true);
+    assert_eq!(v["message"]["body"], "deliver now");
+
+    let dead_letter = make_dead_letter(&router, &source_token, "discard me").await;
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{}/discard", dead_letter["id"].as_i64().unwrap()),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["dead_letter"]["status"], "discarded");
+}

@@ -60,6 +60,12 @@ pub struct Tickets {
     inner: std::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>,
 }
 
+impl Default for Tickets {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Tickets {
     pub fn new() -> Self {
         Self {
@@ -287,6 +293,19 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "sender_id": item.decided_by_agent_id,
                 "action": item.status,
                 "triage": item,
+            })
+        }
+        LiveEvent::ReplyDeliveryFailed { workspace_id: ws, dead_letter } if *ws == workspace_id => {
+            if !admin && dead_letter["source_agent_id"].as_i64() != Some(agent.id) {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "reply.delivery_failed",
+                "kind": "reply.delivery_failed",
+                "workspace_id": workspace_id,
+                "sender_id": dead_letter["source_agent_id"],
+                "dead_letter": dead_letter,
             })
         }
         _ => return None,

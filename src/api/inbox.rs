@@ -226,6 +226,13 @@ pub async fn stream(
                     None
                 }
             }
+                LiveEvent::ReplyDeliveryFailed { workspace_id: ws, dead_letter } => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "reply.delivery_failed", "dead_letter": dead_letter }).to_string())
+                } else {
+                    None
+                }
+            }
                 _ => None, // task/approval events: inbox stream ignores them
             },
             Err(_) => None, // sender lagged; the replay above covers the gap
