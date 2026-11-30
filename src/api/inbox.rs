@@ -207,6 +207,18 @@ pub async fn stream(
                     None
                 }
             }
+                LiveEvent::HandoffItemUpdated { workspace_id: ws, handoff_id, item, progress } => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({
+                        "type": "handoff.item_updated",
+                        "handoff_id": handoff_id,
+                        "item": item,
+                        "progress": progress,
+                    }).to_string())
+                } else {
+                    None
+                }
+            }
                 LiveEvent::ProofCard { workspace_id: ws, proof } => {
                 if ws == workspace_id {
                     Some(serde_json::json!({ "type": "proof_card", "proof": proof }).to_string())

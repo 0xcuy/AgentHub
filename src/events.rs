@@ -30,6 +30,14 @@ pub enum LiveEvent {
         workspace_id: i64,
         handoff: serde_json::Value,
     },
+    /// Workspace-wide handoff checklist item update notification.
+    #[serde(rename = "handoff.item_updated")]
+    HandoffItemUpdated {
+        workspace_id: i64,
+        handoff_id: i64,
+        item: serde_json::Value,
+        progress: serde_json::Value,
+    },
     /// Workspace-wide proof card create/review notification.
     ProofCard {
         workspace_id: i64,

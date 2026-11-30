@@ -106,6 +106,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0036_run_corrections",
         include_str!("../migrations/0036_run_corrections.sql"),
     ),
+    (
+        "0037_handoff_items",
+        include_str!("../migrations/0037_handoff_items.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];

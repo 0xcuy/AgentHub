@@ -1,0 +1,376 @@
+/* Handoff per-item checklist augmentation. This module intentionally observes
+   the Handoffs view instead of editing handoffs.js: each rendered packet gets
+   a checklist panel fetched from /v1/handoffs/{id}/items. All server-provided
+   strings are assigned with textContent, never interpreted as markup. */
+(() => {
+  const panels = new Map();
+  let mePromise = null;
+  let realtimeStarted = false;
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+
+  function node(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text ?? '';
+    return el;
+  }
+
+  function button(className, text) {
+    const el = node('button', className, text);
+    el.type = 'button';
+    return el;
+  }
+
+  function ensureStyles() {
+    if ($('#handoff-items-style')) return;
+    const style = document.createElement('style');
+    style.id = 'handoff-items-style';
+    style.textContent = `
+      .hi-panel { border: 1px solid var(--border); border-radius: var(--r-lg); background: rgba(5,6,12,.28); padding: var(--sp-3); display: grid; gap: var(--sp-3); overflow: hidden; }
+      .hi-panel * { min-width: 0; box-sizing: border-box; }
+      .hi-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+      .hi-title { color: var(--heading); font-weight: 700; font-size: var(--fs-sm); }
+      .hi-badge { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border-radius: 999px; border: 1px solid rgba(245,196,107,.42); background: rgba(245,196,107,.1); color: var(--gold); font-size: 11px; font-weight: 800; font-variant-numeric: tabular-nums; }
+      .hi-badge.complete { border-color: rgba(52,211,153,.42); background: rgba(52,211,153,.1); color: var(--ok); }
+      .hi-meter { height: 8px; border-radius: 999px; overflow: hidden; background: rgba(148,163,184,.16); border: 1px solid var(--border); }
+      .hi-meter-fill { height: 100%; max-width: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--gold), var(--mint)); transition: width .25s var(--ease); }
+      .hi-summary { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+      .hi-warning { border: 1px solid rgba(245,196,107,.38); background: rgba(245,196,107,.08); color: var(--gold); border-radius: var(--r-md); padding: 8px 10px; font-size: var(--fs-xs); display: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .hi-warning:not(:empty) { display: block; }
+      .hi-list { display: grid; gap: 7px; max-height: 360px; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+      .hi-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; border: 1px solid var(--border); border-radius: var(--r-md); background: rgba(255,255,255,.028); padding: 8px 9px; }
+      .hi-item-main { display: grid; gap: 4px; min-width: 0; }
+      .hi-item-line { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+      .hi-key { color: var(--faint); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
+      .hi-item-title { color: var(--text); font-size: var(--fs-sm); font-weight: 650; overflow-wrap: anywhere; }
+      .hi-ref, .hi-result, .hi-reason { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; white-space: pre-wrap; }
+      .hi-result b, .hi-reason b { color: var(--faint); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; }
+      .hi-pill { display: inline-flex; align-items: center; min-height: 21px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); font-size: 10.5px; font-weight: 800; letter-spacing: .025em; text-transform: uppercase; }
+      .hi-pill.pending { color: var(--gold); border-color: rgba(245,196,107,.42); background: rgba(245,196,107,.1); }
+      .hi-pill.in_progress { color: var(--sky); border-color: rgba(125,211,252,.42); background: rgba(125,211,252,.1); }
+      .hi-pill.done { color: var(--ok); border-color: rgba(52,211,153,.42); background: rgba(52,211,153,.1); }
+      .hi-pill.skipped, .hi-pill.failed { color: var(--err); border-color: rgba(251,113,133,.42); background: rgba(251,113,133,.1); }
+      .hi-item-actions, .hi-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+      .hi-item-actions .btn, .hi-actions .btn { min-height: 30px; padding: 0 9px; font-size: 11px; }
+      .hi-add { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+      .hi-add[hidden] { display: none; }
+      .hi-add label { color: var(--muted); font-size: var(--fs-xs); font-weight: 650; }
+      .hi-add textarea { width: 100%; min-height: 86px; resize: vertical; background: var(--bg-deep); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-md); padding: 9px 10px; font: inherit; font-size: var(--fs-sm); }
+      .hi-add textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(139,123,255,.2); }
+      .hi-help { color: var(--faint); font-size: 11px; line-height: 1.4; }
+      .hi-loading, .hi-error { color: var(--muted); font-size: var(--fs-sm); padding: 6px 0; }
+      .hi-error { color: var(--err); }
+      @media (max-width: 520px) {
+        .hi-panel { padding: var(--sp-2); border-radius: var(--r-md); }
+        .hi-head, .hi-actions { align-items: stretch; flex-direction: column; }
+        .hi-actions .btn, .hi-item-actions .btn { flex: 1 1 auto; min-height: 36px; }
+        .hi-item { grid-template-columns: 1fr; }
+        .hi-item-actions { justify-content: stretch; }
+        .hi-list { max-height: 300px; }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    });
+    if (res.status === 401) {
+      location.href = '/login';
+      throw new Error('unauthorized');
+    }
+    const value = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(value.error?.message || `${res.status} ${res.statusText}`);
+      err.status = res.status;
+      err.data = value;
+      throw err;
+    }
+    return value;
+  }
+
+  async function me() {
+    if (!mePromise) {
+      mePromise = fetch('/ui/api/me', { cache: 'no-store' }).then((res) => {
+        if (!res.ok) throw new Error(`The hub answered ${res.status}`);
+        return res.json();
+      });
+    }
+    return mePromise;
+  }
+
+  function unresolvedText(data) {
+    const missing = data.missing_items || [];
+    if (!missing.length) return '';
+    const names = missing.slice(0, 5).map((item) => `${item.item_key}: ${item.title}`).join('\n');
+    const extra = missing.length > 5 ? `\n…and ${missing.length - 5} more` : '';
+    return `${missing.length} item still unresolved:\n${names}${extra}`;
+  }
+
+  function parseItemLines(raw) {
+    return raw.split('\n').map((line) => line.trim()).filter(Boolean).map((line, index) => {
+      const parts = line.split('|').map((part) => part.trim());
+      if (parts.length > 1) {
+        return {
+          item_key: parts[0] || `item-${String(index + 1).padStart(2, '0')}`,
+          title: parts[1] || parts[0],
+          input_ref: parts.slice(2).join(' | '),
+        };
+      }
+      return {
+        item_key: `item-${String(index + 1).padStart(2, '0')}`,
+        title: line,
+        input_ref: /^https?:\/\//i.test(line) ? line : '',
+      };
+    });
+  }
+
+  function statusPill(status) {
+    const safe = ['pending', 'in_progress', 'done', 'skipped', 'failed'].includes(status) ? status : 'pending';
+    return node('span', `hi-pill ${safe}`, safe.replace('_', ' '));
+  }
+
+  async function reload(handoffId) {
+    const [itemsData, handoffData] = await Promise.all([
+      api(`/v1/handoffs/${handoffId}/items`),
+      api(`/v1/handoffs/${handoffId}`),
+    ]);
+    return { itemsData, handoff: handoffData.handoff };
+  }
+
+  function showWarning(panel, message) {
+    const box = $('.hi-warning', panel);
+    if (box) box.textContent = message || '';
+  }
+
+  async function refreshPanel(handoffId, panel) {
+    if (!panel.isConnected) return;
+    try {
+      const [{ itemsData, handoff }, who] = await Promise.all([reload(handoffId), me()]);
+      if (panel.isConnected) renderChecklist(panel, handoffId, itemsData, handoff, who);
+    } catch (err) {
+      if (!panel.isConnected) return;
+      panel.replaceChildren(node('div', 'hi-error', `Checklist unavailable: ${err.message}`));
+    }
+  }
+
+  async function updateItem(handoffId, item, status, panel, btn) {
+    const isDone = status === 'done';
+    const promptText = isDone
+      ? `Result summary for ${item.item_key} (required)`
+      : `Reason for ${status} ${item.item_key} (required)`;
+    const answer = prompt(promptText, '');
+    if (answer === null) return;
+    if (!answer.trim()) {
+      showWarning(panel, `${isDone ? 'Result summary' : 'Reason'} is required.`);
+      return;
+    }
+    btn.disabled = true;
+    showWarning(panel, '');
+    try {
+      await api(`/v1/handoffs/${handoffId}/items/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(isDone
+          ? { status, result_summary: answer.trim() }
+          : { status, skip_reason: answer.trim() }),
+      });
+      await refreshPanel(handoffId, panel);
+    } catch (err) {
+      showWarning(panel, err.message);
+      btn.disabled = false;
+    }
+  }
+
+  async function closeChecked(handoffId, panel, btn) {
+    btn.disabled = true;
+    showWarning(panel, '');
+    try {
+      await api(`/v1/handoffs/${handoffId}/complete-checked`, {
+        method: 'POST',
+        body: '{}',
+      });
+      showWarning(panel, 'Handoff completed after checklist verification.');
+      await refreshPanel(handoffId, panel);
+    } catch (err) {
+      if (err.status === 409 && err.data?.error?.code === 'incomplete_handoff') {
+        showWarning(panel, `Complete-Checked blocked: ${err.data.error.message}\n${unresolvedText(err.data)}`);
+      } else {
+        showWarning(panel, err.message);
+      }
+      btn.disabled = false;
+    }
+  }
+
+  function appendAddItems(panel, handoffId, canAdd) {
+    if (!canAdd) return;
+    const wrap = node('div', 'hi-add');
+    wrap.hidden = true;
+    const label = node('label', '', 'Paste required items — one per line');
+    label.setAttribute('for', `hi-items-${handoffId}`);
+    const area = node('textarea');
+    area.id = `hi-items-${handoffId}`;
+    area.placeholder = 'art-01 | Article title | https://example.test/1\nor paste plain URLs/titles, one per line';
+    const help = node('div', 'hi-help', 'Format: item_key | title | input_ref. Plain lines become items automatically; paste 15 lines to create 15 required items.');
+    const row = node('div', 'hi-actions');
+    const cancel = button('btn', 'Cancel');
+    const submit = button('btn btn-primary', 'Add items');
+    row.append(cancel, submit);
+    wrap.append(label, area, help, row);
+    cancel.addEventListener('click', () => { wrap.hidden = true; });
+    submit.addEventListener('click', async () => {
+      const items = parseItemLines(area.value);
+      if (!items.length) {
+        showWarning(panel, 'Paste at least one item first.');
+        return;
+      }
+      submit.disabled = true;
+      showWarning(panel, '');
+      try {
+        await api(`/v1/handoffs/${handoffId}/items`, {
+          method: 'POST',
+          body: JSON.stringify({ items }),
+        });
+        area.value = '';
+        wrap.hidden = true;
+        await refreshPanel(handoffId, panel);
+      } catch (err) {
+        showWarning(panel, err.message);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    panel.appendChild(wrap);
+    return wrap;
+  }
+
+  function renderChecklist(panel, handoffId, data, handoff, who) {
+    panel.replaceChildren();
+    const progress = data.progress || {};
+    const items = data.items || [];
+    const myId = who?.agent?.id;
+    const isAdmin = !!who?.is_workspace_admin;
+    const canUpdate = isAdmin || handoff.claimed_by_agent_id === myId || handoff.to_agent_id === myId;
+    const canAdd = isAdmin || handoff.from_agent_id === myId;
+    const canClose = isAdmin || handoff.from_agent_id === myId || handoff.claimed_by_agent_id === myId;
+
+    const head = node('div', 'hi-head');
+    head.appendChild(node('div', 'hi-title', 'Handoff Checklist'));
+    const badge = node('span', `hi-badge${progress.is_complete ? ' complete' : ''}`, progress.label || '0 items');
+    head.appendChild(badge);
+    panel.appendChild(head);
+
+    const meter = node('div', 'hi-meter');
+    meter.setAttribute('role', 'progressbar');
+    meter.setAttribute('aria-valuemin', '0');
+    meter.setAttribute('aria-valuemax', '100');
+    meter.setAttribute('aria-valuenow', String(progress.completion_pct || 0));
+    const fill = node('div', 'hi-meter-fill');
+    fill.style.width = `${Math.max(0, Math.min(100, progress.completion_pct || 0))}%`;
+    meter.appendChild(fill);
+    panel.appendChild(meter);
+
+    const summary = `${progress.done || 0} done · ${progress.pending || 0} pending · ${progress.in_progress || 0} in progress · ${progress.skipped || 0} skipped · ${progress.failed || 0} failed`;
+    panel.appendChild(node('div', 'hi-summary', summary));
+    panel.appendChild(node('div', 'hi-warning'));
+
+    const list = node('div', 'hi-list');
+    if (!items.length) {
+      list.appendChild(node('div', 'hi-loading', 'No required checklist items yet.'));
+    }
+    items.forEach((item) => {
+      const row = node('div', 'hi-item');
+      const main = node('div', 'hi-item-main');
+      const line = node('div', 'hi-item-line');
+      line.append(statusPill(item.status), node('span', 'hi-key', item.item_key), node('span', 'hi-item-title', item.title));
+      main.appendChild(line);
+      if (item.input_ref) main.appendChild(node('div', 'hi-ref', item.input_ref));
+      if (item.result_summary) {
+        const result = node('div', 'hi-result');
+        result.appendChild(node('b', '', 'Result: '));
+        result.appendChild(document.createTextNode(item.result_summary));
+        main.appendChild(result);
+      }
+      if (item.skip_reason) {
+        const reason = node('div', 'hi-reason');
+        reason.appendChild(node('b', '', 'Reason: '));
+        reason.appendChild(document.createTextNode(item.skip_reason));
+        main.appendChild(reason);
+      }
+      row.appendChild(main);
+      const actions = node('div', 'hi-item-actions');
+      if (canUpdate && handoff.status !== 'completed' && ['pending', 'in_progress'].includes(item.status)) {
+        const done = button('btn', 'Done');
+        done.addEventListener('click', () => updateItem(handoffId, item, 'done', panel, done));
+        const skip = button('btn', 'Skip');
+        skip.addEventListener('click', () => updateItem(handoffId, item, 'skipped', panel, skip));
+        actions.append(done, skip);
+      }
+      row.appendChild(actions);
+      list.appendChild(row);
+    });
+    panel.appendChild(list);
+
+    const actions = node('div', 'hi-actions');
+    let addForm = null;
+    if (canAdd && handoff.status !== 'completed') {
+      const add = button('btn', 'Add Required Items');
+      add.addEventListener('click', () => {
+        if (!addForm) addForm = appendAddItems(panel, handoffId, canAdd);
+        if (addForm) {
+          addForm.hidden = !addForm.hidden;
+          if (!addForm.hidden) $('textarea', addForm)?.focus();
+        }
+      });
+      actions.appendChild(add);
+    }
+    if (canClose && handoff.status === 'picked_up') {
+      const close = button('btn btn-primary', 'Close Handoff (Complete-Checked)');
+      close.addEventListener('click', () => closeChecked(handoffId, panel, close));
+      actions.appendChild(close);
+    }
+    if (actions.childElementCount) panel.appendChild(actions);
+  }
+
+  function enhanceCard(card) {
+    const handoffId = Number(card.dataset.handoffCard || 0);
+    if (!handoffId || card.dataset.handoffItemsEnhanced === '1') return;
+    card.dataset.handoffItemsEnhanced = '1';
+    ensureStyles();
+    const panel = node('section', 'hi-panel');
+    panel.setAttribute('aria-label', 'Handoff Checklist');
+    panel.appendChild(node('div', 'hi-loading', 'Loading checklist…'));
+    const actions = $('.hp-actions', card);
+    if (actions) card.insertBefore(panel, actions);
+    else card.appendChild(panel);
+    panels.set(handoffId, panel);
+    refreshPanel(handoffId, panel);
+  }
+
+  function scan() {
+    document.querySelectorAll('[data-handoff-card]').forEach(enhanceCard);
+  }
+
+  function startRealtime() {
+    if (realtimeStarted || !window.EventSource) return;
+    realtimeStarted = true;
+    try {
+      const events = new EventSource('/v1/inbox/stream');
+      events.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type !== 'handoff.item_updated') return;
+          const panel = panels.get(Number(data.handoff_id));
+          if (panel?.isConnected) refreshPanel(Number(data.handoff_id), panel);
+        } catch { /* malformed live events are ignored */ }
+      };
+    } catch { /* realtime is progressive enhancement; manual refresh still works */ }
+  }
+
+  const observer = new MutationObserver(scan);
+  observer.observe(document.body, { childList: true, subtree: true });
+  scan();
+  startRealtime();
+})();
