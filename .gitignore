@@ -4,3 +4,7 @@
 *.db-shm
 .env
 .env.*
+.mlai/
+.vibe/
+vibe-run-*/
+vibe-redeploy*/

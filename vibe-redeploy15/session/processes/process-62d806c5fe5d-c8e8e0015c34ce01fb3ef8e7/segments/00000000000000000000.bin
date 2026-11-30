@@ -1,6 +1,0 @@
-[1m[92m   Compiling[0m aghub v0.1.0 (/root/agenthub-deploy)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 10.83s
-
-real	0m10.881s
-user	0m37.334s
-sys	0m2.029s
