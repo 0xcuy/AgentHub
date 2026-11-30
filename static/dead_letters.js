@@ -404,7 +404,16 @@
     const missing = [];
     let afterId = null;
     let totalCount = state.totalCount;
-    let foundBoundary = boundary === undefined;
+    if (boundary === undefined) {
+      const params = new URLSearchParams({ status: state.status, limit: '100' });
+      const v = await api(`/v1/dead-letters?${params.toString()}`, { cache: 'no-store' });
+      return {
+        missing: v.dead_letters || [],
+        totalCount: Number(v.total_count ?? 0),
+        nextAfterId: v.next_after_id ?? null,
+      };
+    }
+    let foundBoundary = false;
     // Workspace quota caps pending rows at 1000; ten 100-row pages are a full sync.
     for (let pageNo = 0; pageNo < 10 && !foundBoundary; pageNo += 1) {
       const params = new URLSearchParams({ status: state.status, limit: '100' });
@@ -421,16 +430,21 @@
       if (!v.next_after_id) break;
       afterId = v.next_after_id;
     }
-    return { missing, totalCount };
+    return { missing, totalCount, nextAfterId: undefined };
   }
 
   async function applyLiveDeadLetter(deadLetter) {
+    if (!activeFn() || deadLetter.status !== state.status) return;
     try {
       const [, sync] = await Promise.all([loadReferenceData(), fetchMissingDeadLetters()]);
       if (!activeFn() || deadLetter.status !== state.status) return;
       if (sync.missing.length === 0) return;
       state.items = sync.missing.concat(state.items);
       state.totalCount = sync.totalCount;
+      if (sync.nextAfterId !== undefined) {
+        state.afterId = sync.nextAfterId;
+        state.hasMore = sync.nextAfterId !== null;
+      }
       renderPreservingSelections();
     } catch {
       // The badge still reflects the server count; the manual Refresh button
@@ -441,7 +455,7 @@
   function refresh(data) {
     refreshBadge();
     const deadLetter = data?.dead_letter;
-    if (!deadLetter) return;
+    if (!deadLetter || !activeFn()) return;
     liveRefreshQueue = liveRefreshQueue.then(() => applyLiveDeadLetter(deadLetter));
   }
 
