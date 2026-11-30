@@ -124,7 +124,17 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
 pub fn wake_id(ev: &Value) -> Option<u64> {
     let id = ev["id"].as_u64()?;
     let ty = ev["type"].as_str()?;
-    if !matches!(ty, "dm" | "mention" | "channel_message" | "inbox_message" | "task" | "approval") {
+    if !matches!(
+        ty,
+        "dm"
+            | "mention"
+            | "channel_message"
+            | "inbox_message"
+            | "task"
+            | "approval"
+            | "run.correction_queued"
+            | "run.correction_applied"
+    ) {
         return None;
     }
     if matches!(ty, "dm" | "mention" | "channel_message" | "inbox_message") {

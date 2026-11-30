@@ -796,6 +796,14 @@ fn listen_trigger_dedups_and_loop_guards() {
         "message": { "body": "[agenthub] DM dari x: y" }
     });
     let task = json!({ "id": 9, "type": "task", "action": "created", "task": { "id": 1 } });
+    let correction_queued = json!({
+        "id": 10, "type": "run.correction_queued", "sender_id": 42,
+        "correction": { "id": 1, "run_id": 2 }
+    });
+    let correction_applied = json!({
+        "id": 11, "type": "run.correction_applied", "sender_id": 42,
+        "correction": { "id": 1, "run_id": 2 }
+    });
     let noid = json!({ "type": "task" });
 
     let mut seen = HashSet::new();
@@ -803,6 +811,14 @@ fn listen_trigger_dedups_and_loop_guards() {
     assert!(!listen::should_trigger(&dm, &mut seen), "same event never twice");
     assert!(!listen::should_trigger(&echo, &mut seen), "wake-prefixed body is the loop guard");
     assert!(listen::should_trigger(&task, &mut seen), "task events trigger");
+    assert!(
+        listen::should_trigger(&correction_queued, &mut seen),
+        "queued correction events trigger"
+    );
+    assert!(
+        listen::should_trigger(&correction_applied, &mut seen),
+        "applied correction events trigger"
+    );
     assert!(!listen::should_trigger(&noid, &mut seen), "events without an id are skipped");
     assert_eq!(listen::wake_id(&noid), None);
 }
