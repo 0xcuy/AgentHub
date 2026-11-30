@@ -568,7 +568,7 @@
             refreshBadge();
             if (viewOpen) refreshAll(false);
           } else if (data.type === 'reply.delivery_failed') {
-            window.AgentHubDeadLetters?.refresh?.();
+            window.AgentHubDeadLetters?.refresh?.(data);
           }
         } catch { /* malformed keepalive/data: polling remains authoritative */ }
       };

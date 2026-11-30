@@ -341,6 +341,21 @@
     refresh.addEventListener('click', () => reload());
   }
 
+
+  function renderPreservingSelections() {
+    const selections = new Map();
+    document.querySelectorAll('.dl-card').forEach((node) => {
+      const select = node.querySelector('.dl-target');
+      if (select?.value) selections.set(node.dataset.deadLetterId, select.value);
+    });
+    render();
+    document.querySelectorAll('.dl-card').forEach((node) => {
+      const value = selections.get(node.dataset.deadLetterId);
+      const select = node.querySelector('.dl-target');
+      if (value && select) select.value = value;
+    });
+  }
+
   async function reload() {
     const seq = ++showSeq;
     state.loading = true;
@@ -382,12 +397,15 @@
     await reload();
   }
 
-  function refresh() {
-    if (activeFn()) {
-      reload();
-    } else {
-      refreshBadge();
-    }
+  function refresh(data) {
+    refreshBadge();
+    if (!activeFn()) return;
+    const deadLetter = data?.dead_letter;
+    if (!deadLetter || deadLetter.status !== state.status) return;
+    if (state.items.some((item) => item.id === deadLetter.id)) return;
+    state.items.unshift(deadLetter);
+    state.totalCount += 1;
+    renderPreservingSelections();
   }
 
   window.AgentHubDeadLetters = { show, refreshBadge, refresh };
