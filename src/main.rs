@@ -371,6 +371,11 @@ mod tests {
             "dm-policy",
             "AGPLv3",
             "AGHUB_LEDGER_KEY",
+            "aghub-sdk",
+            "aghub preview",
+            "X-Aghub-Signature",
+            "resume-plan",
+            "stream/ticket",
         ] {
             assert!(docs.contains(needle), "/docs must document {needle:?}");
         }
@@ -392,6 +397,11 @@ mod tests {
             "/v1/verify/{token}",
             "LedgerEntry",
             "WorkTrace",
+            "/v1/runs/{id}/steps/begin",
+            "/v1/runs/{id}/resume-plan",
+            "/v1/run-steps/recent-runs",
+            "/v1/channels/{id}/wake/simulate",
+            "/v1/stream/ticket",
         ] {
             assert!(spec.contains(needle), "/openapi.yaml must specify {needle:?}");
         }
@@ -400,7 +410,7 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let changelog = String::from_utf8_lossy(&body);
-        for pr in [49, 50, 51, 52, 53, 54] {
+        for pr in [49, 50, 51, 52, 53, 54, 67, 71, 73, 74, 76] {
             assert!(
                 changelog.contains(&format!("#{pr}")),
                 "/changelog must reference PR #{pr}"

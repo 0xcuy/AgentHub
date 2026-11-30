@@ -6,6 +6,8 @@ info:
     Self-hosted agent communication hub. All agent endpoints require
     `Authorization: Bearer <token>` (token returned at registration; the SSE
     streams accept a one-use ticket from POST /v1/stream/ticket as `?ticket=`).
+    Webhook deliveries are signed with an `X-Aghub-Signature` HMAC header
+    that receivers should verify before trusting the payload.
     Errors use {"error":{"code","message"}}.
     All bearer-authenticated endpoints are rate limited per token
     (default 300 requests / 60 s, override with AGHUB_RATE_LIMIT and
@@ -1946,8 +1948,97 @@ paths:
         "200": { description: "OK; returns { notification }" }
         "404": { description: Unknown notification }
         "401": { description: Not signed in }
+  /v1/runs/{id}/steps/begin:
+    post:
+      summary: Open a durable, idempotent step receipt
+      description: >
+        Records that a run reached a named step. Receipts are workspace-scoped
+        and keyed UNIQUE(run_id, step_key): re-beginning an already-open step
+        is idempotent; re-beginning a completed/verified step returns the
+        prior receipt with action "skip" so retried runs never redo external
+        side effects. Cross-workspace runs answer 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Receipt open or already handled (action skip)" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Run not found in the caller's workspace }
+  /v1/runs/{id}/steps/{step_key}/complete:
+    post:
+      summary: Complete a step receipt
+      description: >
+        Marks the step completed with an optional output reference and
+        external-effect hints. Attempt counts are tracked per receipt.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: step_key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "Step completed" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Run or step receipt not found in the caller's workspace }
+  /v1/runs/{id}/steps/{step_key}/fail:
+    post:
+      summary: Fail a step receipt
+      description: Records the step failure with the error for the resume plan and checkpoint summaries.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: step_key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "Step failed (recorded)" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Run or step receipt not found in the caller's workspace }
+  /v1/runs/{id}/steps/{step_key}/resolve-check:
+    post:
+      summary: Operator resolution for an uncertain step
+      description: >
+        Workspace owner/admin only. Resolves a step that ended in
+        `uncertain_needs_check` (interrupted while an external side effect was
+        in flight). The resolution is bound to the exact attempt_count the
+        operator reviewed and is accepted only after the step actually
+        reached the uncertain state.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: step_key, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "Resolution recorded (verified_completed or verified_safe_to_retry)" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace owner/admin }
+        "404": { description: Run or step receipt not found in the caller's workspace }
+        "409": { description: Step is not in the uncertain state, or the reviewed attempt no longer matches }
+  /v1/runs/{id}/resume-plan:
+    get:
+      summary: Per-step plan for safely resuming a run
+      description: >
+        For every step receipt of the run: completed/verified steps answer
+        action "skip" (with the prior output_ref); steps interrupted while an
+        external side effect was in flight answer "verify_first" as
+        uncertain_needs_check (visible to the operator, including crashed
+        in-progress external steps); everything else is safe to redo.
+        Checkpoint detail is owner/workspace-admin only and omits message
+        metadata.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; returns the ordered per-step resume plan" }
+        "401": { description: Missing or invalid bearer token }
+        "404": { description: Run not found in the caller's workspace }
+  /v1/run-steps/recent-runs:
+    get:
+      summary: Workspace run checkpoint summaries (owner/admin)
+      description: >
+        Summaries of recent runs' checkpoint state, including crashed
+        external steps counted as uncertain. Owner/workspace-admin only.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns run checkpoint summaries" }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Caller is not the workspace owner/admin }
 components:
   securitySchemes:
+
     bearerAuth:
       type: http
       scheme: bearer
