@@ -38,6 +38,7 @@ pub struct Login {
 }
 
 pub struct Session {
+    pub user_id: i64,
     pub email: String,
     pub agent: Agent,
 }
@@ -192,7 +193,7 @@ pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<S
     }
     state.db.try_with(|c| {
         let row = c.query_row(
-            "SELECT s.expires_at, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
+            "SELECT s.expires_at, u.id, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              JOIN agents a ON a.id = s.agent_id
@@ -201,15 +202,18 @@ pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<S
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    agent_from_row(2)(r)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    agent_from_row(3)(r)?,
                 ))
             },
         );
         match row {
-            Ok((expires_at, email, agent)) if expires_at > now_iso() => {
-                Ok(Some(Session { email, agent }))
-            }
+            Ok((expires_at, user_id, email, agent)) if expires_at > now_iso() => Ok(Some(Session {
+                user_id,
+                email,
+                agent,
+            })),
             Ok(_) => Ok(None), // expired; treat as signed out
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
