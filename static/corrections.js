@@ -331,11 +331,25 @@
     if (textarea) textarea.disabled = disabled;
   }
 
+  function clearRetargetedDraft() {
+    const textarea = $('#rc-instruction');
+    const msg = $('#rc-form-msg');
+    if (!textarea || !textarea.value.trim()) return;
+    textarea.value = '';
+    if (msg) {
+      msg.textContent = 'The previous run is no longer active. Draft cleared; review the new target before sending.';
+    }
+  }
+
   async function loadRuns() {
     const v = await api('/v1/run-corrections/active-runs?limit=100');
+    const previousRunId = state.selectedRunId;
     state.runs = v.runs ?? [];
     if (!state.runs.some((r) => String(r.id) === String(state.selectedRunId))) {
       state.selectedRunId = state.runs[0]?.id ?? null;
+      if (previousRunId && String(previousRunId) !== String(state.selectedRunId)) {
+        clearRetargetedDraft();
+      }
     }
   }
 
