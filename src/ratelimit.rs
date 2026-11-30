@@ -70,7 +70,13 @@ fn make_room(
 /// key length and avoids retaining email addresses in the throttle map.
 pub fn login_email_key(email: &str) -> String {
     let digest = Sha256::digest(email.as_bytes());
-    format!("email:{digest:x}")
+    format!(
+        "email:{}",
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
 }
 
 impl RateLimiter {
@@ -211,7 +217,8 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn bearer_digest(token: &str) -> String {
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn rate_limit_key(state: &crate::state::AppState, headers: &HeaderMap) -> String {

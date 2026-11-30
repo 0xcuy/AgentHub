@@ -338,7 +338,7 @@ async fn failed_audit_append_rolls_back_the_audited_action() {
 }
 #[tokio::test]
 async fn legacy_ledger_is_resealed_and_db_key_destroyed() {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::{Digest, Sha256};
     let hx = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     let (st, app) = app("legacy");

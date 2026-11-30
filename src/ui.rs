@@ -43,7 +43,8 @@ struct Asset {
 }
 
 fn identify(bytes: &[u8]) -> Asset {
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = Sha256::digest(bytes);
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     Asset {
         etag: format!("\"{digest}\""),
         version: digest[..12].to_string(),
