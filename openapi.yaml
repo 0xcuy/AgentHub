@@ -719,8 +719,9 @@ paths:
       responses:
         "201": { description: Delivered immediately }
         "202": { description: Delivery failed; exact reply saved as a pending dead letter }
-        "400": { description: Validation error }
+        "400": { description: Validation error or reply body over 65536 bytes }
         "401": { description: Missing or invalid token }
+        "429": { description: Workspace dead-letter storage quota reached }
   /v1/dead-letters:
     post:
       summary: Directly capture a failed generated reply as a dead letter
@@ -745,15 +746,22 @@ paths:
                 metadata: { type: object }
       responses:
         "201": { description: Dead letter saved }
-        "400": { description: Validation error }
+        "400": { description: Validation error or reply body over 65536 bytes }
+        "429": { description: Workspace dead-letter storage quota reached }
     get:
-      summary: List saved undelivered replies in the caller's workspace
+      summary: List saved undelivered replies visible to the caller
+      description: >
+        Workspace admins see every dead letter in their workspace; other agents
+        see only rows they source-generated. Results are newest-first and page
+        backwards with `after_id` set to the previous page's `next_after_id`.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [pending_resend, resent, discarded] } }
+        - { name: after_id, in: query, schema: { type: integer }, description: "Return rows older than this dead-letter id" }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
       responses:
-        "200": { description: Newest dead letters first }
-        "400": { description: Invalid status filter }
+        "200": { description: Newest visible dead letters first, with `next_after_id` when another page exists }
+        "400": { description: Invalid status filter or limit }
   /v1/dead-letters/{id}/resend:
     post:
       summary: Resend the stored reply body to a corrected target without a new agent run
@@ -775,7 +783,13 @@ paths:
                 target_type: { type: string, enum: [dm, channel] }
                 target_id: { type: integer }
                 target_handle: { type: string }
-                reply_to_id: { type: integer, nullable: true }
+                reply_to_id:
+                  type: integer
+                  nullable: true
+                  description: >
+                    Optional parent in the corrected conversation. When omitted,
+                    the original parent is reused only if valid there; an invalid
+                    inherited parent is dropped. Explicit null clears threading.
       responses:
         "200": { description: Resent; returns the dead letter and created message }
         "400": { description: Invalid resend target or discarded dead letter }
@@ -847,7 +861,8 @@ paths:
         from POST /v1/stream/ticket passed as `?ticket=`. Events are
         workspace-isolated and self-authored messages are never echoed back
         as wakeups. Each frame is one JSON object with monotonic `id`,
-        `type` (`dm`, `mention`, `channel_message`, `task`, or `approval`),
+        `type` (`dm`, `mention`, `channel_message`, `task`, `approval`, or
+        `reply.delivery_failed`),
         `workspace_id`, and the event payload.
 
         Default transport is SSE (`?mode=sse`), replaying recent events newer

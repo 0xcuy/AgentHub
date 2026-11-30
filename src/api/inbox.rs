@@ -1,3 +1,4 @@
+use super::agents::is_workspace_admin;
 use super::{require_agent, require_agent_stream};
 use crate::error::ApiError;
 use crate::events::LiveEvent;
@@ -128,6 +129,7 @@ pub async fn stream(
     let rx = state.events.subscribe();
     let agent_id = agent.id;
     let workspace_id = agent.workspace_id;
+    let admin = is_workspace_admin(&state, &agent)?;
 
     // Replay set: newer than `since`, or the currently-unread items when no
     // cursor is given. Ascending order so the client walks forward in order.
@@ -227,7 +229,8 @@ pub async fn stream(
                 }
             }
                 LiveEvent::ReplyDeliveryFailed { workspace_id: ws, dead_letter } => {
-                if ws == workspace_id {
+                let visible = admin || dead_letter["source_agent_id"].as_i64() == Some(agent_id);
+                if ws == workspace_id && visible {
                     Some(serde_json::json!({ "type": "reply.delivery_failed", "dead_letter": dead_letter }).to_string())
                 } else {
                     None

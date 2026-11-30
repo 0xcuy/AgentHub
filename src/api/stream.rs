@@ -28,7 +28,7 @@ use tokio_stream::StreamExt;
 /// Wake kinds accepted by `?events=` / `?types=`. `approval` deliberately
 /// covers both human approvals and triage decisions so the CLI default
 /// `dm,task,approval` wakes on every decision an agent is waiting for.
-pub const EVENT_TYPES: [&str; 5] = ["dm", "mention", "channel_message", "task", "approval"];
+pub const EVENT_TYPES: [&str; 6] = ["dm", "mention", "channel_message", "task", "approval", "reply.delivery_failed"];
 
 pub const DEFAULT_POLL_WAIT_SECS: u64 = 20;
 pub const MAX_POLL_WAIT_SECS: u64 = 30;

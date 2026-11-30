@@ -14,6 +14,10 @@
     channels: [],
     status: savedStatus(),
     loading: false,
+    afterId: null,
+    hasMore: false,
+    totalCount: 0,
+    loadingMore: false,
   };
   let activeFn = () => true;
   let showSeq = 0;
@@ -150,8 +154,8 @@
     const badgeNode = $('#dead-letters-count');
     if (!badgeNode) return;
     try {
-      const v = await api('/v1/dead-letters?status=pending_resend', { cache: 'no-store' });
-      const count = (v.dead_letters || []).length;
+      const v = await api('/v1/dead-letters?status=pending_resend&limit=1', { cache: 'no-store' });
+      const count = Number(v.total_count ?? (v.dead_letters || []).length);
       badgeNode.textContent = String(count);
       badgeNode.hidden = count === 0;
     } catch {
@@ -168,9 +172,15 @@
     state.channels = channels.channels || [];
   }
 
-  async function loadItems() {
-    const v = await api(`/v1/dead-letters?status=${encodeURIComponent(state.status)}`, { cache: 'no-store' });
-    state.items = v.dead_letters || [];
+  async function loadItems(reset = true) {
+    const params = new URLSearchParams({ status: state.status, limit: '100' });
+    if (!reset && state.afterId) params.set('after_id', String(state.afterId));
+    const v = await api(`/v1/dead-letters?${params.toString()}`, { cache: 'no-store' });
+    const page = v.dead_letters || [];
+    state.items = reset ? page : state.items.concat(page);
+    state.afterId = v.next_after_id ?? null;
+    state.hasMore = state.afterId !== null;
+    state.totalCount = Number(v.total_count ?? state.items.length);
   }
 
   function fact(label, value) {
@@ -300,10 +310,29 @@
       state.items.forEach((item) => list.appendChild(card(item)));
     }
     wrap.appendChild(list);
+    if (state.hasMore) {
+      const more = el('button', 'btn dl-more', state.loadingMore ? 'Loading…' : `Load more (${state.totalCount} total)`);
+      more.type = 'button';
+      more.disabled = state.loadingMore;
+      more.addEventListener('click', async () => {
+        state.loadingMore = true;
+        try {
+          await loadItems(false);
+          render();
+        } catch (err) {
+          toast(err.message || 'Could not load more dead letters', 'err');
+        } finally {
+          state.loadingMore = false;
+        }
+      });
+      wrap.appendChild(more);
+    }
     root.replaceChildren(wrap);
 
     filter.addEventListener('change', () => {
       state.status = filter.value;
+      state.afterId = null;
+      state.hasMore = false;
       try { localStorage.setItem(FILTER_KEY, state.status); } catch { /* storage may be unavailable */ }
       reload();
     });
@@ -313,8 +342,10 @@
   async function reload() {
     const seq = ++showSeq;
     state.loading = true;
+    state.afterId = null;
+    state.hasMore = false;
     try {
-      await Promise.all([loadReferenceData(), loadItems()]);
+      await Promise.all([loadReferenceData(), loadItems(true)]);
       if (!activeFn() || seq !== showSeq) return;
       render();
       refreshBadge();

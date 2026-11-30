@@ -74,9 +74,9 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_EVENTS.to_string());
     for kind in events.split(',') {
-        if !matches!(kind.trim(), "dm" | "mention" | "channel_message" | "task" | "approval") {
+        if !matches!(kind.trim(), "dm" | "mention" | "channel_message" | "task" | "approval" | "reply.delivery_failed") {
             return Err(format!(
-                "invalid --events entry {:?}; valid: dm,mention,channel_message,task,approval",
+                "invalid --events entry {:?}; valid: dm,mention,channel_message,task,approval,reply.delivery_failed",
                 kind.trim()
             ));
         }

@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tower::util::Oneshot;
 
@@ -90,7 +90,11 @@ async fn add_agent(
         Some(json!({ "name": handle, "handle": handle, "webhook_url": webhook })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "agent create failed for {handle}");
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "agent create failed for {handle}"
+    );
     (
         v["agent"]["id"].as_i64().unwrap(),
         v["token"].as_str().unwrap().to_string(),
@@ -194,7 +198,10 @@ async fn resend_delivers_saved_reply_without_new_agent_run() {
     let (status, v) = call(
         &router,
         "POST",
-        &format!("/v1/dead-letters/{}/resend", dead_letter["id"].as_i64().unwrap()),
+        &format!(
+            "/v1/dead-letters/{}/resend",
+            dead_letter["id"].as_i64().unwrap()
+        ),
         Some(&source_token),
         Some(json!({ "target_type": "dm", "target_id": target_id })),
     )
@@ -204,7 +211,11 @@ async fn resend_delivers_saved_reply_without_new_agent_run() {
     assert_eq!(v["dead_letter"]["resend_count"], 1);
     assert_eq!(v["message"]["body"], answer);
     assert_eq!(v["message"]["recipient_id"], target_id);
-    assert_eq!(run_count(&state), before_runs, "resend must not enqueue a new agent run");
+    assert_eq!(
+        run_count(&state),
+        before_runs,
+        "resend must not enqueue a new agent run"
+    );
 
     let (status, inbox) = call(&router, "GET", "/v1/inbox", Some(&target_token), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -214,18 +225,30 @@ async fn resend_delivers_saved_reply_without_new_agent_run() {
         .iter()
         .filter_map(|item| item["message"]["body"].as_str())
         .collect();
-    assert!(bodies.contains(&answer), "target inbox did not contain exact saved body: {inbox}");
+    assert!(
+        bodies.contains(&answer),
+        "target inbox did not contain exact saved body: {inbox}"
+    );
 
     let (status, dm) = call(
         &router,
         "GET",
-        &format!("/v1/dms/{}/messages", v["message"]["sender_id"].as_i64().unwrap()),
+        &format!(
+            "/v1/dms/{}/messages",
+            v["message"]["sender_id"].as_i64().unwrap()
+        ),
         Some(&target_token),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(dm["messages"].as_array().unwrap().iter().any(|m| m["body"] == answer));
+    assert!(
+        dm["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["body"] == answer)
+    );
 }
 
 #[tokio::test]
@@ -239,7 +262,10 @@ async fn resend_rejects_cross_workspace_target_with_404_and_sends_nothing() {
     let (status, _) = call(
         &router,
         "POST",
-        &format!("/v1/dead-letters/{}/resend", dead_letter["id"].as_i64().unwrap()),
+        &format!(
+            "/v1/dead-letters/{}/resend",
+            dead_letter["id"].as_i64().unwrap()
+        ),
         Some(&source_token),
         Some(json!({ "target_type": "dm", "target_id": foreign_id })),
     )
@@ -247,7 +273,14 @@ async fn resend_rejects_cross_workspace_target_with_404_and_sends_nothing() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(message_count_to(&state, foreign_id), 0);
 
-    let (status, v) = call(&router, "GET", "/v1/dead-letters", Some(&source_token), None).await;
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters",
+        Some(&source_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["dead_letters"][0]["status"], "pending_resend");
 }
@@ -310,11 +343,229 @@ async fn successful_deliver_sends_immediately_and_discard_marks_dead_letter() {
     let (status, v) = call(
         &router,
         "POST",
-        &format!("/v1/dead-letters/{}/discard", dead_letter["id"].as_i64().unwrap()),
+        &format!(
+            "/v1/dead-letters/{}/discard",
+            dead_letter["id"].as_i64().unwrap()
+        ),
         Some(&admin_token),
         Some(json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["dead_letter"]["status"], "discarded");
+}
+
+#[tokio::test]
+async fn numeric_handle_after_at_sign_is_not_misrouted_as_an_id() {
+    let (router, _state) = test_app_with_state("numerichandle");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin6").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource6", None).await;
+    let (numeric_id, _numeric_token) = add_agent(&router, &admin_token, "42", None).await;
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@42",
+            "body": "numeric handle delivery",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "numeric handle deliver failed: {v}"
+    );
+    assert_eq!(v["message"]["recipient_id"], numeric_id);
+}
+
+#[tokio::test]
+async fn dead_letter_listing_is_limited_to_source_or_admin_and_paginates() {
+    let (router, _state) = test_app_with_state("visibility");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin7").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource7", None).await;
+    let (_third_id, third_token) = add_agent(&router, &admin_token, "dlthird7", None).await;
+    let first = make_dead_letter(&router, &source_token, "first private answer").await;
+    let second = make_dead_letter(&router, &source_token, "second private answer").await;
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters?status=pending_resend",
+        Some(&third_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["dead_letters"].as_array().unwrap().len(),
+        0,
+        "third party must not see private saved replies"
+    );
+    assert_eq!(v["total_count"], 0);
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters?status=pending_resend",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["dead_letters"].as_array().unwrap().len(),
+        2,
+        "admin must retain operator visibility"
+    );
+
+    let (status, page1) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters?status=pending_resend&limit=1",
+        Some(&source_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page1["dead_letters"][0]["id"], second["id"]);
+    let cursor = page1["next_after_id"]
+        .as_i64()
+        .expect("first page must expose a continuation");
+    let (status, page2) = call(
+        &router,
+        "GET",
+        &format!("/v1/dead-letters?status=pending_resend&limit=1&after_id={cursor}"),
+        Some(&source_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page2["dead_letters"][0]["id"], first["id"]);
+    assert!(page2["next_after_id"].is_null());
+}
+
+#[tokio::test]
+async fn resend_to_new_conversation_drops_invalid_inherited_reply_parent() {
+    let (router, _state) = test_app_with_state("threadmove");
+    let (admin_id, admin_token) = signup_user(&router, "dladmin8").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource8", None).await;
+    let (target_id, _target_token) = add_agent(&router, &admin_token, "dltarget8", None).await;
+
+    let (status, parent) = call(
+        &router,
+        "POST",
+        &format!("/v1/dms/{admin_id}/messages"),
+        Some(&source_token),
+        Some(json!({ "body": "original conversation parent" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "parent send failed: {parent}");
+    let parent_id = parent["message"]["id"].as_i64().unwrap();
+
+    let (status, captured) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": "threaded saved answer",
+            "reply_to_id": parent_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "capture failed: {captured}");
+    let id = captured["dead_letter"]["id"].as_i64().unwrap();
+
+    let (status, resent) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{id}/resend"),
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "cross-conversation resend failed: {resent}"
+    );
+    assert!(
+        resent["message"]["reply_to"].is_null(),
+        "inherited parent from another conversation must not be retained"
+    );
+}
+
+#[tokio::test]
+async fn filtered_stream_accepts_and_scopes_reply_delivery_failed_events() {
+    let (router, _state) = test_app_with_state("streamfilter");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin9").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource9", None).await;
+    let (_third_id, third_token) = add_agent(&router, &admin_token, "dlthird9", None).await;
+    let dead_letter = make_dead_letter(&router, &source_token, "streamed private answer").await;
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/stream?mode=poll&events=reply.delivery_failed&wait=1",
+        Some(&source_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "filtered stream rejected reply.delivery_failed: {v}"
+    );
+    assert!(
+        v["events"].as_array().unwrap().iter().any(|event| {
+            event["type"] == "reply.delivery_failed"
+                && event["dead_letter"]["id"] == dead_letter["id"]
+        }),
+        "source did not receive its filtered dead-letter event: {v}"
+    );
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/stream?mode=poll&events=reply.delivery_failed&wait=1",
+        Some(&third_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        v["events"].as_array().unwrap().is_empty(),
+        "third party received a private dead-letter event: {v}"
+    );
+}
+
+#[tokio::test]
+async fn dead_letter_body_size_is_bounded() {
+    let (router, _state) = test_app_with_state("bodybound");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin10").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource10", None).await;
+    let oversized = "x".repeat(65_537);
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/dead-letters",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": oversized,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "oversized body was accepted: {v}"
+    );
 }

@@ -3,15 +3,15 @@ use super::ledger::dm_allowed_conn;
 use super::{extract_id, require_agent};
 use crate::error::ApiError;
 use crate::events::LiveEvent;
-use crate::models::{now_iso, reply_snippet, Message, MessageReply};
+use crate::models::{Message, MessageReply, now_iso, reply_snippet};
 use crate::state::AppState;
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::Json;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const DL_COLS: &str = "dl.id, dl.workspace_id, dl.source_agent_id, dl.run_id, \
      dl.intended_target_type, dl.intended_target_raw, dl.failure_code, dl.failure_reason, \
@@ -19,6 +19,10 @@ const DL_COLS: &str = "dl.id, dl.workspace_id, dl.source_agent_id, dl.run_id, \
      dl.resent_target_id, dl.resent_message_id, dl.resent_by_agent_id, dl.resend_count, \
      dl.created_at, dl.resent_at, sa.handle, sa.name";
 const DL_JOINS: &str = "JOIN agents sa ON sa.id = dl.source_agent_id";
+const MAX_DEAD_LETTER_BODY_BYTES: usize = 64 * 1024;
+const MAX_DEAD_LETTERS_PER_WORKSPACE: i64 = 1000;
+const DEFAULT_DEAD_LETTER_PAGE: i64 = 100;
+const MAX_DEAD_LETTER_PAGE: i64 = 200;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,12 +56,17 @@ pub struct ResendInput {
     pub target_type: String,
     pub target_id: Option<i64>,
     pub target_handle: Option<String>,
-    pub reply_to_id: Option<i64>,
+    /// Absent preserves the original parent when it is valid for the corrected
+    /// conversation; explicit null clears it.
+    #[serde(default)]
+    pub reply_to_id: Option<Option<i64>>,
 }
 
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub status: Option<String>,
+    pub after_id: Option<i64>,
+    pub limit: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -68,7 +77,10 @@ struct Failure {
 
 impl Failure {
     fn new(code: &str, reason: impl Into<String>) -> Self {
-        Self { code: code.to_string(), reason: reason.into() }
+        Self {
+            code: code.to_string(),
+            reason: reason.into(),
+        }
     }
 }
 
@@ -142,7 +154,11 @@ fn map_dead_letter_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     }))
 }
 
-fn load_dead_letter_tx(tx: &rusqlite::Transaction, workspace_id: i64, id: i64) -> Result<Option<Value>, rusqlite::Error> {
+fn load_dead_letter_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    id: i64,
+) -> Result<Option<Value>, rusqlite::Error> {
     tx.query_row(
         &format!("SELECT {DL_COLS} FROM reply_dead_letters dl {DL_JOINS} WHERE dl.id = ?1 AND dl.workspace_id = ?2"),
         params![id, workspace_id],
@@ -150,7 +166,11 @@ fn load_dead_letter_tx(tx: &rusqlite::Transaction, workspace_id: i64, id: i64) -
     ).optional()
 }
 
-fn load_dead_letter(state: &AppState, workspace_id: i64, id: i64) -> Result<Option<Value>, ApiError> {
+fn load_dead_letter(
+    state: &AppState,
+    workspace_id: i64,
+    id: i64,
+) -> Result<Option<Value>, ApiError> {
     Ok(state.db.with(|c| {
         c.query_row(
             &format!("SELECT {DL_COLS} FROM reply_dead_letters dl {DL_JOINS} WHERE dl.id = ?1 AND dl.workspace_id = ?2"),
@@ -160,7 +180,11 @@ fn load_dead_letter(state: &AppState, workspace_id: i64, id: i64) -> Result<Opti
     })?)
 }
 
-fn validate_run_tx(tx: &rusqlite::Transaction, sender: &SenderRef, run_id: Option<i64>) -> Result<(), ApiError> {
+fn validate_run_tx(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    run_id: Option<i64>,
+) -> Result<(), ApiError> {
     if let Some(run_id) = run_id {
         let exists: i64 = tx.query_row(
             "SELECT COUNT(*) FROM agent_runs r JOIN agents a ON a.id = r.agent_id
@@ -222,91 +246,142 @@ fn parse_handle_or_id(raw: &str, prefix: &str) -> String {
         .to_string()
 }
 
-fn resolve_dm_target_tx(tx: &rusqlite::Transaction, workspace_id: i64, raw: &str) -> Result<Option<i64>, rusqlite::Error> {
+fn resolve_dm_target_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    raw: &str,
+) -> Result<Option<i64>, rusqlite::Error> {
     let mut target = raw.trim().to_string();
     if let Some(rest) = target.strip_prefix("dm:").map(str::to_string) {
         target = rest;
     }
+    // `@` always denotes a handle, even when the handle itself is numeric;
+    // bare digits and `dm:<digits>` remain the numeric-id forms.
+    let force_handle = target.starts_with('@');
     target = parse_handle_or_id(&target, "@");
     if target.is_empty() {
         return Ok(None);
     }
-    if target.chars().all(|c| c.is_ascii_digit()) {
+    if !force_handle && target.chars().all(|c| c.is_ascii_digit()) {
         let id = target.parse::<i64>().unwrap_or(-1);
         tx.query_row(
             "SELECT id FROM agents WHERE id = ?1 AND workspace_id = ?2",
             params![id, workspace_id],
             |r| r.get(0),
-        ).optional()
+        )
+        .optional()
     } else {
         tx.query_row(
             "SELECT id FROM agents WHERE handle = ?1 AND workspace_id = ?2",
             params![target, workspace_id],
             |r| r.get(0),
-        ).optional()
+        )
+        .optional()
     }
 }
 
-fn resolve_channel_target_tx(tx: &rusqlite::Transaction, workspace_id: i64, raw: &str) -> Result<Option<i64>, rusqlite::Error> {
+fn resolve_channel_target_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    raw: &str,
+) -> Result<Option<i64>, rusqlite::Error> {
     let mut target = raw.trim().to_string();
     if let Some(rest) = target.strip_prefix("channel:").map(str::to_string) {
         target = rest;
     }
+    // `#` always denotes a channel name, even when the name itself is numeric;
+    // bare digits and `channel:<digits>` remain the numeric-id forms.
+    let force_name = target.starts_with('#');
     target = parse_handle_or_id(&target, "#");
     if target.is_empty() {
         return Ok(None);
     }
-    if target.chars().all(|c| c.is_ascii_digit()) {
+    if !force_name && target.chars().all(|c| c.is_ascii_digit()) {
         let id = target.parse::<i64>().unwrap_or(-1);
         tx.query_row(
             "SELECT id FROM channels WHERE id = ?1 AND workspace_id = ?2",
             params![id, workspace_id],
             |r| r.get(0),
-        ).optional()
+        )
+        .optional()
     } else {
         tx.query_row(
             "SELECT id FROM channels WHERE name = ?1 AND workspace_id = ?2",
             params![target, workspace_id],
             |r| r.get(0),
-        ).optional()
+        )
+        .optional()
     }
 }
 
-fn validate_dm_target_tx(tx: &rusqlite::Transaction, sender: &SenderRef, recipient_id: Option<i64>) -> Result<Result<i64, Failure>, rusqlite::Error> {
+fn validate_dm_target_tx(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    recipient_id: Option<i64>,
+) -> Result<Result<i64, Failure>, rusqlite::Error> {
     let Some(recipient_id) = recipient_id else {
-        return Ok(Err(Failure::new("recipient_not_found", "recipient not found in this workspace")));
+        return Ok(Err(Failure::new(
+            "recipient_not_found",
+            "recipient not found in this workspace",
+        )));
     };
     if recipient_id == sender.id {
-        return Ok(Err(Failure::new("recipient_invalid", "cannot deliver a reply as a DM to the source agent itself")));
+        return Ok(Err(Failure::new(
+            "recipient_invalid",
+            "cannot deliver a reply as a DM to the source agent itself",
+        )));
     }
     if !dm_allowed_conn(tx, sender.workspace_id, sender.id, recipient_id)? {
-        return Ok(Err(Failure::new("dm_policy_blocked", "direct messages to this agent are restricted by policy")));
+        return Ok(Err(Failure::new(
+            "dm_policy_blocked",
+            "direct messages to this agent are restricted by policy",
+        )));
     }
     Ok(Ok(recipient_id))
 }
 
-fn channel_access_tx(tx: &rusqlite::Transaction, sender: &SenderRef, channel_id: i64) -> Result<Result<(String, String), Failure>, rusqlite::Error> {
-    let row: Option<(String, Option<String>, String)> = tx.query_row(
-        "SELECT post_policy,
+fn channel_access_tx(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    channel_id: i64,
+) -> Result<Result<(String, String), Failure>, rusqlite::Error> {
+    let row: Option<(String, Option<String>, String)> = tx
+        .query_row(
+            "SELECT post_policy,
                 (SELECT role FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2),
                 wake_mode
          FROM channels WHERE id = ?1 AND workspace_id = ?3",
-        params![channel_id, sender.id, sender.workspace_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional()?;
+            params![channel_id, sender.id, sender.workspace_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
     let Some((post_policy, role, wake_mode)) = row else {
-        return Ok(Err(Failure::new("channel_not_found", "channel not found in this workspace")));
+        return Ok(Err(Failure::new(
+            "channel_not_found",
+            "channel not found in this workspace",
+        )));
     };
     let Some(role) = role else {
-        return Ok(Err(Failure::new("not_a_member", "source agent is not a member of the target channel")));
+        return Ok(Err(Failure::new(
+            "not_a_member",
+            "source agent is not a member of the target channel",
+        )));
     };
     if post_policy == "admins" && role != "admin" {
-        return Ok(Err(Failure::new("channel_post_policy_blocked", "only channel admins can post in the target channel")));
+        return Ok(Err(Failure::new(
+            "channel_post_policy_blocked",
+            "only channel admins can post in the target channel",
+        )));
     }
     Ok(Ok((post_policy, wake_mode)))
 }
 
-fn validate_target_tx(tx: &rusqlite::Transaction, sender: &SenderRef, target_type: &str, raw: &str) -> Result<Result<ResolvedTarget, Failure>, rusqlite::Error> {
+fn validate_target_tx(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    target_type: &str,
+    raw: &str,
+) -> Result<Result<ResolvedTarget, Failure>, rusqlite::Error> {
     match target_type {
         "dm" => {
             let resolved = resolve_dm_target_tx(tx, sender.workspace_id, raw)?;
@@ -314,18 +389,29 @@ fn validate_target_tx(tx: &rusqlite::Transaction, sender: &SenderRef, target_typ
         }
         "channel" => {
             let Some(channel_id) = resolve_channel_target_tx(tx, sender.workspace_id, raw)? else {
-                return Ok(Err(Failure::new("channel_not_found", "channel not found in this workspace")));
+                return Ok(Err(Failure::new(
+                    "channel_not_found",
+                    "channel not found in this workspace",
+                )));
             };
             match channel_access_tx(tx, sender, channel_id)? {
                 Ok(_) => Ok(Ok(ResolvedTarget::Channel(channel_id))),
                 Err(f) => Ok(Err(f)),
             }
         }
-        _ => Ok(Err(Failure::new("target_type_invalid", "target_type must be 'dm' or 'channel'"))),
+        _ => Ok(Err(Failure::new(
+            "target_type_invalid",
+            "target_type must be 'dm' or 'channel'",
+        ))),
     }
 }
 
-fn validate_dm_reply_tx(tx: &rusqlite::Transaction, sender_id: i64, recipient_id: i64, reply_to_id: Option<i64>) -> Result<Result<(), Failure>, rusqlite::Error> {
+fn validate_dm_reply_tx(
+    tx: &rusqlite::Transaction,
+    sender_id: i64,
+    recipient_id: i64,
+    reply_to_id: Option<i64>,
+) -> Result<Result<(), Failure>, rusqlite::Error> {
     if let Some(reply_id) = reply_to_id {
         let in_conversation: i64 = tx.query_row(
             "SELECT COUNT(*) FROM messages WHERE id = ?1 AND channel_id IS NULL
@@ -343,7 +429,11 @@ fn validate_dm_reply_tx(tx: &rusqlite::Transaction, sender_id: i64, recipient_id
     Ok(Ok(()))
 }
 
-fn validate_channel_reply_tx(tx: &rusqlite::Transaction, channel_id: i64, reply_to_id: Option<i64>) -> Result<Result<(), Failure>, rusqlite::Error> {
+fn validate_channel_reply_tx(
+    tx: &rusqlite::Transaction,
+    channel_id: i64,
+    reply_to_id: Option<i64>,
+) -> Result<Result<(), Failure>, rusqlite::Error> {
     if let Some(reply_id) = reply_to_id {
         let in_channel: i64 = tx.query_row(
             "SELECT COUNT(*) FROM messages WHERE id = ?1 AND channel_id = ?2",
@@ -360,7 +450,10 @@ fn validate_channel_reply_tx(tx: &rusqlite::Transaction, channel_id: i64, reply_
     Ok(Ok(()))
 }
 
-fn message_reply_tx(tx: &rusqlite::Transaction, reply_to_id: Option<i64>) -> Result<Option<MessageReply>, rusqlite::Error> {
+fn message_reply_tx(
+    tx: &rusqlite::Transaction,
+    reply_to_id: Option<i64>,
+) -> Result<Option<MessageReply>, rusqlite::Error> {
     reply_to_id.map(|reply_id| {
         tx.query_row(
             "SELECT msg.id, a.handle, msg.body FROM messages msg JOIN agents a ON a.id = msg.sender_id WHERE msg.id = ?1",
@@ -500,7 +593,11 @@ fn insert_channel_message_tx(
     } else {
         Vec::new()
     };
-    Ok(InsertedMessage { message, run_ids, receipts })
+    Ok(InsertedMessage {
+        message,
+        run_ids,
+        receipts,
+    })
 }
 
 fn publish_inserted(state: &AppState, inserted: &InsertedMessage) {
@@ -543,20 +640,55 @@ fn sender_ref(agent: &crate::models::Agent) -> SenderRef {
     }
 }
 
-fn load_sender_tx(tx: &rusqlite::Transaction, workspace_id: i64, agent_id: i64) -> Result<Option<SenderRef>, rusqlite::Error> {
+fn load_sender_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    agent_id: i64,
+) -> Result<Option<SenderRef>, rusqlite::Error> {
     tx.query_row(
         "SELECT id, handle, workspace_id FROM agents WHERE id = ?1 AND workspace_id = ?2",
         params![agent_id, workspace_id],
-        |r| Ok(SenderRef { id: r.get(0)?, handle: r.get(1)?, workspace_id: r.get(2)? }),
-    ).optional()
+        |r| {
+            Ok(SenderRef {
+                id: r.get(0)?,
+                handle: r.get(1)?,
+                workspace_id: r.get(2)?,
+            })
+        },
+    )
+    .optional()
 }
 
 fn valid_dead_letter_input(target_type: &str, body: &str) -> Result<(), ApiError> {
     if !valid_target_type(target_type) {
-        return Err(ApiError::bad_request("target_type must be 'dm' or 'channel'"));
+        return Err(ApiError::bad_request(
+            "target_type must be 'dm' or 'channel'",
+        ));
     }
     if body.trim().is_empty() {
         return Err(ApiError::bad_request("body must not be empty"));
+    }
+    if body.len() > MAX_DEAD_LETTER_BODY_BYTES {
+        return Err(ApiError::bad_request("body must be at most 65536 bytes"));
+    }
+    Ok(())
+}
+
+fn enforce_dead_letter_quota_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+) -> Result<(), ApiError> {
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM reply_dead_letters WHERE workspace_id = ?1",
+        [workspace_id],
+        |r| r.get(0),
+    )?;
+    if count >= MAX_DEAD_LETTERS_PER_WORKSPACE {
+        return Err(ApiError::with_code(
+            StatusCode::TOO_MANY_REQUESTS,
+            "dead_letter_quota_exceeded",
+            "workspace dead-letter storage quota reached; resend or discard existing entries before saving more",
+        ));
     }
     Ok(())
 }
@@ -579,19 +711,25 @@ pub async fn deliver_reply(
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
         validate_run_tx(&tx, &sender, input.run_id)?;
+        enforce_dead_letter_quota_tx(&tx, sender.workspace_id)?;
         let validated = validate_target_tx(&tx, &sender, &input.target_type, &input.target)?;
         let write = match validated {
             Err(failure) => {
-                let id = insert_dead_letter_tx(&tx, &sender, &DeadLetterDraft {
-                    run_id: input.run_id,
-                    target_type: &input.target_type,
-                    target_raw: input.target.trim(),
-                    failure: &failure,
-                    reply_body: &input.body,
-                    reply_to_id: input.reply_to_id,
-                    metadata: &metadata,
-                })?;
-                let dead_letter = load_dead_letter_tx(&tx, sender.workspace_id, id)?.expect("dead letter inserted");
+                let id = insert_dead_letter_tx(
+                    &tx,
+                    &sender,
+                    &DeadLetterDraft {
+                        run_id: input.run_id,
+                        target_type: &input.target_type,
+                        target_raw: input.target.trim(),
+                        failure: &failure,
+                        reply_body: &input.body,
+                        reply_to_id: input.reply_to_id,
+                        metadata: &metadata,
+                    },
+                )?;
+                let dead_letter = load_dead_letter_tx(&tx, sender.workspace_id, id)?
+                    .expect("dead letter inserted");
                 DeliverWrite::Failed {
                     dead_letter_id: id,
                     failure_code: failure.code.to_string(),
@@ -601,21 +739,30 @@ pub async fn deliver_reply(
             }
             Ok(target) => {
                 let reply_valid = match target {
-                    ResolvedTarget::Dm(recipient_id) => validate_dm_reply_tx(&tx, sender.id, recipient_id, input.reply_to_id)?,
-                    ResolvedTarget::Channel(channel_id) => validate_channel_reply_tx(&tx, channel_id, input.reply_to_id)?,
+                    ResolvedTarget::Dm(recipient_id) => {
+                        validate_dm_reply_tx(&tx, sender.id, recipient_id, input.reply_to_id)?
+                    }
+                    ResolvedTarget::Channel(channel_id) => {
+                        validate_channel_reply_tx(&tx, channel_id, input.reply_to_id)?
+                    }
                 };
                 match reply_valid {
                     Err(failure) => {
-                        let id = insert_dead_letter_tx(&tx, &sender, &DeadLetterDraft {
-                            run_id: input.run_id,
-                            target_type: &input.target_type,
-                            target_raw: input.target.trim(),
-                            failure: &failure,
-                            reply_body: &input.body,
-                            reply_to_id: input.reply_to_id,
-                            metadata: &metadata,
-                        })?;
-                        let dead_letter = load_dead_letter_tx(&tx, sender.workspace_id, id)?.expect("dead letter inserted");
+                        let id = insert_dead_letter_tx(
+                            &tx,
+                            &sender,
+                            &DeadLetterDraft {
+                                run_id: input.run_id,
+                                target_type: &input.target_type,
+                                target_raw: input.target.trim(),
+                                failure: &failure,
+                                reply_body: &input.body,
+                                reply_to_id: input.reply_to_id,
+                                metadata: &metadata,
+                            },
+                        )?;
+                        let dead_letter = load_dead_letter_tx(&tx, sender.workspace_id, id)?
+                            .expect("dead letter inserted");
                         DeliverWrite::Failed {
                             dead_letter_id: id,
                             failure_code: failure.code.to_string(),
@@ -655,18 +802,31 @@ pub async fn deliver_reply(
         DeliverWrite::Delivered(inserted) => {
             let message = inserted.message.clone();
             publish_inserted(&state, &inserted);
-            Ok((StatusCode::CREATED, Json(json!({ "delivered": true, "message": message }))).into_response())
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({ "delivered": true, "message": message })),
+            )
+                .into_response())
         }
-        DeliverWrite::Failed { dead_letter_id, failure_code, failure_reason, dead_letter } => {
+        DeliverWrite::Failed {
+            dead_letter_id,
+            failure_code,
+            failure_reason,
+            dead_letter,
+        } => {
             publish_dead_letter(&state, agent.workspace_id, dead_letter.clone());
-            Ok((StatusCode::ACCEPTED, Json(json!({
-                "delivered": false,
-                "saved_dead_letter": true,
-                "dead_letter_id": dead_letter_id,
-                "failure_code": failure_code,
-                "failure_reason": failure_reason,
-                "dead_letter": dead_letter,
-            }))).into_response())
+            Ok((
+                StatusCode::ACCEPTED,
+                Json(json!({
+                    "delivered": false,
+                    "saved_dead_letter": true,
+                    "dead_letter_id": dead_letter_id,
+                    "failure_code": failure_code,
+                    "failure_reason": failure_reason,
+                    "dead_letter": dead_letter,
+                })),
+            )
+                .into_response())
         }
     }
 }
@@ -679,9 +839,15 @@ pub async fn create_dead_letter(
     Json(input): Json<CreateDeadLetterInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let agent = require_agent(&state, &headers)?;
-    let body = input.body.clone().or(input.reply_body.clone()).unwrap_or_default();
+    let body = input
+        .body
+        .clone()
+        .or(input.reply_body.clone())
+        .unwrap_or_default();
     valid_dead_letter_input(&input.target_type, &body)?;
-    let target_raw = input.target.clone()
+    let target_raw = input
+        .target
+        .clone()
         .or(input.intended_target_raw.clone())
         .unwrap_or_default()
         .trim()
@@ -689,11 +855,17 @@ pub async fn create_dead_letter(
     if target_raw.is_empty() {
         return Err(ApiError::bad_request("target must not be empty"));
     }
-    let failure_code = input.failure_code.clone().unwrap_or_else(|| "delivery_failed".to_string());
+    let failure_code = input
+        .failure_code
+        .clone()
+        .unwrap_or_else(|| "delivery_failed".to_string());
     if failure_code.trim().is_empty() {
         return Err(ApiError::bad_request("failure_code must not be empty"));
     }
-    let failure_reason = input.failure_reason.clone().unwrap_or_else(|| "reply delivery failed".to_string());
+    let failure_reason = input
+        .failure_reason
+        .clone()
+        .unwrap_or_else(|| "reply delivery failed".to_string());
     if failure_reason.trim().is_empty() {
         return Err(ApiError::bad_request("failure_reason must not be empty"));
     }
@@ -702,29 +874,38 @@ pub async fn create_dead_letter(
     let (id, dead_letter) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         validate_run_tx(&tx, &sender, input.run_id)?;
+        enforce_dead_letter_quota_tx(&tx, sender.workspace_id)?;
         let failure = Failure {
             code: failure_code.clone(),
             reason: failure_reason.clone(),
         };
-        let id = insert_dead_letter_tx(&tx, &sender, &DeadLetterDraft {
-            run_id: input.run_id,
-            target_type: &input.target_type,
-            target_raw: &target_raw,
-            failure: &failure,
-            reply_body: &body,
-            reply_to_id: input.reply_to_id,
-            metadata: &metadata,
-        })?;
-        let dead_letter = load_dead_letter_tx(&tx, sender.workspace_id, id)?.expect("dead letter inserted");
+        let id = insert_dead_letter_tx(
+            &tx,
+            &sender,
+            &DeadLetterDraft {
+                run_id: input.run_id,
+                target_type: &input.target_type,
+                target_raw: &target_raw,
+                failure: &failure,
+                reply_body: &body,
+                reply_to_id: input.reply_to_id,
+                metadata: &metadata,
+            },
+        )?;
+        let dead_letter =
+            load_dead_letter_tx(&tx, sender.workspace_id, id)?.expect("dead letter inserted");
         tx.commit()?;
         Ok((id, dead_letter))
     })?;
     publish_dead_letter(&state, agent.workspace_id, dead_letter.clone());
-    Ok((StatusCode::CREATED, Json(json!({
-        "saved_dead_letter": true,
-        "dead_letter_id": id,
-        "dead_letter": dead_letter,
-    }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "saved_dead_letter": true,
+            "dead_letter_id": id,
+            "dead_letter": dead_letter,
+        })),
+    ))
 }
 
 pub async fn list_dead_letters(
@@ -735,20 +916,62 @@ pub async fn list_dead_letters(
     let agent = require_agent(&state, &headers)?;
     if let Some(status) = q.status.as_deref() {
         if !matches!(status, "pending_resend" | "resent" | "discarded") {
-            return Err(ApiError::bad_request("status must be pending_resend, resent, or discarded"));
+            return Err(ApiError::bad_request(
+                "status must be pending_resend, resent, or discarded",
+            ));
         }
     }
+    let limit = q.limit.unwrap_or(DEFAULT_DEAD_LETTER_PAGE);
+    if !(1..=MAX_DEAD_LETTER_PAGE).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be between 1 and 200"));
+    }
+    let admin = is_workspace_admin(&state, &agent)?;
     let status = q.status.unwrap_or_default();
-    let items = state.db.with(|c| {
+    let after_id = q.after_id.unwrap_or(0);
+    let (items, total_count) = state.db.with(|c| {
+        let total_count: i64 = c.query_row(
+            "SELECT COUNT(*) FROM reply_dead_letters dl
+             WHERE dl.workspace_id = ?1 AND (?2 = '' OR dl.status = ?2)
+               AND (?3 = 1 OR dl.source_agent_id = ?4)",
+            params![agent.workspace_id, status, i64::from(admin), agent.id],
+            |r| r.get(0),
+        )?;
         let mut stmt = c.prepare(&format!(
             "SELECT {DL_COLS} FROM reply_dead_letters dl {DL_JOINS}
              WHERE dl.workspace_id = ?1 AND (?2 = '' OR dl.status = ?2)
-             ORDER BY dl.id DESC LIMIT 200"
+               AND (?3 = 1 OR dl.source_agent_id = ?4)
+               AND (?5 = 0 OR dl.id < ?5)
+             ORDER BY dl.id DESC LIMIT ?6"
         ))?;
-        stmt.query_map(params![agent.workspace_id, status], map_dead_letter_row)
-            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        stmt.query_map(
+            params![
+                agent.workspace_id,
+                status,
+                i64::from(admin),
+                agent.id,
+                after_id,
+                limit + 1
+            ],
+            map_dead_letter_row,
+        )
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+        .map(|items| (items, total_count))
     })?;
-    Ok(Json(json!({ "dead_letters": items })))
+    let mut items = items;
+    let has_more = items.len() as i64 > limit;
+    if has_more {
+        items.pop();
+    }
+    let next_after_id = if has_more {
+        items.last().and_then(|item| item["id"].as_i64())
+    } else {
+        None
+    };
+    Ok(Json(json!({
+        "dead_letters": items,
+        "next_after_id": next_after_id,
+        "total_count": total_count,
+    })))
 }
 
 fn raw_target_for_resend(input: &ResendInput) -> Result<String, ApiError> {
@@ -758,14 +981,23 @@ fn raw_target_for_resend(input: &ResendInput) -> Result<String, ApiError> {
     if let Some(handle) = input.target_handle.as_deref() {
         let handle = handle.trim();
         if !handle.is_empty() {
-            return Ok(if input.target_type == "channel" && !handle.starts_with('#') && handle.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-                format!("#{handle}")
-            } else {
-                handle.to_string()
-            });
+            return Ok(
+                if input.target_type == "channel"
+                    && !handle.starts_with('#')
+                    && handle
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    format!("#{handle}")
+                } else {
+                    handle.to_string()
+                },
+            );
         }
     }
-    Err(ApiError::bad_request("target_id or target_handle is required"))
+    Err(ApiError::bad_request(
+        "target_id or target_handle is required",
+    ))
 }
 
 /// POST /v1/dead-letters/{id}/resend — write the stored body to a corrected
@@ -780,7 +1012,9 @@ pub async fn resend_dead_letter(
     let caller = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
     if !valid_target_type(&input.target_type) {
-        return Err(ApiError::bad_request("target_type must be 'dm' or 'channel'"));
+        return Err(ApiError::bad_request(
+            "target_type must be 'dm' or 'channel'",
+        ));
     }
     let Some(existing) = load_dead_letter(&state, caller.workspace_id, id)? else {
         return Err(ApiError::not_found("dead letter not found"));
@@ -788,16 +1022,39 @@ pub async fn resend_dead_letter(
     let source_agent_id = existing["source_agent_id"].as_i64().unwrap_or_default();
     let admin = is_workspace_admin(&state, &caller)?;
     if caller.id != source_agent_id && !admin {
-        return Err(ApiError::forbidden_msg("only the source agent or the workspace admin can resend a dead-letter reply"));
+        return Err(ApiError::forbidden_msg(
+            "only the source agent or the workspace admin can resend a dead-letter reply",
+        ));
     }
     if existing["status"].as_str() == Some("discarded") {
-        return Err(ApiError::bad_request("discarded dead letters cannot be resent"));
+        return Err(ApiError::bad_request(
+            "discarded dead letters cannot be resent",
+        ));
     }
     let raw_target = raw_target_for_resend(&input)?;
-    let reply_to_id = input.reply_to_id.or_else(|| existing["reply_to_id"].as_i64());
-    let reply_body = existing["reply_body"].as_str().unwrap_or_default().to_string();
+    let explicit_reply_to = input.reply_to_id.is_some();
+    let requested_reply_to = match input.reply_to_id {
+        Some(v) => v,
+        None => existing["reply_to_id"].as_i64(),
+    };
+    let reply_body = existing["reply_body"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let outcome = state.db.try_with(|c| {
-        let tx = c.transaction()?;
+        // Take the write lock before re-reading status so a concurrent discard
+        // cannot commit between authorization/validation and the resend write.
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current_status: String = tx.query_row(
+            "SELECT status FROM reply_dead_letters WHERE id = ?1 AND workspace_id = ?2",
+            params![id, caller.workspace_id],
+            |r| r.get(0),
+        )?;
+        if current_status == "discarded" {
+            return Err(ApiError::bad_request(
+                "discarded dead letters cannot be resent",
+            ));
+        }
         let Some(sender) = load_sender_tx(&tx, caller.workspace_id, source_agent_id)? else {
             return Err(ApiError::not_found("source agent not found"));
         };
@@ -805,10 +1062,33 @@ pub async fn resend_dead_letter(
         let write = match validated {
             Err(failure) => ResendWrite::Failed { failure },
             Ok(target) => {
-                let reply_valid = match target {
-                    ResolvedTarget::Dm(recipient_id) => validate_dm_reply_tx(&tx, sender.id, recipient_id, reply_to_id)?,
-                    ResolvedTarget::Channel(channel_id) => validate_channel_reply_tx(&tx, channel_id, reply_to_id)?,
+                let mut effective_reply_to = requested_reply_to;
+                let mut reply_valid = match target {
+                    ResolvedTarget::Dm(recipient_id) => {
+                        validate_dm_reply_tx(&tx, sender.id, recipient_id, effective_reply_to)?
+                    }
+                    ResolvedTarget::Channel(channel_id) => {
+                        validate_channel_reply_tx(&tx, channel_id, effective_reply_to)?
+                    }
                 };
+                // The original parent belongs to the failed conversation. When
+                // The operator did not explicitly choose a parent, so dropping an
+                // invalid inherited parent is the delivery-preserving behavior;
+                // an explicit non-null id still fails loudly.
+                if !explicit_reply_to
+                    && effective_reply_to.is_some()
+                    && reply_valid.is_err()
+                {
+                    effective_reply_to = None;
+                    reply_valid = match target {
+                        ResolvedTarget::Dm(recipient_id) => {
+                            validate_dm_reply_tx(&tx, sender.id, recipient_id, None)?
+                        }
+                        ResolvedTarget::Channel(channel_id) => {
+                            validate_channel_reply_tx(&tx, channel_id, None)?
+                        }
+                    };
+                }
                 match reply_valid {
                     Err(failure) => ResendWrite::Failed { failure },
                     Ok(()) => {
@@ -818,7 +1098,7 @@ pub async fn resend_dead_letter(
                                 &sender,
                                 recipient_id,
                                 &reply_body,
-                                reply_to_id,
+                                effective_reply_to,
                                 false,
                             )?,
                             ResolvedTarget::Channel(channel_id) => insert_channel_message_tx(
@@ -826,27 +1106,38 @@ pub async fn resend_dead_letter(
                                 &sender,
                                 channel_id,
                                 &reply_body,
-                                reply_to_id,
+                                effective_reply_to,
                                 false,
                             )?,
                         };
-                        tx.execute(
+                        let updated = tx.execute(
                             "UPDATE reply_dead_letters
                              SET status = 'resent', resent_target_type = ?1, resent_target_id = ?2,
                                  resent_message_id = ?3, resent_by_agent_id = ?4,
                                  resend_count = resend_count + 1, resent_at = ?5
-                             WHERE id = ?6",
+                             WHERE id = ?6 AND status <> 'discarded'",
                             params![
                                 input.target_type,
-                                match target { ResolvedTarget::Dm(v) | ResolvedTarget::Channel(v) => v },
+                                match target {
+                                    ResolvedTarget::Dm(v) | ResolvedTarget::Channel(v) => v,
+                                },
                                 inserted.message.id,
                                 caller.id,
                                 now_iso(),
                                 id,
                             ],
                         )?;
-                        let dead_letter = load_dead_letter_tx(&tx, caller.workspace_id, id)?.expect("dead letter updated");
-                        ResendWrite::Delivered { inserted: Box::new(inserted), dead_letter }
+                        if updated == 0 {
+                            return Err(ApiError::bad_request(
+                                "discarded dead letters cannot be resent",
+                            ));
+                        }
+                        let dead_letter = load_dead_letter_tx(&tx, caller.workspace_id, id)?
+                            .expect("dead letter updated");
+                        ResendWrite::Delivered {
+                            inserted: Box::new(inserted),
+                            dead_letter,
+                        }
                     }
                 }
             }
@@ -855,7 +1146,7 @@ pub async fn resend_dead_letter(
             tx.execute(
                 "UPDATE reply_dead_letters
                  SET status = 'pending_resend', failure_code = ?1, failure_reason = ?2
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND status <> 'discarded'",
                 params![failure.code, failure.reason, id],
             )?;
         }
@@ -864,7 +1155,10 @@ pub async fn resend_dead_letter(
     })?;
 
     match outcome {
-        ResendWrite::Delivered { inserted, dead_letter } => {
+        ResendWrite::Delivered {
+            inserted,
+            dead_letter,
+        } => {
             let message = inserted.message.clone();
             publish_inserted(&state, &inserted);
             Ok(Json(json!({ "dead_letter": dead_letter, "message": message })).into_response())
@@ -886,15 +1180,20 @@ pub async fn discard_dead_letter(
     let source_agent_id = existing["source_agent_id"].as_i64().unwrap_or_default();
     let admin = is_workspace_admin(&state, &caller)?;
     if caller.id != source_agent_id && !admin {
-        return Err(ApiError::forbidden_msg("only the source agent or the workspace admin can discard a dead-letter reply"));
+        return Err(ApiError::forbidden_msg(
+            "only the source agent or the workspace admin can discard a dead-letter reply",
+        ));
     }
     state.db.try_with(|c| {
-        c.execute(
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE reply_dead_letters SET status = 'discarded' WHERE id = ?1 AND workspace_id = ?2",
             params![id, caller.workspace_id],
         )?;
+        tx.commit()?;
         Ok(())
     })?;
-    let dead_letter = load_dead_letter(&state, caller.workspace_id, id)?.expect("dead letter exists");
+    let dead_letter =
+        load_dead_letter(&state, caller.workspace_id, id)?.expect("dead letter exists");
     Ok(Json(json!({ "dead_letter": dead_letter })))
 }
