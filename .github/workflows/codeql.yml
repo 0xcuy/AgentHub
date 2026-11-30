@@ -1,0 +1,32 @@
+# CodeQL: GitHub's static security analysis for the Rust code.
+# Rust is supported (GA since Oct 2025) with build-mode "none" — no build
+# step needed, CodeQL reads the source directly. Results appear under
+# Security > Code scanning alerts. Runs on PRs, pushes to main, and weekly.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 0 * * 1"
+
+jobs:
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: rust
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
