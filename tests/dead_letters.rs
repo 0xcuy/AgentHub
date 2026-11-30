@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tower::util::Oneshot;
@@ -778,4 +778,66 @@ async fn failed_resend_reason_records_the_attempted_target() {
         reason.contains("resend to dm '@missing_target' failed"),
         "missing attempted target in failure reason: {reason}"
     );
+}
+
+#[tokio::test]
+async fn upgraded_slot_collision_still_records_dead_letter_migration_history() {
+    let db_path = format!(
+        "/tmp/aghub-deadletters-migration-{}-{}.db",
+        COUNTER.fetch_add(1, Ordering::SeqCst),
+        std::process::id()
+    );
+    let db = aghub::db::Db::open(&db_path).expect("open migration fixture db");
+    db.migrate().expect("initial migrate");
+
+    // Simulate an installation that upgraded through the pre-dead-letter branch:
+    // run-step receipts already own legacy ordinal slot 33, while the dead-letter
+    // table/name are absent and must be backfilled by this branch.
+    db.with(|c| {
+        c.execute_batch(
+            "DROP TABLE reply_dead_letters;
+             DELETE FROM schema_migration_names WHERE name = '0034_reply_dead_letters';
+             DELETE FROM schema_migrations WHERE name IN ('0034_reply_dead_letters', '0035_run_step_receipts');
+             INSERT INTO schema_migrations (version, name) VALUES (33, '0035_run_step_receipts');",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.migrate().expect("collision upgrade migrate");
+    db.migrate().expect("collision upgrade migrate idempotent");
+
+    let (table_exists, run_step_version, dead_letter_version): (i64, i64, Option<i64>) = db
+        .with(|c| {
+            Ok((
+                c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reply_dead_letters'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row(
+                    "SELECT version FROM schema_migrations WHERE name = '0034_reply_dead_letters'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(table_exists, 1);
+    assert_eq!(
+        run_step_version, 33,
+        "existing history must not be rewritten"
+    );
+    assert_eq!(
+        dead_letter_version,
+        Some(34),
+        "backfilled migration must keep a distinct legacy history row"
+    );
+    let _ = std::fs::remove_file(&db_path);
 }

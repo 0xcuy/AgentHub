@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -156,10 +156,27 @@ impl Db {
                     "INSERT INTO schema_migration_names (name) VALUES (?1)",
                     [name],
                 )?;
-                conn.execute(
-                    "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?1, ?2)",
-                    rusqlite::params![version, name],
-                )?;
+                let mut history_version = version;
+                loop {
+                    let occupied: Option<String> = conn
+                        .query_row(
+                            "SELECT name FROM schema_migrations WHERE version = ?1",
+                            [history_version],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    match occupied {
+                        None => {
+                            conn.execute(
+                                "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                                rusqlite::params![history_version, name],
+                            )?;
+                            break;
+                        }
+                        Some(existing) if existing == *name => break,
+                        Some(_) => history_version += 1,
+                    }
+                }
             }
         }
         Ok(())

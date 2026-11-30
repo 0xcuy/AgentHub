@@ -695,14 +695,18 @@ paths:
       responses: { "200": { description: OK } }
   /v1/replies/deliver:
     post:
-      summary: Deliver a generated reply without ever discarding it on target failure
+      summary: Deliver a generated reply with bounded dead-letter preservation on target failure
       description: >
         Delivers `body` to a DM or channel target. If the target is missing,
         cross-workspace, blocked by policy, or otherwise undeliverable, the
         exact generated answer is preserved in `reply_dead_letters` and the
-        endpoint returns 202 instead of dropping the work. Runtimes must call
-        this endpoint (or capture failures explicitly through `/v1/dead-letters`);
-        ordinary DM/channel send endpoints keep their existing error behavior.
+        endpoint returns 202 instead of dropping the work, provided the reply
+        fits the 65536-byte dead-letter cap and the workspace has free
+        dead-letter quota. An oversized reply returns 400 and full quota
+        returns 429 without creating a dead letter; successful direct delivery
+        does not consume either limit. Runtimes must call this endpoint (or
+        capture failures explicitly through `/v1/dead-letters`); ordinary
+        DM/channel send endpoints keep their existing error behavior.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -720,7 +724,7 @@ paths:
                 metadata: { type: object }
       responses:
         "201": { description: Delivered immediately }
-        "202": { description: Delivery failed; exact reply saved as a pending dead letter }
+        "202": { description: Delivery failed; exact reply saved as a pending dead letter within body/quota limits }
         "400": { description: Validation error or reply body over 65536 bytes }
         "401": { description: Missing or invalid token }
         "429": { description: Workspace dead-letter storage quota reached }
