@@ -198,11 +198,14 @@
     }
   }
 
-  function refreshOuterHandoffs() {
-    const refresh = document.getElementById('hp-refresh');
-    if (!refresh) return false;
-    refresh.click();
-    return true;
+  function syncOuterHandoffCompletion(panel) {
+    const card = panel.closest('[data-handoff-card]');
+    const status = card?.querySelector('.hp-status-picked_up');
+    if (status) {
+      status.className = 'badge hp-status-completed';
+      status.replaceChildren(node('span', 'dot'), document.createTextNode('completed'));
+    }
+    window.AgentHubHandoffs?.refreshBadge?.();
   }
 
   function hideLegacyComplete(panel) {
@@ -224,7 +227,8 @@
         body: '{}',
       });
       showWarning(panel, 'Handoff completed after checklist verification.');
-      if (!refreshOuterHandoffs()) await refreshPanel(handoffId, panel);
+      syncOuterHandoffCompletion(panel);
+      await refreshPanel(handoffId, panel);
     } catch (err) {
       if (err.status === 409 && err.data?.error?.code === 'incomplete_handoff') {
         showWarning(panel, `Complete-Checked blocked: ${err.data.error.message}\n${unresolvedText(err.data)}`);
