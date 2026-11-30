@@ -20,7 +20,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 [dev-dependencies]
 aghub = { path = "../.." }
 axum = "0.8"
-rusqlite = "0.41"
+rusqlite = "0.43"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
 
 [[example]]
