@@ -139,8 +139,8 @@ fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<
         }
     }
 
-    let mut used_versions: HashSet<i64> = entries.iter().map(|(version, _)| *version).collect();
-    let mut next_version = MIGRATIONS.len() as i64 + 1;
+    let canonical_versions: HashSet<i64> = entries.iter().map(|(version, _)| *version).collect();
+    let mut unknown_rows = Vec::new();
     let mut unknown_seen = HashSet::new();
     for (version, name) in legacy_rows {
         let is_canonical = MIGRATIONS
@@ -152,16 +152,29 @@ fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<
         if is_canonical || is_superseded_alias || !unknown_seen.insert(name.clone()) {
             continue;
         }
-        let preserved_version = if used_versions.insert(version) {
-            version
+        unknown_rows.push((version, name));
+    }
+
+    let mut reserved_versions = canonical_versions.clone();
+    let mut preserved_rows = Vec::new();
+    let mut colliding_rows = Vec::new();
+    for (version, name) in unknown_rows {
+        if canonical_versions.contains(&version) {
+            colliding_rows.push((version, name));
         } else {
-            while used_versions.contains(&next_version) {
-                next_version += 1;
-            }
-            used_versions.insert(next_version);
-            next_version
-        };
-        entries.push((preserved_version, name));
+            reserved_versions.insert(version);
+            preserved_rows.push((version, name));
+        }
+    }
+    entries.extend(preserved_rows);
+
+    let mut next_version = MIGRATIONS.len() as i64 + 1;
+    for (_, name) in colliding_rows {
+        while reserved_versions.contains(&next_version) {
+            next_version += 1;
+        }
+        reserved_versions.insert(next_version);
+        entries.push((next_version, name));
     }
 
     let tx = conn.transaction()?;
@@ -393,5 +406,56 @@ mod tests {
             .expect("inspect unknown migration versions");
         assert_eq!(future, 40);
         assert_eq!(colliding, MIGRATIONS.len() as i64 + 1);
+    }
+
+    #[test]
+    fn collision_repair_preserves_following_unknown_slot() {
+        let db = Db::open(":memory:").expect("open adjacent unknown fixture");
+        let last_canonical = MIGRATIONS.len() as i64;
+        let following = last_canonical + 1;
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            )?;
+            c.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, '9998_slot_collision')",
+                [last_canonical],
+            )?;
+            c.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, '9999_following_unknown')",
+                [following],
+            )?;
+            Ok(())
+        })
+        .expect("seed adjacent unknown fixture");
+
+        db.migrate().expect("reconciled migration");
+        db.migrate().expect("second migration is idempotent");
+
+        let (canonical, colliding, following_after) = db
+            .with(|c| {
+                let canonical_name = MIGRATIONS.last().expect("canonical migrations").0;
+                Ok((
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = ?1",
+                        [canonical_name],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = '9998_slot_collision'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = '9999_following_unknown'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                ))
+            })
+            .expect("inspect adjacent unknown versions");
+        assert_eq!(canonical, last_canonical);
+        assert_eq!(following_after, following);
+        assert_eq!(colliding, following + 1);
     }
 }
