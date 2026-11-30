@@ -48,11 +48,10 @@ pub struct Session {
 /// p=1) — memory-hard, so offline guessing is far costlier than against
 /// the legacy single-round SHA-256 below.
 fn hash_password(password: &str) -> String {
-    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    use argon2::password_hash::PasswordHasher;
     use argon2::Argon2;
-    let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .expect("argon2 hashing never fails with a generated salt")
         .to_string()
 }
@@ -68,7 +67,7 @@ fn password_needs_upgrade(stored: &str) -> bool {
 /// still verify so existing users can log in, then get rehashed.
 fn verify_password(password: &str, stored: &str) -> bool {
     if !password_needs_upgrade(stored) {
-        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        use argon2::password_hash::{phc::PasswordHash, PasswordVerifier};
         let Ok(parsed) = PasswordHash::new(stored) else {
             return false;
         };
