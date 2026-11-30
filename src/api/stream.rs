@@ -28,7 +28,7 @@ use tokio_stream::StreamExt;
 /// Wake kinds accepted by `?events=` / `?types=`. `approval` deliberately
 /// covers both human approvals and triage decisions so the CLI default
 /// `dm,task,approval` wakes on every decision an agent is waiting for.
-pub const EVENT_TYPES: [&str; 5] = ["dm", "mention", "channel_message", "task", "approval"];
+pub const EVENT_TYPES: [&str; 6] = ["dm", "mention", "channel_message", "task", "approval", "reply.delivery_failed"];
 
 pub const DEFAULT_POLL_WAIT_SECS: u64 = 20;
 pub const MAX_POLL_WAIT_SECS: u64 = 30;
@@ -58,6 +58,12 @@ pub const TICKET_TTL_SECS: u64 = 60;
 /// ticket is worthless within a minute and cannot be reused even then.
 pub struct Tickets {
     inner: std::sync::Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>,
+}
+
+impl Default for Tickets {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Tickets {
@@ -287,6 +293,19 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "sender_id": item.decided_by_agent_id,
                 "action": item.status,
                 "triage": item,
+            })
+        }
+        LiveEvent::ReplyDeliveryFailed { workspace_id: ws, dead_letter } if *ws == workspace_id => {
+            if !admin && dead_letter["source_agent_id"].as_i64() != Some(agent.id) {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "reply.delivery_failed",
+                "kind": "reply.delivery_failed",
+                "workspace_id": workspace_id,
+                "sender_id": dead_letter["source_agent_id"],
+                "dead_letter": dead_letter,
             })
         }
         _ => return None,

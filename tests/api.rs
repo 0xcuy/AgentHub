@@ -156,10 +156,11 @@ async fn add_agent(
 /// Start a local axum webhook receiver; returns (base_url, received
 /// payloads, raw hits) where each hit is the exact request body with the
 /// `X-Aghub-Signature` header it arrived with.
-async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<(String, Option<String>)>>>) {
+type WebhookHits = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>, WebhookHits) {
     let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    #[allow(clippy::type_complexity)]
-    let hits: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits: WebhookHits = Arc::new(Mutex::new(Vec::new()));
     let recv = received.clone();
     let seen = hits.clone();
     let app = axum::Router::new().route(

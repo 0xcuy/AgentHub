@@ -35,6 +35,12 @@ pub enum LiveEvent {
         workspace_id: i64,
         proof: serde_json::Value,
     },
+    /// A generated reply could not be delivered and was preserved for resend.
+    #[serde(rename = "reply.delivery_failed")]
+    ReplyDeliveryFailed {
+        workspace_id: i64,
+        dead_letter: serde_json::Value,
+    },
     #[serde(rename = "triage.pending")]
     TriagePending {
         workspace_id: i64,
