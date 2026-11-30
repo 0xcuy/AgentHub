@@ -48,9 +48,12 @@ pub struct Session {
 /// p=1) — memory-hard, so offline guessing is far costlier than against
 /// the legacy single-round SHA-256 below.
 fn hash_password(password: &str) -> String {
-    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    use argon2::password_hash::{PasswordHasher, SaltString};
     use argon2::Argon2;
-    let salt = SaltString::generate(&mut OsRng);
+    use rand::Rng;
+    let mut salt_bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes).expect("16-byte salt always encodes");
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .expect("argon2 hashing never fails with a generated salt")

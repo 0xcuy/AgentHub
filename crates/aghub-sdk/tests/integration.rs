@@ -54,7 +54,7 @@ impl TestHub {
             c.execute(
                 "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id)
                  VALUES ('admin', 'Admin', ?1, NULL, ?2, 1)",
-                &[
+                [
                     &admin_token as &dyn rusqlite::ToSql,
                     &now as &dyn rusqlite::ToSql,
                 ],
@@ -62,7 +62,7 @@ impl TestHub {
             c.execute(
                 "INSERT INTO users (email, password_hash, agent_id, created_at)
                  SELECT 'admin@test.local', 'x', id, ?1 FROM agents WHERE handle = 'admin'",
-                &[&now as &dyn rusqlite::ToSql],
+                [&now as &dyn rusqlite::ToSql],
             )?;
             c.execute(
                 "UPDATE workspaces SET owner_user_id =
@@ -690,9 +690,11 @@ async fn a2a_bridge_cards_and_tasks() {
     assert!(card["url"].as_str().unwrap().ends_with("/v1/a2a/rpc"));
 
     // Opt the worker's card into discovery, then read it back.
-    let mut config = UpdateAgentCard::default();
-    config.discoverable = Some(true);
-    config.description = Some("runs errands via A2A".into());
+    let config = UpdateAgentCard {
+        discoverable: Some(true),
+        description: Some("runs errands via A2A".into()),
+        ..Default::default()
+    };
     let updated = admin
         .a2a_update_agent_card(worker_id, &config)
         .await
