@@ -68,16 +68,35 @@ pub async fn send(
             return Err(ApiError::not_found("recipient not found"));
         }
         if let Some(key) = &idem_key {
-            if let Ok(existing) = tx.query_row(
-                &format!(
-                    "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
-                     WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2"
-                ),
-                params![agent.id, key],
-                map_message_row,
-            ) {
+            // (sender_id, idempotency_key) is globally unique, so the key is
+            // only replayable inside the conversation it first created a
+            // message in. Reuse against another recipient is a clear conflict
+            // instead of silently echoing the old message.
+            let existing = tx
+                .query_row(
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
+                         WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2 AND msg.recipient_id = ?3"
+                    ),
+                    params![agent.id, key, recipient_id],
+                    map_message_row,
+                )
+                .ok();
+            if let Some(existing) = existing {
                 tx.commit()?;
                 return Ok((existing, Vec::new(), None));
+            }
+            let reused: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages WHERE sender_id = ?1 AND idempotency_key = ?2",
+                params![agent.id, key],
+                |r| r.get(0),
+            )?;
+            if reused > 0 {
+                return Err(ApiError::with_code(
+                    StatusCode::CONFLICT,
+                    "idempotency_key_reused",
+                    "this Idempotency-Key was already used for a different conversation",
+                ));
             }
         }
         check_dm_permission_conn(&tx, &agent, recipient_id)?;
