@@ -42,7 +42,7 @@ jobs:
           AGHUB_BIN: target/llvm-cov-target/debug/aghub
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: lcov.info
           fail_ci_if_error: false
