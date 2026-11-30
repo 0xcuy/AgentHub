@@ -156,6 +156,11 @@ fn openapi_documents_run_correction_worker_endpoints() {
         "run.correction_queued",
         "run.correction_applied",
         "so retrying after a lost",
+        "#/components/schemas/RunCorrectionResponse",
+        "#/components/schemas/RunCorrectionListResponse",
+        "#/components/schemas/RunCorrectionActiveRunsResponse",
+        "RunCorrectionSummary:",
+        "RunCorrectionTarget:",
     ] {
         assert!(spec.contains(needle), "openapi.yaml missing {needle}");
     }
