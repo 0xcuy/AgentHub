@@ -667,6 +667,9 @@
     };
 
     const fallbackCopy = () => promptPromise.then(async (text) => {
+      if (copyPromptEpoch(handoffId) !== copyEpoch) {
+        throw new Error(blockedCopyFallback(text));
+      }
       try {
         await writeClipboard(text);
       } catch (_) {
@@ -678,7 +681,12 @@
       let writePromise = null;
       try {
         const item = new ClipboardItem({
-          'text/plain': promptPromise.then((text) => new Blob([text], { type: 'text/plain' })),
+          'text/plain': promptPromise.then((text) => {
+            if (copyPromptEpoch(handoffId) !== copyEpoch) {
+              throw new Error('The checklist changed while the pickup prompt was loading.');
+            }
+            return new Blob([text], { type: 'text/plain' });
+          }),
         });
         writePromise = navigator.clipboard.write([item]);
       } catch (_) {
