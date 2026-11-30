@@ -27,6 +27,7 @@
     agents: () => showAgents(),
     notify: () => showNotifications(),
     runs: () => showRuns(),
+    corrections: () => showCorrections(),
     handoffs: () => showHandoffs(),
     deadletters: () => showDeadLetters(),
     github: () => showGithub(),
@@ -990,6 +991,20 @@
       return;
     }
     await window.AgentHubRunSteps.show({ active: () => state.view?.kind === 'runs' });
+  }
+
+  /* ---------- live run steering (module-owned view) ---------- */
+  async function showCorrections() {
+    state.view = { kind: 'corrections' };
+    paneTitle.textContent = 'Run Steering';
+    paneSub.textContent = 'Mid-run corrections without cancelling work';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubCorrections?.show) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Run Steering module unavailable</b>The corrections.js asset did not load.</div>`;
+      return;
+    }
+    await window.AgentHubCorrections.show({ active: () => state.view?.kind === 'corrections' });
   }
 
   /* ---------- handoffs & proof cards (module-owned view) ---------- */
@@ -2250,7 +2265,7 @@
       ({
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         notify: showNotifications,
-        runs: showRuns, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
+        runs: showRuns, corrections: showCorrections, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
         tasks: showTasks, usage: showUsage, ledger: showLedger,
       })[b.dataset.view]();
     }));

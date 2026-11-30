@@ -74,9 +74,19 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_EVENTS.to_string());
     for kind in events.split(',') {
-        if !matches!(kind.trim(), "dm" | "mention" | "channel_message" | "task" | "approval" | "reply.delivery_failed") {
+        if !matches!(
+            kind.trim(),
+            "dm"
+                | "mention"
+                | "channel_message"
+                | "task"
+                | "approval"
+                | "reply.delivery_failed"
+                | "run.correction_queued"
+                | "run.correction_applied"
+        ) {
             return Err(format!(
-                "invalid --events entry {:?}; valid: dm,mention,channel_message,task,approval,reply.delivery_failed",
+                "invalid --events entry {:?}; valid: dm,mention,channel_message,task,approval,reply.delivery_failed,run.correction_queued,run.correction_applied",
                 kind.trim()
             ));
         }
@@ -114,7 +124,17 @@ pub fn parse_listen_args(rest: &[String]) -> Result<ListenOptions, String> {
 pub fn wake_id(ev: &Value) -> Option<u64> {
     let id = ev["id"].as_u64()?;
     let ty = ev["type"].as_str()?;
-    if !matches!(ty, "dm" | "mention" | "channel_message" | "inbox_message" | "task" | "approval") {
+    if !matches!(
+        ty,
+        "dm"
+            | "mention"
+            | "channel_message"
+            | "inbox_message"
+            | "task"
+            | "approval"
+            | "run.correction_queued"
+            | "run.correction_applied"
+    ) {
         return None;
     }
     if matches!(ty, "dm" | "mention" | "channel_message" | "inbox_message") {

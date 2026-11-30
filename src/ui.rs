@@ -19,6 +19,7 @@ const HANDOFFS_JS: &str = include_str!("../static/handoffs.js");
 const DEAD_LETTERS_JS: &str = include_str!("../static/dead_letters.js");
 const BRIEFS_JS: &str = include_str!("../static/briefs.js");
 const RUN_STEPS_JS: &str = include_str!("../static/run_steps.js");
+const CORRECTIONS_JS: &str = include_str!("../static/corrections.js");
 const CHANGELOG: &str = include_str!("../static/changelog.html");
 const CHANGELOG_JS: &str = include_str!("../static/changelog.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
@@ -93,6 +94,11 @@ fn run_steps_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(RUN_STEPS_JS.as_bytes()))
 }
 
+fn corrections_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(CORRECTIONS_JS.as_bytes()))
+}
+
 fn changelog_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(CHANGELOG_JS.as_bytes()))
@@ -142,6 +148,10 @@ fn app_html() -> &'static str {
         .replace(
             "/run_steps.js\"",
             &format!("/run_steps.js?v={}\"", run_steps_asset().version),
+        )
+        .replace(
+            "/corrections.js\"",
+            &format!("/corrections.js?v={}\"", corrections_asset().version),
         )
     })
 }
@@ -421,6 +431,16 @@ pub async fn run_steps_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         run_steps_asset(),
         RUN_STEPS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn corrections_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        corrections_asset(),
+        CORRECTIONS_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

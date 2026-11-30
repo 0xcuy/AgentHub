@@ -236,6 +236,20 @@ pub async fn stream(
                     None
                 }
             }
+                LiveEvent::RunCorrectionQueued { workspace_id: ws, correction } => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "run.correction_queued", "correction": correction }).to_string())
+                } else {
+                    None
+                }
+            }
+                LiveEvent::RunCorrectionApplied { workspace_id: ws, correction } => {
+                if ws == workspace_id {
+                    Some(serde_json::json!({ "type": "run.correction_applied", "correction": correction }).to_string())
+                } else {
+                    None
+                }
+            }
                 _ => None, // task/approval events: inbox stream ignores them
             },
             Err(_) => None, // sender lagged; the replay above covers the gap

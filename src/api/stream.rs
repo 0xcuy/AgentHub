@@ -28,7 +28,16 @@ use tokio_stream::StreamExt;
 /// Wake kinds accepted by `?events=` / `?types=`. `approval` deliberately
 /// covers both human approvals and triage decisions so the CLI default
 /// `dm,task,approval` wakes on every decision an agent is waiting for.
-pub const EVENT_TYPES: [&str; 6] = ["dm", "mention", "channel_message", "task", "approval", "reply.delivery_failed"];
+pub const EVENT_TYPES: [&str; 8] = [
+    "dm",
+    "mention",
+    "channel_message",
+    "task",
+    "approval",
+    "reply.delivery_failed",
+    "run.correction_queued",
+    "run.correction_applied",
+];
 
 pub const DEFAULT_POLL_WAIT_SECS: u64 = 20;
 pub const MAX_POLL_WAIT_SECS: u64 = 30;
@@ -306,6 +315,28 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "workspace_id": workspace_id,
                 "sender_id": dead_letter["source_agent_id"],
                 "dead_letter": dead_letter,
+            })
+        }
+        LiveEvent::RunCorrectionQueued { workspace_id: ws, correction } if *ws == workspace_id => {
+            json!({
+                "id": id,
+                "type": "run.correction_queued",
+                "kind": "correction",
+                "workspace_id": workspace_id,
+                "sender_id": correction["author_agent_id"],
+                "run_id": correction["run_id"],
+                "correction": correction,
+            })
+        }
+        LiveEvent::RunCorrectionApplied { workspace_id: ws, correction } if *ws == workspace_id => {
+            json!({
+                "id": id,
+                "type": "run.correction_applied",
+                "kind": "correction",
+                "workspace_id": workspace_id,
+                "sender_id": correction["run_agent_id"],
+                "run_id": correction["run_id"],
+                "correction": correction,
             })
         }
         _ => return None,
