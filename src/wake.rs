@@ -116,10 +116,14 @@ mod tests {
     }
 
     #[test]
-    fn mention_is_case_insensitive_on_body_only() {
-        assert!(mention_matches("HELLO @ALPHA", "alpha"));
+    fn mention_contract_requires_lowercased_body_and_handle() {
+        // Callers pass a lowercased body; wake_verdict does that internally.
+        let body = "HELLO @ALPHA".to_lowercase();
+        assert!(mention_matches(&body, "alpha"));
+
         assert!(!mention_matches("hello alpha", "alpha"));
-        assert!(!mention_matches("hello @Alpha", "Alpha"));
+        // Handles are stored lowercase, so an uppercase handle never matches.
+        assert!(!mention_matches("hello @alpha", "ALPHA"));
     }
 
     #[test]

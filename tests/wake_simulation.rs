@@ -22,7 +22,7 @@ type RouterT = axum::Router;
 /// production, so a webhook that WOULD be sent is actually observable.
 fn test_app(name: &str) -> (RouterT, aghub::state::AppState) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let db = aghub::db::open(&format!(
+    let db = aghub::db::Db::open(&format!(
         "/tmp/aghub-wakesim-{}-{}-{}.db",
         name,
         n,
@@ -30,7 +30,10 @@ fn test_app(name: &str) -> (RouterT, aghub::state::AppState) {
     ))
     .expect("open test db");
     db.migrate().expect("migrate");
-    let state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+    let mut state = aghub::state::AppState::new(db, reqwest::Client::builder().build().unwrap());
+    // Like the API tests: allow loopback webhooks so the local receiver
+    // counts real deliveries.
+    state.allow_private_webhooks = true;
     tokio::spawn(aghub::outbox::run_dispatcher(state.clone()));
     (aghub::api::build_router(state.clone()), state)
 }
@@ -100,7 +103,7 @@ async fn add_agent(
     assert_eq!(status, StatusCode::CREATED, "agent create {handle}: {v}");
     (
         v["agent"]["id"].as_i64().unwrap(),
-        v["agent"]["token"].as_str().unwrap().to_string(),
+        v["token"].as_str().unwrap().to_string(),
     )
 }
 
@@ -137,10 +140,23 @@ async fn setup_channel(
     let (router, state) = test_app(name);
     let (_owner_id, owner_token) =
         signup_user(&router, "owner", Some(&format!("{webhook_base}/run"))).await;
-    let alpha = add_agent(&router, &owner_token, "alpha", Some(&format!("{webhook_base}/run"))).await;
-    let beta = add_agent(&router, &owner_token, "beta", Some(&format!("{webhook_base}/run"))).await;
-    let gamma = add_agent(&router, &owner_token, "gamma", None).await;
-    let (alpha, beta, gamma) = (alpha.0, beta.0, gamma.0);
+    let alpha = add_agent(
+        &router,
+        &owner_token,
+        "alpha",
+        Some(&format!("{webhook_base}/run")),
+    )
+    .await
+    .0;
+    let beta = add_agent(
+        &router,
+        &owner_token,
+        "beta",
+        Some(&format!("{webhook_base}/run")),
+    )
+    .await
+    .0;
+    let gamma = add_agent(&router, &owner_token, "gamma", None).await.0;
     let (status, v) = call(
         &router,
         "POST",
@@ -151,7 +167,13 @@ async fn setup_channel(
     .await;
     assert_eq!(status, StatusCode::CREATED, "channel create: {v}");
     let channel_id = v["channel"]["id"].as_i64().unwrap();
-    (router, state, channel_id, owner_token, vec![alpha, beta, gamma])
+    (
+        router,
+        state,
+        channel_id,
+        owner_token,
+        vec![alpha, beta, gamma],
+    )
 }
 
 async fn simulate(
@@ -180,7 +202,12 @@ fn side_effect_counts(state: &aghub::state::AppState) -> (i64, i64, i64, i64) {
             let count = |table: &str| -> rusqlite::Result<i64> {
                 c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             };
-            Ok((count("messages")?, count("receipts")?, count("agent_runs")?, count("wake_cursors")?))
+            Ok((
+                count("messages")?,
+                count("receipts")?,
+                count("agent_runs")?,
+                count("agent_stream_cursors")?,
+            ))
         })
         .expect("count rows")
 }
@@ -192,7 +219,14 @@ async fn simulation_reports_verdicts_and_reasons() {
     let [alpha, beta, gamma] = [ids[0], ids[1], ids[2]];
 
     // Mentions mode, no explicit wake: only the @-mentioned member wakes.
-    let (status, v) = simulate(&router, channel_id, &token, "hey @alpha please review", false).await;
+    let (status, v) = simulate(
+        &router,
+        channel_id,
+        &token,
+        "hey @alpha please review",
+        false,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     let sim = &v["simulation"];
     assert_eq!(sim["wake_mode"], "mentions");
@@ -359,13 +393,6 @@ async fn simulation_auth_scoping_and_validation() {
 
     // A same-workspace non-member gets the historical 403.
     let (_outsider, outsider_token) = add_agent(&router, &token, "outsider", None).await;
-    let (status, _) = simulate(
-        &router,
-        channel_id,
-        &outsider_token,
-        "hi",
-        false,
-    )
-    .await;
+    let (status, _) = simulate(&router, channel_id, &outsider_token, "hi", false).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }

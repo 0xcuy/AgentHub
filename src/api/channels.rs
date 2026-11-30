@@ -513,14 +513,23 @@ pub async fn simulate_wake(
         )?;
         let rows = stmt
             .query_map(params![id, agent.id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let results: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|(member_id, handle, has_webhook)| {
-                let (verdict, reason) =
-                    crate::wake::webhook_verdict(&wake_mode, explicit_wake, &body, &handle, has_webhook);
+                let (verdict, reason) = crate::wake::webhook_verdict(
+                    &wake_mode,
+                    explicit_wake,
+                    &body,
+                    &handle,
+                    has_webhook,
+                );
                 serde_json::json!({
                     "agent_id": member_id,
                     "handle": handle,
