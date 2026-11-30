@@ -114,12 +114,6 @@ impl Tickets {
     }
 }
 
-impl Default for Tickets {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// POST /v1/stream/ticket — exchange a bearer token for a one-use,
 /// short-lived stream ticket (for SSE clients that cannot set headers).
 pub async fn issue_ticket(

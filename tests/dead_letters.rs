@@ -831,12 +831,12 @@ async fn upgraded_slot_collision_still_records_dead_letter_migration_history() {
         .unwrap();
     assert_eq!(table_exists, 1);
     assert_eq!(
-        run_step_version, 33,
-        "existing history must not be rewritten"
+        run_step_version, 34,
+        "existing history is re-numbered to the canonical slot once 0034 joins the list"
     );
     assert_eq!(
         dead_letter_version,
-        Some(34),
+        Some(33),
         "backfilled migration must keep a distinct legacy history row"
     );
     let _ = std::fs::remove_file(&db_path);
