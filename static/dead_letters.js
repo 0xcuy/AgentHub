@@ -398,17 +398,44 @@
     await reload();
   }
 
+  async function fetchMissingDeadLetters() {
+    const knownIds = new Set(state.items.map((item) => item.id));
+    const boundary = state.items[0]?.id;
+    const missing = [];
+    let afterId = null;
+    let totalCount = state.totalCount;
+    let foundBoundary = boundary === undefined;
+    // Workspace quota caps pending rows at 1000; ten 100-row pages are a full sync.
+    for (let pageNo = 0; pageNo < 10 && !foundBoundary; pageNo += 1) {
+      const params = new URLSearchParams({ status: state.status, limit: '100' });
+      if (afterId) params.set('after_id', String(afterId));
+      const v = await api(`/v1/dead-letters?${params.toString()}`, { cache: 'no-store' });
+      totalCount = Number(v.total_count ?? totalCount);
+      for (const item of v.dead_letters || []) {
+        if (item.id === boundary) {
+          foundBoundary = true;
+          break;
+        }
+        if (!knownIds.has(item.id)) missing.push(item);
+      }
+      if (!v.next_after_id) break;
+      afterId = v.next_after_id;
+    }
+    return { missing, totalCount };
+  }
+
   async function applyLiveDeadLetter(deadLetter) {
     try {
-      await loadReferenceData();
+      const [, sync] = await Promise.all([loadReferenceData(), fetchMissingDeadLetters()]);
+      if (!activeFn() || deadLetter.status !== state.status) return;
+      if (sync.missing.length === 0) return;
+      state.items = sync.missing.concat(state.items);
+      state.totalCount = sync.totalCount;
+      renderPreservingSelections();
     } catch {
-      return;
+      // The badge still reflects the server count; the manual Refresh button
+      // remains available if this live reconciliation fails.
     }
-    if (!activeFn() || deadLetter.status !== state.status) return;
-    if (state.items.some((item) => item.id === deadLetter.id)) return;
-    state.items.unshift(deadLetter);
-    state.totalCount += 1;
-    renderPreservingSelections();
   }
 
   function refresh(data) {
