@@ -15,6 +15,7 @@ pub mod messages;
 pub mod notes;
 pub mod proofs;
 pub mod reactions;
+pub mod run_steps;
 pub mod runs;
 pub mod status;
 pub mod stream;
@@ -58,6 +59,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/briefs.js", get(crate::ui::briefs_script))
         .route("/static/briefs.js", get(crate::ui::briefs_script))
+        .route("/run_steps.js", get(crate::ui::run_steps_script))
+        .route("/static/run_steps.js", get(crate::ui::run_steps_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/status", get(status::page))
@@ -151,6 +154,24 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/runs", post(runs::create).get(runs::list))
         .route("/v1/runs/{id}", get(runs::get))
         .route("/v1/runs/{id}/complete", post(runs::complete))
+        .route("/v1/runs/{id}/steps/begin", post(run_steps::begin))
+        .route(
+            "/v1/runs/{id}/steps/{step_key}/complete",
+            post(run_steps::complete),
+        )
+        .route(
+            "/v1/runs/{id}/steps/{step_key}/fail",
+            post(run_steps::fail),
+        )
+        .route(
+            "/v1/runs/{id}/steps/{step_key}/resolve-check",
+            post(run_steps::resolve_check),
+        )
+        .route("/v1/runs/{id}/resume-plan", get(run_steps::resume_plan))
+        .route(
+            "/v1/run-steps/recent-runs",
+            get(run_steps::recent_runs),
+        )
         .route(
             "/v1/triage/rules",
             get(triage::list_rules).post(triage::create_rule),
