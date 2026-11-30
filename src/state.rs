@@ -197,7 +197,8 @@ pub fn github_max_repos_from_env() -> i64 {
 
 fn bearer_digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn load_bearer_token_cache(db: &crate::db::Db) -> BearerTokenCache {
