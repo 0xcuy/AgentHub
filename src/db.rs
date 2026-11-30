@@ -469,6 +469,7 @@ mod tests {
         assert_eq!(colliding, following + 1);
     }
 
+    #[test]
     fn startup_migration_records_handoff_when_upgrade_order_occupies_slot() {
         let unique = format!(
             "aghub-handoff-migration-{}-{}.db",
