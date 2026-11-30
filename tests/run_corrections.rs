@@ -145,6 +145,22 @@ async fn post_correction(
     .await
 }
 
+#[test]
+fn openapi_documents_run_correction_worker_endpoints() {
+    let spec = include_str!("../openapi.yaml");
+    for needle in [
+        "/v1/runs/{id}/corrections:",
+        "/v1/runs/{id}/corrections/poll:",
+        "/v1/runs/{id}/corrections/{correction_id}/apply:",
+        "/v1/run-corrections/active-runs:",
+        "run.correction_queued",
+        "run.correction_applied",
+        "so retrying after a lost",
+    ] {
+        assert!(spec.contains(needle), "openapi.yaml missing {needle}");
+    }
+}
+
 #[tokio::test]
 async fn corrections_queue_poll_seen_and_apply_flow() {
     let (router, db) = test_app_with_db();
@@ -195,7 +211,9 @@ async fn corrections_queue_poll_seen_and_apply_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v["corrections"].as_array().unwrap().len(), 0);
+    let retry_polled = v["corrections"].as_array().unwrap();
+    assert_eq!(retry_polled.len(), 2);
+    assert!(retry_polled.iter().all(|c| c["status"] == "seen"));
 
     let correction_id = first["correction"]["id"].as_i64().unwrap();
     let (status, v) = call(
@@ -213,6 +231,20 @@ async fn corrections_queue_poll_seen_and_apply_flow() {
         "Applied before the rendering step"
     );
     assert!(v["correction"]["applied_at"].is_string());
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/runs/{run_id}/corrections/poll"),
+        Some(token),
+        Some(json!({ "mark_seen": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let pending = v["corrections"].as_array().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["status"], "seen");
+    assert_ne!(pending[0]["id"], correction_id);
 
     let (status, v) = call(
         &router,
@@ -321,11 +353,10 @@ async fn corrections_are_capped_per_run() {
     let token = "test-bootstrap-token";
     let run_id = seed_run(&db, token, "queued");
     db.with(|c| {
-        let agent_id: i64 = c.query_row(
-            "SELECT id FROM agents WHERE token = ?1",
-            [token],
-            |r| r.get(0),
-        )?;
+        let agent_id: i64 =
+            c.query_row("SELECT id FROM agents WHERE token = ?1", [token], |r| {
+                r.get(0)
+            })?;
         for index in 0..100 {
             let status = if index == 0 { "queued" } else { "applied" };
             c.execute(

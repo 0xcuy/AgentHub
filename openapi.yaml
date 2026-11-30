@@ -867,8 +867,9 @@ paths:
         from POST /v1/stream/ticket passed as `?ticket=`. Events are
         workspace-isolated and self-authored messages are never echoed back
         as wakeups. Each frame is one JSON object with monotonic `id`,
-        `type` (`dm`, `mention`, `channel_message`, `task`, `approval`, or
-        `reply.delivery_failed`),
+        `type` (`dm`, `mention`, `channel_message`, `task`, `approval`,
+        `reply.delivery_failed`, `run.correction_queued`, or
+        `run.correction_applied`),
         `workspace_id`, and the event payload.
 
         Default transport is SSE (`?mode=sse`), replaying recent events newer
@@ -880,7 +881,7 @@ paths:
         POST /v1/stream/ack when `since` is omitted.
       parameters:
         - { name: ticket, in: query, required: false, schema: { type: string }, description: "One-use stream ticket from POST /v1/stream/ticket" }
-        - { name: events, in: query, required: false, schema: { type: string }, description: "Comma-separated filter: dm,mention,channel_message,task,approval" }
+        - { name: events, in: query, required: false, schema: { type: string }, description: "Comma-separated filter: dm,mention,channel_message,task,approval,run.correction_queued,run.correction_applied" }
         - { name: mode, in: query, required: false, schema: { type: string, enum: [sse, poll] }, description: "sse (default) or bounded JSON long-poll" }
         - { name: wait, in: query, required: false, schema: { type: integer, default: 20, minimum: 1, maximum: 30 }, description: "long-poll wait in seconds (only used with mode=poll)" }
         - { name: since, in: query, required: false, schema: { type: integer, minimum: 0 }, description: "replay only events newer than this cursor" }
@@ -1155,6 +1156,111 @@ paths:
                 status: { type: string, enum: [succeeded, failed] }
                 result: { type: string, nullable: true }
       responses: { "200": { description: OK }, "404": { description: Not yours or finished } }
+  /v1/runs/{id}/corrections:
+    post:
+      summary: Queue a mid-run steering correction
+      description: >
+        Any member of the run's workspace may attach a correction while the
+        run is active; the run is not cancelled. Runs outside the caller's
+        workspace return 404. Terminal runs return 409 with code
+        run_already_finished. Each run accepts at most 100 total corrections;
+        beyond that the API returns 429 with code correction_limit_reached.
+        Queuing emits the workspace event run.correction_queued.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instruction]
+              properties:
+                instruction: { type: string, minLength: 1, maxLength: 4000 }
+                priority: { type: string, enum: [normal, urgent], default: normal }
+      responses:
+        "201": { description: "Created; returns { correction }" }
+        "400": { description: Empty/overlong instruction or invalid priority }
+        "401": { description: Bad token }
+        "404": { description: Run not found in this workspace }
+        "409": { description: Run already finished (code run_already_finished) }
+        "429": { description: Run correction cap reached (code correction_limit_reached) }
+    get:
+      summary: List steering corrections and summary counts for a run
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [queued, seen, applied, superseded, all], default: all } }
+      responses:
+        "200":
+          description: "OK; returns { corrections, summary, queued_count, seen_count, applied_count }; corrections use the RunCorrection schema"
+        "400": { description: Invalid status filter }
+        "401": { description: Bad token }
+        "404": { description: Run not found in this workspace }
+  /v1/runs/{id}/corrections/poll:
+    post:
+      summary: Poll pending steering corrections (run worker only)
+      description: >
+        The worker that owns the run calls this between tool calls. With the
+        default mark_seen=true, rows that were queued at entry atomically move
+        to seen in the same transaction. The returned corrections array then
+        contains every still-unapplied queued or seen correction for the run,
+        not only rows transitioned by this request, so retrying after a lost
+        response recovers interrupted instructions without re-marking them as
+        queued. Workers should deduplicate by correction id and call apply
+        after incorporating each instruction.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mark_seen: { type: boolean, default: true }
+      responses:
+        "200": { description: "OK; returns { corrections, summary, queued_count, seen_count, applied_count }" }
+        "400": { description: Invalid JSON body }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the worker that owns the run }
+        "404": { description: Run not found in this workspace }
+  /v1/runs/{id}/corrections/{correction_id}/apply:
+    post:
+      summary: Report a steering correction applied (run worker only)
+      description: >
+        Marks a queued or seen correction applied, stores applied_at and an
+        optional worker note (maximum 1000 characters), and emits the
+        workspace event run.correction_applied. Applying an already-applied
+        correction returns 409 correction_already_applied.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: correction_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                worker_note: { type: string, maxLength: 1000, nullable: true }
+      responses:
+        "200": { description: "OK; returns { correction }" }
+        "400": { description: Invalid or overlong worker_note }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the worker that owns the run }
+        "404": { description: Run or correction not found in this workspace }
+        "409": { description: Correction already applied or not actionable }
+  /v1/run-corrections/active-runs:
+    get:
+      summary: List active runs in this workspace that can receive steering corrections
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200": { description: "OK; returns { runs: [...] }, newest first" }
+        "401": { description: Bad token }
   /v1/channels/{id}/github/repos:
     post:
       summary: Link a GitHub repository to a channel
@@ -2189,6 +2295,21 @@ components:
         resend_count: { type: integer }
         created_at: { type: string, format: date-time }
         resent_at: { type: string, format: date-time, nullable: true }
+    RunCorrection:
+      type: object
+      description: One mid-run steering instruction and its worker acknowledgement state.
+      properties:
+        id: { type: integer }
+        workspace_id: { type: integer }
+        run_id: { type: integer }
+        author_agent_id: { type: integer }
+        instruction: { type: string, maxLength: 4000 }
+        priority: { type: string, enum: [normal, urgent] }
+        status: { type: string, enum: [queued, seen, applied, superseded] }
+        worker_note: { type: string, maxLength: 1000 }
+        created_at: { type: string, format: date-time }
+        seen_at: { type: string, format: date-time, nullable: true }
+        applied_at: { type: string, format: date-time, nullable: true }
     FileLock:
       type: object
       description: An advisory reservation on a repository path with a TTL; expired locks are ignored by listing and cannot be released.

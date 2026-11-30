@@ -111,20 +111,27 @@ fn run_in_workspace(
     })
 }
 
-fn correction_counts(c: &rusqlite::Connection, run_id: i64) -> rusqlite::Result<(i64, i64, i64)> {
+fn correction_counts(
+    c: &rusqlite::Connection,
+    workspace_id: i64,
+    run_id: i64,
+) -> rusqlite::Result<(i64, i64, i64)> {
     let queued: i64 = c.query_row(
-        "SELECT COUNT(*) FROM run_corrections WHERE run_id = ?1 AND status = 'queued'",
-        [run_id],
+        "SELECT COUNT(*) FROM run_corrections
+         WHERE workspace_id = ?1 AND run_id = ?2 AND status = 'queued'",
+        params![workspace_id, run_id],
         |r| r.get(0),
     )?;
     let seen: i64 = c.query_row(
-        "SELECT COUNT(*) FROM run_corrections WHERE run_id = ?1 AND status = 'seen'",
-        [run_id],
+        "SELECT COUNT(*) FROM run_corrections
+         WHERE workspace_id = ?1 AND run_id = ?2 AND status = 'seen'",
+        params![workspace_id, run_id],
         |r| r.get(0),
     )?;
     let applied: i64 = c.query_row(
-        "SELECT COUNT(*) FROM run_corrections WHERE run_id = ?1 AND status = 'applied'",
-        [run_id],
+        "SELECT COUNT(*) FROM run_corrections
+         WHERE workspace_id = ?1 AND run_id = ?2 AND status = 'applied'",
+        params![workspace_id, run_id],
         |r| r.get(0),
     )?;
     Ok((queued, seen, applied))
@@ -132,31 +139,36 @@ fn correction_counts(c: &rusqlite::Connection, run_id: i64) -> rusqlite::Result<
 
 fn list_corrections(
     c: &rusqlite::Connection,
+    workspace_id: i64,
     run_id: i64,
     status_filter: Option<&str>,
 ) -> rusqlite::Result<Vec<RunCorrection>> {
     let sql = format!(
         "SELECT {CORRECTION_COLS} FROM run_corrections
-         WHERE run_id = ?1 {} ORDER BY id ASC",
+         WHERE workspace_id = ?1 AND run_id = ?2 {} ORDER BY id ASC",
         if status_filter.is_some() {
-            "AND status = ?2"
+            "AND status = ?3"
         } else {
             ""
         }
     );
     let mut stmt = c.prepare(&sql)?;
     let rows = if let Some(status) = status_filter {
-        stmt.query_map(params![run_id, status], map_correction)?
+        stmt.query_map(params![workspace_id, run_id, status], map_correction)?
             .collect::<rusqlite::Result<Vec<_>>>()
     } else {
-        stmt.query_map([run_id], map_correction)?
+        stmt.query_map(params![workspace_id, run_id], map_correction)?
             .collect::<rusqlite::Result<Vec<_>>>()
     };
     rows
 }
 
-fn counts_json(c: &rusqlite::Connection, run_id: i64) -> rusqlite::Result<Value> {
-    let (queued_count, seen_count, applied_count) = correction_counts(c, run_id)?;
+fn counts_json(
+    c: &rusqlite::Connection,
+    workspace_id: i64,
+    run_id: i64,
+) -> rusqlite::Result<Value> {
+    let (queued_count, seen_count, applied_count) = correction_counts(c, workspace_id, run_id)?;
     Ok(json!({
         "queued_count": queued_count,
         "seen_count": seen_count,
@@ -222,7 +234,10 @@ pub async fn create(
 
     let (correction, run_agent_id) = state.db.try_with(|c| {
         let run = run_in_workspace(c, run_id, agent.workspace_id)?;
-        if matches!(run.status.as_str(), "succeeded" | "failed" | "canceled" | "complete") {
+        if matches!(
+            run.status.as_str(),
+            "succeeded" | "failed" | "canceled" | "complete"
+        ) {
             return Err(ApiError::with_code(
                 StatusCode::CONFLICT,
                 "run_already_finished",
@@ -231,8 +246,9 @@ pub async fn create(
         }
         let tx = c.transaction()?;
         let existing_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM run_corrections WHERE run_id = ?1",
-            [run_id],
+            "SELECT COUNT(*) FROM run_corrections
+             WHERE workspace_id = ?1 AND run_id = ?2",
+            params![agent.workspace_id, run_id],
             |r| r.get(0),
         )?;
         if existing_count >= MAX_CORRECTIONS_PER_RUN {
@@ -296,8 +312,8 @@ pub async fn list(
     let filter = (status_filter != "all").then_some(status_filter);
     let (corrections, summary) = state.db.try_with(|c| {
         run_in_workspace(c, run_id, agent.workspace_id)?;
-        let corrections = list_corrections(c, run_id, filter)?;
-        let summary = counts_json(c, run_id)?;
+        let corrections = list_corrections(c, agent.workspace_id, run_id, filter)?;
+        let summary = counts_json(c, agent.workspace_id, run_id)?;
         Ok((corrections, summary))
     })?;
     Ok(Json(json!({
@@ -345,31 +361,38 @@ pub async fn poll(
         let ids = {
             let mut stmt = tx.prepare(
                 "SELECT id FROM run_corrections
-                 WHERE run_id = ?1 AND status = 'queued' ORDER BY id ASC",
+                 WHERE workspace_id = ?1 AND run_id = ?2 AND status = 'queued'
+                 ORDER BY id ASC",
             )?;
             let rows = stmt
-                .query_map([run_id], |r| r.get::<_, i64>(0))?
+                .query_map(params![agent.workspace_id, run_id], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
         let now = now_iso();
-        let mut corrections = Vec::with_capacity(ids.len());
-        for correction_id in ids {
-            if mark_seen {
+        if mark_seen {
+            for correction_id in ids {
                 tx.execute(
                     "UPDATE run_corrections
                      SET status = 'seen', seen_at = ?1
-                     WHERE id = ?2 AND status = 'queued'",
-                    params![now, correction_id],
+                     WHERE id = ?2 AND workspace_id = ?3 AND status = 'queued'",
+                    params![now, correction_id, agent.workspace_id],
                 )?;
             }
-            corrections.push(tx.query_row(
-                &format!("SELECT {CORRECTION_COLS} FROM run_corrections WHERE id = ?1"),
-                [correction_id],
-                map_correction,
-            )?);
         }
-        let summary = counts_json(&tx, run_id)?;
+        let corrections = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {CORRECTION_COLS} FROM run_corrections
+                     WHERE workspace_id = ?1 AND run_id = ?2
+                       AND status IN ('queued', 'seen')
+                     ORDER BY id ASC"
+            ))?;
+            let rows = stmt
+                .query_map(params![agent.workspace_id, run_id], map_correction)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let summary = counts_json(&tx, agent.workspace_id, run_id)?;
         tx.commit()?;
         Ok((corrections, summary))
     })?;
