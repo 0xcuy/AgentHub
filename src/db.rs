@@ -90,6 +90,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0032_a2a_push_config_version",
         include_str!("../migrations/0032_a2a_push_config_version.sql"),
     ),
+    (
+        "0033_personal_notifications",
+        include_str!("../migrations/0033_personal_notifications.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];

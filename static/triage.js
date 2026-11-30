@@ -315,6 +315,7 @@
   function pendingCard(item, admin, index) {
     const card = el('article', `triage-card risk-${item.risk_level || 'low'} enter`);
     card.style.setProperty('--d', `${Math.min(index, 6) * 24}ms`);
+    card.dataset.item = item.id;
 
     const top = el('div', 'triage-card-top');
     const agentBox = el('div', 'triage-agent');
@@ -584,5 +585,16 @@
     refreshBadge,
     refresh: () => refreshAll(false),
     markClosed() { viewOpen = false; },
+    // Deep-link target from a personal notification: center and flash the
+    // exact triage item the link points at. False when it is not rendered
+    // (already decided or filtered out).
+    highlight(id) {
+      const card = stream.querySelector(`[data-item="${Number(id)}"]`);
+      if (!card) return false;
+      card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      card.classList.add('deep-link-flash');
+      setTimeout(() => card.classList.remove('deep-link-flash'), 5000);
+      return true;
+    },
   };
 })();

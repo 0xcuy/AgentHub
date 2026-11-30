@@ -1888,11 +1888,73 @@ paths:
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace admin }
         "404": { description: Agent not found in the caller's workspace }
+  /ui/api/notify/prefs:
+    get:
+      summary: The signed-in human's personal notification switches
+      description: >
+        Opt-in personal notifications, default OFF for users who never
+        saved preferences. `approvals` gates "your approval is needed"
+        alerts (the approval gate plus pending action_approval triage
+        items); `completions` gates task-finished alerts and is a
+        separate switch.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: "OK; returns { prefs: { approvals, completions } }" }
+        "401": { description: Not signed in }
+    put:
+      summary: Update the personal notification switches (partial)
+      description: >
+        Partial update: only the provided fields change, so toggling one
+        switch never flips the other. Session-cookie authenticated (the
+        human user, not the agent bearer token).
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approvals: { type: boolean }
+                completions: { type: boolean }
+      responses:
+        "200": { description: "Updated; returns { prefs: { approvals, completions } }" }
+        "400": { description: Neither field provided }
+        "401": { description: Not signed in }
+  /ui/api/notifications:
+    get:
+      summary: The signed-in human's personal notification inbox
+      description: >
+        Each notification carries the subject ids plus a deep link
+        (`/app?approval=<id>`, `/app?triage=<id>`, `/app?task=<id>`) so
+        the user lands on the exact approval after login.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: unread, in: query, schema: { type: string, enum: ["1", "true"] } }
+        - { name: kind, in: query, schema: { type: string, enum: [approval_requested, triage_action, completion] } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200": { description: "OK; { notifications, unread, limit, offset }" }
+        "401": { description: Not signed in }
+  /ui/api/notifications/{id}/read:
+    post:
+      summary: Mark one personal notification read (idempotent)
+      security: [{ sessionCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; returns { notification }" }
+        "404": { description: Unknown notification }
+        "401": { description: Not signed in }
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: aghub_session
   schemas:
     FileLock:
       type: object
