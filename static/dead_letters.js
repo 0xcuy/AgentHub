@@ -21,6 +21,7 @@
   };
   let activeFn = () => false;
   let showSeq = 0;
+  let liveRefreshQueue = Promise.resolve();
 
   const $ = (sel) => document.querySelector(sel);
   const stream = () => $('#stream');
@@ -397,15 +398,24 @@
     await reload();
   }
 
-  function refresh(data) {
-    refreshBadge();
-    if (!activeFn()) return;
-    const deadLetter = data?.dead_letter;
-    if (!deadLetter || deadLetter.status !== state.status) return;
+  async function applyLiveDeadLetter(deadLetter) {
+    try {
+      await loadReferenceData();
+    } catch {
+      return;
+    }
+    if (!activeFn() || deadLetter.status !== state.status) return;
     if (state.items.some((item) => item.id === deadLetter.id)) return;
     state.items.unshift(deadLetter);
     state.totalCount += 1;
     renderPreservingSelections();
+  }
+
+  function refresh(data) {
+    refreshBadge();
+    const deadLetter = data?.dead_letter;
+    if (!deadLetter) return;
+    liveRefreshQueue = liveRefreshQueue.then(() => applyLiveDeadLetter(deadLetter));
   }
 
   window.AgentHubDeadLetters = { show, refreshBadge, refresh };
