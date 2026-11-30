@@ -459,3 +459,64 @@ async fn only_admin_can_force_complete_with_unresolved_items() {
     assert_eq!(v["handoff"]["status"], "completed");
     assert_eq!(v["progress"]["pending"], 1);
 }
+
+#[tokio::test]
+async fn legacy_complete_cannot_bypass_unresolved_checklist_items() {
+    let (router, _) = test_app_with_db();
+    let creator = register(&router, "legacy-creator").await;
+    let worker = register(&router, "legacy-worker").await;
+    let handoff = create_handoff(&router, &creator).await;
+    let handoff_id = handoff["id"].as_i64().unwrap();
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/items"),
+        Some(&creator),
+        Some(item_batch(1)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let item_id = v["items"][0]["id"].as_i64().unwrap();
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/pickup"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/complete"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "incomplete_handoff");
+    assert_eq!(v["pending_count"], 1);
+
+    let (status, v) = call(
+        &router,
+        "PATCH",
+        &format!("/v1/handoffs/{handoff_id}/items/{item_id}"),
+        Some(&worker),
+        Some(json!({ "status": "done", "result_summary": "finished" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/handoffs/{handoff_id}/complete"),
+        Some(&worker),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["handoff"]["status"], "completed");
+}

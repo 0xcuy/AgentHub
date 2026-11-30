@@ -175,7 +175,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/handoffs", post(handoffs::create).get(handoffs::list))
         .route("/v1/handoffs/{id}", get(handoffs::get_one))
         .route("/v1/handoffs/{id}/pickup", post(handoffs::pickup))
-        .route("/v1/handoffs/{id}/complete", post(handoffs::complete))
+        .route("/v1/handoffs/{id}/complete", post(handoff_items::complete_guarded))
         .route(
             "/v1/handoffs/{id}/items",
             post(handoff_items::create).get(handoff_items::list),

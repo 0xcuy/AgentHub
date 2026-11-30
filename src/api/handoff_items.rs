@@ -102,6 +102,14 @@ struct HandoffAccess {
     status: String,
 }
 
+struct CompletionDecision {
+    completed: bool,
+    items: Vec<HandoffItem>,
+    progress: HandoffItemsProgress,
+    missing: Vec<serde_json::Value>,
+    handoff: Option<super::handoffs::Handoff>,
+}
+
 fn valid_item_status(status: &str) -> bool {
     ITEM_STATUSES.contains(&status)
 }
@@ -279,6 +287,90 @@ fn can_update_items(agent: &Agent, handoff: &HandoffAccess, admin: bool) -> bool
 
 fn can_complete(agent: &Agent, handoff: &HandoffAccess, admin: bool) -> bool {
     admin || handoff.from_agent_id == agent.id || handoff.claimed_by_agent_id == Some(agent.id)
+}
+
+fn decide_completion(
+    c: &mut rusqlite::Connection,
+    agent: &Agent,
+    handoff_id: i64,
+    admin: bool,
+    allow_incomplete: bool,
+) -> Result<CompletionDecision, ApiError> {
+    let handoff = handoff_access(c, handoff_id, agent.workspace_id)?;
+    if !can_complete(agent, &handoff, admin) {
+        return Err(ApiError::forbidden_msg(
+            "only the creator, claimer, or workspace admin can complete a handoff",
+        ));
+    }
+    if handoff.status == "open" {
+        return Err(ApiError::conflict(
+            "handoff must be picked up before it is completed",
+        ));
+    }
+    if handoff.status == "completed" {
+        return Err(ApiError::with_code(
+            StatusCode::CONFLICT,
+            "already_completed",
+            "handoff is already completed",
+        ));
+    }
+    let items = select_items(c, handoff_id, agent.workspace_id, None)?;
+    let progress = progress_for(&items);
+    let missing = missing_items(&items);
+    let unresolved = progress.pending + progress.in_progress;
+    if unresolved > 0 && !allow_incomplete {
+        return Ok(CompletionDecision {
+            completed: false,
+            items,
+            progress,
+            missing,
+            handoff: None,
+        });
+    }
+    let changed = c.execute(
+        "UPDATE handoffs SET status = 'completed'
+         WHERE id = ?1 AND workspace_id = ?2 AND status = 'picked_up'",
+        params![handoff_id, agent.workspace_id],
+    )?;
+    if changed == 0 {
+        return Err(ApiError::conflict("handoff is not picked up"));
+    }
+    let handoff = select_full_handoff(c, handoff_id, agent.workspace_id)?;
+    Ok(CompletionDecision {
+        completed: true,
+        items,
+        progress,
+        missing,
+        handoff: Some(handoff),
+    })
+}
+
+fn incomplete_handoff_response(
+    progress: &HandoffItemsProgress,
+    missing: &[serde_json::Value],
+) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": {
+                "code": "incomplete_handoff",
+                "message": "handoff still has unresolved required items",
+            },
+            "pending_count": progress.pending + progress.in_progress,
+            "missing_items": missing,
+            "progress": progress,
+        })),
+    )
+        .into_response()
+}
+
+fn publish_handoff_completion(state: &AppState, handoff: &super::handoffs::Handoff) {
+    if let Ok(value) = serde_json::to_value(handoff) {
+        state.events.publish(LiveEvent::Handoff {
+            workspace_id: handoff.workspace_id,
+            handoff: value,
+        });
+    }
 }
 
 fn publish_item_updated(
@@ -570,68 +662,23 @@ pub async fn complete_checked(
             "only the workspace admin can force-complete an incomplete handoff",
         ));
     }
-    let decision = state.db.try_with(|c| {
-        let handoff = handoff_access(c, handoff_id, agent.workspace_id)?;
-        if !can_complete(&agent, &handoff, admin) {
-            return Err(ApiError::forbidden_msg(
-                "only the creator, claimer, or workspace admin can complete a handoff",
-            ));
-        }
-        if handoff.status == "open" {
-            return Err(ApiError::conflict(
-                "handoff must be picked up before it is completed",
-            ));
-        }
-        if handoff.status == "completed" {
-            return Err(ApiError::with_code(
-                StatusCode::CONFLICT,
-                "already_completed",
-                "handoff is already completed",
-            ));
-        }
-        let items = select_items(c, handoff_id, agent.workspace_id, None)?;
-        let progress = progress_for(&items);
-        let missing = missing_items(&items);
-        let unresolved = progress.pending + progress.in_progress;
-        if unresolved > 0 && !input.allow_incomplete {
-            return Ok((false, items, progress, missing, None));
-        }
-        let changed = c.execute(
-            "UPDATE handoffs SET status = 'completed'
-             WHERE id = ?1 AND workspace_id = ?2 AND status = 'picked_up'",
-            params![handoff_id, agent.workspace_id],
-        )?;
-        if changed == 0 {
-            return Err(ApiError::conflict("handoff is not picked up"));
-        }
-        let handoff = select_full_handoff(c, handoff_id, agent.workspace_id)?;
-        Ok((true, items, progress, missing, Some(handoff)))
-    })?;
+    let decision = state
+        .db
+        .try_with(|c| decide_completion(c, &agent, handoff_id, admin, input.allow_incomplete))?;
 
-    let (completed, items, progress, missing, handoff) = decision;
+    let CompletionDecision {
+        completed,
+        items,
+        progress,
+        missing,
+        handoff,
+    } = decision;
     if !completed {
-        return Ok((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": {
-                    "code": "incomplete_handoff",
-                    "message": "handoff still has unresolved required items",
-                },
-                "pending_count": progress.pending + progress.in_progress,
-                "missing_items": missing,
-                "progress": progress,
-            })),
-        )
-            .into_response());
+        return Ok(incomplete_handoff_response(&progress, &missing));
     }
 
     let handoff = handoff.ok_or_else(|| ApiError::conflict("handoff is not picked up"))?;
-    if let Ok(value) = serde_json::to_value(&handoff) {
-        state.events.publish(LiveEvent::Handoff {
-            workspace_id: handoff.workspace_id,
-            handoff: value,
-        });
-    }
+    publish_handoff_completion(&state, &handoff);
     Ok(Json(json!({
         "handoff": handoff,
         "progress": progress,
@@ -639,4 +686,30 @@ pub async fn complete_checked(
         "missing_items": missing,
     }))
     .into_response())
+}
+
+/// Checked version of the legacy completion route. Handoffs without checklist
+/// items keep the old behavior; once required items exist, unresolved entries
+/// cannot be bypassed through `/complete`.
+pub async fn complete_guarded(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handoff_id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let admin = super::agents::is_workspace_admin(&state, &agent)?;
+    let decision = state
+        .db
+        .try_with(|c| decide_completion(c, &agent, handoff_id, admin, false))?;
+    if !decision.completed {
+        return Ok(incomplete_handoff_response(
+            &decision.progress,
+            &decision.missing,
+        ));
+    }
+    let handoff = decision
+        .handoff
+        .ok_or_else(|| ApiError::conflict("handoff is not picked up"))?;
+    publish_handoff_completion(&state, &handoff);
+    Ok(Json(json!({ "handoff": handoff })).into_response())
 }
