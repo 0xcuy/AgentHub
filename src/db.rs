@@ -94,6 +94,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0033_personal_notifications",
         include_str!("../migrations/0033_personal_notifications.sql"),
     ),
+    (
+        "0035_run_step_receipts",
+        include_str!("../migrations/0035_run_step_receipts.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];

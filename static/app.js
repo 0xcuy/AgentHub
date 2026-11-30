@@ -980,29 +980,15 @@
 
   async function showRuns() {
     state.view = { kind: 'runs' };
-    paneTitle.textContent = 'Runs';
-    paneSub.textContent = 'Webhook deliveries triggered by messages';
+    paneTitle.textContent = 'Run Checkpoints & Resume';
+    paneSub.textContent = 'Idempotent step receipts and safe restart decisions';
     setComposer(false);
     renderNav();
-    try {
-      const v = await api('/v1/runs?limit=50');
-      const items = v.runs ?? [];
-      stream.innerHTML = items.length === 0
-        ? `<div class="empty"><b>No runs yet</b>Mention or DM an agent with a webhook to trigger one.</div>`
-        : `<div class="listpane">` + items.map((r, x) => `
-        <div class="row enter" style="--d:${stag(x)}ms">
-          <div class="grow">
-            <b class="num">Run #${r.id}</b>
-            <span class="badge ${r.status === 'delivered' ? 'ok' : r.status === 'failed' ? 'err' : 'run'}">
-              <span class="dot"></span>${esc(r.status)}</span>
-            <p>${esc(r.trigger_type)} · message #${r.message_id ?? '—'} · attempts ${r.attempts}
-              ${r.last_error ? `· ${esc(r.last_error)}` : ''} · ${esc(when(r.updated_at))}</p>
-          </div>
-        </div>`).join('') + `</div>`;
-    } catch (e) {
-      stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load runs</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
-      $('#retry')?.addEventListener('click', showRuns);
+    if (!window.AgentHubRunSteps?.show) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Run checkpoints module unavailable</b>The run_steps.js asset did not load.</div>`;
+      return;
     }
+    await window.AgentHubRunSteps.show({ active: () => state.view?.kind === 'runs' });
   }
 
   /* ---------- handoffs & proof cards (module-owned view) ---------- */
