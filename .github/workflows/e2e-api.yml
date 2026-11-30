@@ -1,0 +1,80 @@
+name: E2E API
+
+# End-to-end API test (OpenBot-style: run the real application, then hit it).
+# Builds the release binary, boots aghub against a throwaway SQLite database
+# on a random port, waits for /status.json, then runs tests/e2e/api_e2e.sh.
+# The script bootstraps its own test token via the signup API, so every run
+# gets a fresh throwaway workspace and never touches real data.
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  e2e-api:
+    name: API end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Pick a free port
+        run: |
+          PORT=$(python3 -c 'import socket
+          s = socket.socket()
+          s.bind(("127.0.0.1", 0))
+          print(s.getsockname()[1])
+          s.close()')
+          echo "E2E_PORT=$PORT" >> "$GITHUB_ENV"
+          echo "AGHUB_BASE_URL=http://127.0.0.1:$PORT" >> "$GITHUB_ENV"
+
+      - name: Start server (throwaway SQLite DB, random port)
+        run: |
+          AGHUB_DB="$RUNNER_TEMP/e2e-aghub.db" PORT="$E2E_PORT" \
+            nohup ./target/release/aghub > "$RUNNER_TEMP/aghub-e2e.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/aghub-e2e.pid"
+
+      - name: Wait for /status.json (60s timeout)
+        run: |
+          for i in $(seq 1 60); do
+            if curl --silent --fail --max-time 2 "$AGHUB_BASE_URL/status.json" > /dev/null; then
+              echo "server ready after ${i}s on $AGHUB_BASE_URL"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::server did not report /status.json 200 within 60s"
+          exit 1
+
+      - name: Run API E2E tests
+        run: bash tests/e2e/api_e2e.sh
+        env:
+          AGHUB_BASE_URL: ${{ env.AGHUB_BASE_URL }}
+          AGHUB_CLI: target/release/aghub_cli
+
+      - name: Dump server log on failure
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/aghub-e2e.log" || true
+
+      - name: Stop server
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/aghub-e2e.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/aghub-e2e.pid")" 2>/dev/null || true
+          fi
