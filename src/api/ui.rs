@@ -48,14 +48,10 @@ pub struct Session {
 /// p=1) — memory-hard, so offline guessing is far costlier than against
 /// the legacy single-round SHA-256 below.
 fn hash_password(password: &str) -> String {
-    use argon2::password_hash::{PasswordHasher, SaltString};
+    use argon2::password_hash::PasswordHasher;
     use argon2::Argon2;
-    use rand::Rng;
-    let mut salt_bytes = [0u8; 16];
-    rand::rng().fill_bytes(&mut salt_bytes);
-    let salt = SaltString::encode_b64(&salt_bytes).expect("16-byte salt always encodes");
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .expect("argon2 hashing never fails with a generated salt")
         .to_string()
 }
@@ -71,7 +67,7 @@ fn password_needs_upgrade(stored: &str) -> bool {
 /// still verify so existing users can log in, then get rehashed.
 fn verify_password(password: &str, stored: &str) -> bool {
     if !password_needs_upgrade(stored) {
-        use argon2::password_hash::{PasswordHash, PasswordVerifier};
+        use argon2::password_hash::{phc::PasswordHash, PasswordVerifier};
         let Ok(parsed) = PasswordHash::new(stored) else {
             return false;
         };
@@ -86,7 +82,11 @@ fn verify_password(password: &str, stored: &str) -> bool {
     hasher.update(salt.as_bytes());
     hasher.update(b"$");
     hasher.update(password.as_bytes());
-    let actual = format!("{:x}", hasher.finalize());
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     // Constant-time compare (legacy hashes only; Argon2id path above is
     // already constant-time inside the crate).
     if actual.len() != expected.len() {
@@ -563,7 +563,12 @@ mod password_tests {
         hasher.update(salt.as_bytes());
         hasher.update(b"$");
         hasher.update(password.as_bytes());
-        format!("{salt}${:x}", hasher.finalize())
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("{salt}${digest}")
     }
 
     #[test]
