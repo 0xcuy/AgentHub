@@ -498,7 +498,7 @@ mod tests {
 
             let mut compact_version = 0_i64;
             for (name, sql) in MIGRATIONS {
-                if *name == "0033_handoff_items" {
+                if *name == "0037_handoff_items" {
                     continue;
                 }
                 compact_version += 1;
@@ -525,7 +525,7 @@ mod tests {
         db.migrate().unwrap();
         db.with(|c| {
             let handoff_version: i64 = c.query_row(
-                "SELECT version FROM schema_migrations WHERE name = '0033_handoff_items'",
+                "SELECT version FROM schema_migrations WHERE name = '0037_handoff_items'",
                 [],
                 |r| r.get(0),
             )?;
@@ -537,13 +537,13 @@ mod tests {
             )?;
             assert_eq!(run_step_version, expected_receipt_version.unwrap());
             let handoff_rows: i64 = c.query_row(
-                "SELECT COUNT(*) FROM schema_migrations WHERE name = '0033_handoff_items'",
+                "SELECT COUNT(*) FROM schema_migrations WHERE name = '0037_handoff_items'",
                 [],
                 |r| r.get(0),
             )?;
             assert_eq!(handoff_rows, 1);
             let applied_rows: i64 = c.query_row(
-                "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0033_handoff_items'",
+                "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0037_handoff_items'",
                 [],
                 |r| r.get(0),
             )?;
