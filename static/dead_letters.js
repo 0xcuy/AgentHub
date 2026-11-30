@@ -19,7 +19,7 @@
     totalCount: 0,
     loadingMore: false,
   };
-  let activeFn = () => true;
+  let activeFn = () => false;
   let showSeq = 0;
 
   const $ = (sel) => document.querySelector(sel);
@@ -316,13 +316,15 @@
       more.disabled = state.loadingMore;
       more.addEventListener('click', async () => {
         state.loadingMore = true;
+        more.disabled = true;
         try {
           await loadItems(false);
+          state.loadingMore = false;
           render();
         } catch (err) {
-          toast(err.message || 'Could not load more dead letters', 'err');
-        } finally {
           state.loadingMore = false;
+          more.disabled = false;
+          toast(err.message || 'Could not load more dead letters', 'err');
         }
       });
       wrap.appendChild(more);
@@ -380,5 +382,13 @@
     await reload();
   }
 
-  window.AgentHubDeadLetters = { show, refreshBadge };
+  function refresh() {
+    if (activeFn()) {
+      reload();
+    } else {
+      refreshBadge();
+    }
+  }
+
+  window.AgentHubDeadLetters = { show, refreshBadge, refresh };
 })();

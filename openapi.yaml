@@ -700,7 +700,9 @@ paths:
         Delivers `body` to a DM or channel target. If the target is missing,
         cross-workspace, blocked by policy, or otherwise undeliverable, the
         exact generated answer is preserved in `reply_dead_letters` and the
-        endpoint returns 202 instead of dropping the work.
+        endpoint returns 202 instead of dropping the work. Runtimes must call
+        this endpoint (or capture failures explicitly through `/v1/dead-letters`);
+        ordinary DM/channel send endpoints keep their existing error behavior.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true

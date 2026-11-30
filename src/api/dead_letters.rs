@@ -10,7 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 const DL_COLS: &str = "dl.id, dl.workspace_id, dl.source_agent_id, dl.run_id, \
@@ -50,6 +50,13 @@ pub struct CreateDeadLetterInput {
     pub metadata: Option<Value>,
 }
 
+fn deserialize_present_reply_to<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResendInput {
@@ -58,7 +65,7 @@ pub struct ResendInput {
     pub target_handle: Option<String>,
     /// Absent preserves the original parent when it is valid for the corrected
     /// conversation; explicit null clears it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_reply_to")]
     pub reply_to_id: Option<Option<i64>>,
 }
 
@@ -80,6 +87,21 @@ impl Failure {
         Self {
             code: code.to_string(),
             reason: reason.into(),
+        }
+    }
+
+    fn with_attempt(self, target_type: &str, raw_target: &str) -> Self {
+        let mut target = raw_target
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(120)
+            .collect::<String>();
+        if raw_target.chars().count() > 120 {
+            target.push('…');
+        }
+        Self {
+            code: self.code,
+            reason: format!("resend to {target_type} '{target}' failed: {}", self.reason),
         }
     }
 }
@@ -659,7 +681,7 @@ fn load_sender_tx(
     .optional()
 }
 
-fn valid_dead_letter_input(target_type: &str, body: &str) -> Result<(), ApiError> {
+fn valid_delivery_input(target_type: &str, body: &str) -> Result<(), ApiError> {
     if !valid_target_type(target_type) {
         return Err(ApiError::bad_request(
             "target_type must be 'dm' or 'channel'",
@@ -668,10 +690,19 @@ fn valid_dead_letter_input(target_type: &str, body: &str) -> Result<(), ApiError
     if body.trim().is_empty() {
         return Err(ApiError::bad_request("body must not be empty"));
     }
+    Ok(())
+}
+
+fn enforce_dead_letter_body_limit(body: &str) -> Result<(), ApiError> {
     if body.len() > MAX_DEAD_LETTER_BODY_BYTES {
         return Err(ApiError::bad_request("body must be at most 65536 bytes"));
     }
     Ok(())
+}
+
+fn valid_dead_letter_input(target_type: &str, body: &str) -> Result<(), ApiError> {
+    valid_delivery_input(target_type, body)?;
+    enforce_dead_letter_body_limit(body)
 }
 
 fn enforce_dead_letter_quota_tx(
@@ -702,7 +733,7 @@ pub async fn deliver_reply(
     Json(input): Json<DeliverReplyInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let agent = require_agent(&state, &headers)?;
-    valid_dead_letter_input(&input.target_type, &input.body)?;
+    valid_delivery_input(&input.target_type, &input.body)?;
     if input.target.trim().is_empty() {
         return Err(ApiError::bad_request("target must not be empty"));
     }
@@ -711,10 +742,11 @@ pub async fn deliver_reply(
     let outcome = state.db.try_with(|c| {
         let tx = c.transaction()?;
         validate_run_tx(&tx, &sender, input.run_id)?;
-        enforce_dead_letter_quota_tx(&tx, sender.workspace_id)?;
         let validated = validate_target_tx(&tx, &sender, &input.target_type, &input.target)?;
         let write = match validated {
             Err(failure) => {
+                enforce_dead_letter_body_limit(&input.body)?;
+                enforce_dead_letter_quota_tx(&tx, sender.workspace_id)?;
                 let id = insert_dead_letter_tx(
                     &tx,
                     &sender,
@@ -748,6 +780,8 @@ pub async fn deliver_reply(
                 };
                 match reply_valid {
                     Err(failure) => {
+                        enforce_dead_letter_body_limit(&input.body)?;
+                        enforce_dead_letter_quota_tx(&tx, sender.workspace_id)?;
                         let id = insert_dead_letter_tx(
                             &tx,
                             &sender,
@@ -1060,7 +1094,9 @@ pub async fn resend_dead_letter(
         };
         let validated = validate_target_tx(&tx, &sender, &input.target_type, &raw_target)?;
         let write = match validated {
-            Err(failure) => ResendWrite::Failed { failure },
+            Err(failure) => ResendWrite::Failed {
+                failure: failure.with_attempt(&input.target_type, &raw_target),
+            },
             Ok(target) => {
                 let mut effective_reply_to = requested_reply_to;
                 let mut reply_valid = match target {
@@ -1072,13 +1108,10 @@ pub async fn resend_dead_letter(
                     }
                 };
                 // The original parent belongs to the failed conversation. When
-                // The operator did not explicitly choose a parent, so dropping an
+                // the operator did not explicitly choose a parent, dropping an
                 // invalid inherited parent is the delivery-preserving behavior;
                 // an explicit non-null id still fails loudly.
-                if !explicit_reply_to
-                    && effective_reply_to.is_some()
-                    && reply_valid.is_err()
-                {
+                if !explicit_reply_to && effective_reply_to.is_some() && reply_valid.is_err() {
                     effective_reply_to = None;
                     reply_valid = match target {
                         ResolvedTarget::Dm(recipient_id) => {
@@ -1090,7 +1123,9 @@ pub async fn resend_dead_letter(
                     };
                 }
                 match reply_valid {
-                    Err(failure) => ResendWrite::Failed { failure },
+                    Err(failure) => ResendWrite::Failed {
+                        failure: failure.with_attempt(&input.target_type, &raw_target),
+                    },
                     Ok(()) => {
                         let inserted = match target {
                             ResolvedTarget::Dm(recipient_id) => insert_dm_message_tx(

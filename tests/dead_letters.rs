@@ -1,6 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rusqlite::params;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 use tower::util::Oneshot;
@@ -567,5 +568,214 @@ async fn dead_letter_body_size_is_bounded() {
         status,
         StatusCode::BAD_REQUEST,
         "oversized body was accepted: {v}"
+    );
+}
+
+#[tokio::test]
+async fn quota_and_body_cap_apply_only_when_dead_letter_storage_is_needed() {
+    let (router, state) = test_app_with_state("quotascope");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin11").await;
+    let (source_id, source_token) = add_agent(&router, &admin_token, "dlsource11", None).await;
+    let (target_id, _target_token) = add_agent(&router, &admin_token, "dltarget11", None).await;
+    let workspace_id: i64 = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT workspace_id FROM agents WHERE id = ?1",
+                [source_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    state
+        .db
+        .try_with(|c| {
+            let tx = c.transaction()?;
+            for i in 0..1000 {
+                tx.execute(
+                    "INSERT INTO reply_dead_letters (
+                        workspace_id, source_agent_id, intended_target_type, intended_target_raw,
+                        failure_code, failure_reason, reply_body, metadata_json, status, created_at
+                     ) VALUES (?1, ?2, 'dm', '@typo_bot', 'recipient_not_found', 'missing', ?3, '{}', 'pending_resend', 'now')",
+                    params![workspace_id, source_id, format!("seed {i}")],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+
+    let oversized = "x".repeat(65_537);
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": target_id.to_string(),
+            "body": oversized,
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "valid direct delivery must bypass dead-letter quota/body cap: {v}"
+    );
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": "small answer",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "dead-letter capture at quota must be rejected: {v}"
+    );
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/dead-letters",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": "direct capture",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "direct capture at quota must be rejected: {v}"
+    );
+}
+
+#[tokio::test]
+async fn resend_distinguishes_omitted_null_and_explicit_reply_parent() {
+    let (router, _state) = test_app_with_state("replyparentmodes");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin12").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource12", None).await;
+    let (target_id, _target_token) = add_agent(&router, &admin_token, "dltarget12", None).await;
+    let (status, parent) = call(
+        &router,
+        "POST",
+        &format!("/v1/dms/{target_id}/messages"),
+        Some(&source_token),
+        Some(json!({ "body": "target conversation parent" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "parent send failed: {parent}");
+    let parent_id = parent["message"]["id"].as_i64().unwrap();
+    let (status, captured) = call(
+        &router,
+        "POST",
+        "/v1/replies/deliver",
+        Some(&source_token),
+        Some(json!({
+            "target_type": "dm",
+            "target": "@typo_bot",
+            "body": "thread mode answer",
+            "reply_to_id": parent_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "capture failed: {captured}");
+    let id = captured["dead_letter"]["id"].as_i64().unwrap();
+    let url = format!("/v1/dead-letters/{id}/resend");
+
+    let (status, omitted) = call(
+        &router,
+        "POST",
+        &url,
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "omitted parent resend failed: {omitted}"
+    );
+    assert_eq!(
+        omitted["message"]["reply_to"]["id"], parent_id,
+        "omission should preserve a valid inherited parent"
+    );
+
+    let (status, explicit_null) = call(
+        &router,
+        "POST",
+        &url,
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id, "reply_to_id": null })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "explicit null resend failed: {explicit_null}"
+    );
+    assert!(
+        explicit_null["message"]["reply_to"].is_null(),
+        "explicit null must clear threading"
+    );
+
+    let (status, explicit_parent) = call(
+        &router,
+        "POST",
+        &url,
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_id": target_id, "reply_to_id": parent_id })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "explicit parent resend failed: {explicit_parent}"
+    );
+    assert_eq!(explicit_parent["message"]["reply_to"]["id"], parent_id);
+}
+
+#[tokio::test]
+async fn failed_resend_reason_records_the_attempted_target() {
+    let (router, _state) = test_app_with_state("attemptcontext");
+    let (_admin_id, admin_token) = signup_user(&router, "dladmin13").await;
+    let (_source_id, source_token) = add_agent(&router, &admin_token, "dlsource13", None).await;
+    let dead_letter = make_dead_letter(&router, &source_token, "attempt context answer").await;
+    let id = dead_letter["id"].as_i64().unwrap();
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/v1/dead-letters/{id}/resend"),
+        Some(&source_token),
+        Some(json!({ "target_type": "dm", "target_handle": "@missing_target" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/dead-letters",
+        Some(&source_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let reason = v["dead_letters"][0]["failure_reason"].as_str().unwrap();
+    assert!(
+        reason.contains("resend to dm '@missing_target' failed"),
+        "missing attempted target in failure reason: {reason}"
     );
 }
