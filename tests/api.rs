@@ -5493,3 +5493,180 @@ async fn triage_command_variants_require_human_and_compounds_never_auto_approve(
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["status"], "auto_approved", "plain safe command must still auto-approve: {v}");
 }
+
+
+// --- Idempotency keys are scoped to their destination ---
+
+/// (sender_id, idempotency_key) is globally unique, so replaying a key inside
+/// the channel that first created the message dedupes, while reusing the same
+/// key against another channel must conflict instead of silently echoing the
+/// old message and dropping the new one.
+#[tokio::test]
+async fn idempotency_key_reused_for_another_channel_conflicts() {
+    let router = test_app("idem-cross-channel");
+    let (_a1, t1) = register(&router, "alpha", None).await;
+
+    let (status, v) = call(&router, "POST", "/v1/channels", Some(&t1), Some(json!({ "name": "one" }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let one = v["channel"]["id"].as_i64().unwrap();
+    let (status, v) = call(&router, "POST", "/v1/channels", Some(&t1), Some(json!({ "name": "two" }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let two = v["channel"]["id"].as_i64().unwrap();
+
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/channels/{one}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "first" })),
+        &[("Idempotency-Key", "dup-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let original = v["message"]["id"].as_i64().unwrap();
+
+    // Replay in the same channel still dedupes to the original message.
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/channels/{one}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "replay" })),
+        &[("Idempotency-Key", "dup-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["message"]["id"].as_i64(), Some(original));
+
+    // The same key against another channel must not silently echo the old
+    // message; it conflicts so the client can regenerate the key.
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/channels/{two}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "different channel" })),
+        &[("Idempotency-Key", "dup-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "idempotency_key_reused");
+
+    // The other channel is unchanged: no message was created there.
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/channels/{two}/messages"),
+        Some(&t1),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["messages"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn dm_idempotency_key_reused_for_another_recipient_conflicts() {
+    let router = test_app("idem-cross-dm");
+    let (a1, t1) = register(&router, "alpha", None).await;
+    let (a2, _) = add_agent(&router, &t1, "beta", None).await;
+    let (a3, _) = add_agent(&router, &t1, "gamma", None).await;
+
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/dms/{a2}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "hello beta" })),
+        &[("Idempotency-Key", "dm-key-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let original = v["message"]["id"].as_i64().unwrap();
+
+    // Same recipient: replays dedupe to the original message.
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/dms/{a2}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "replay" })),
+        &[("Idempotency-Key", "dm-key-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["message"]["id"].as_i64(), Some(original));
+
+    // Another recipient: the key must not silently resend (or echo) the first
+    // DM; it conflicts so the client can regenerate the key.
+    let (status, v) = call_raw(
+        &router,
+        "POST",
+        &format!("/v1/dms/{a3}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "hello gamma" })),
+        &[("Idempotency-Key", "dm-key-1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "idempotency_key_reused");
+    let _ = a1;
+}
+
+// --- Channel creation is atomic: a bad member leaves no channel ---
+
+/// The channel INSERT and its member seeding commit together. Before, an
+/// unknown member id returned 404 but left a memberless channel behind, and
+/// the retry then hit "channel name already taken".
+#[tokio::test]
+async fn channel_creation_with_invalid_member_leaves_no_channel() {
+    let router = test_app("chan-atomic");
+    let (a1, t1) = register(&router, "alpha", None).await;
+    let (a2, _) = add_agent(&router, &t1, "beta", None).await;
+    let _ = a2;
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/channels",
+        Some(&t1),
+        Some(json!({ "name": "ops", "member_ids": [a1] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+
+    // A member id outside the workspace is rejected...
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/channels",
+        Some(&t1),
+        Some(json!({ "name": "broken", "member_ids": [999_999] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+
+    // ...and nothing was created: the name is free again, and the successful
+    // retry yields a channel whose creator is already a member.
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/channels",
+        Some(&t1),
+        Some(json!({ "name": "broken" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let chan = v["channel"]["id"].as_i64().unwrap();
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/channels/{chan}/messages"),
+        Some(&t1),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["messages"].as_array().unwrap().len(), 0);
+}
+
