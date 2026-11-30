@@ -13,6 +13,7 @@ pub mod mail;
 pub mod memory;
 pub mod messages;
 pub mod notes;
+pub mod notify;
 pub mod proofs;
 pub mod reactions;
 pub mod run_steps;
@@ -70,6 +71,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ui/login", post(ui::login))
         .route("/ui/logout", post(ui::logout))
         .route("/ui/api/me", get(ui::me))
+        .route(
+            "/ui/api/notify/prefs",
+            get(notify::get_prefs).put(notify::set_prefs),
+        )
+        .route("/ui/api/notifications", get(notify::list))
+        .route("/ui/api/notifications/{id}/read", post(notify::mark_read))
         .route("/ui/api/invite-info/{token}", get(invites::invite_info))
         .route(
             "/v1/workspaces/invites",
@@ -97,6 +104,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/channels/{id}/messages",
             post(channels::send_message).get(channels::list_messages),
+        )
+        .route(
+            "/v1/channels/{id}/wake/simulate",
+            post(channels::simulate_wake),
         )
         .route(
             "/v1/channels/{id}/github/repos",

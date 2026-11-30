@@ -432,6 +432,9 @@ pub async fn check(
             workspace_id: agent.workspace_id,
             item: item.clone(),
         });
+        // Personal (opt-in) alert for the human decision-maker when the
+        // item is an approval; best-effort, never affects the queue.
+        super::notify::notify_triage_action(&state, &item);
     }
     Ok(Json(serde_json::json!({
         "status": item.status,

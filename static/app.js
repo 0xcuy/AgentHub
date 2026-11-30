@@ -25,6 +25,7 @@
     inbox: () => showInbox(),
     mail: () => showMail(),
     agents: () => showAgents(),
+    notify: () => showNotifications(),
     runs: () => showRuns(),
     handoffs: () => showHandoffs(),
     github: () => showGithub(),
@@ -1795,6 +1796,7 @@
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
+      { label: 'Notifications', kind: 'view', run: () => showNotifications() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -1872,7 +1874,155 @@
   }
   // Poll the directory lightly; the server derives 'offline' server-side,
   // so 15 s is plenty for a presence board.
-  setInterval(() => { if (!document.hidden && state.me?.agent?.id) { loadDirectory().catch(() => {}); loadApprovalsBadge().catch(() => {}); } }, 15000);
+  setInterval(() => { if (!document.hidden && state.me?.agent?.id) { loadDirectory().catch(() => {}); loadApprovalsBadge().catch(() => {}); loadNotifyBadge().catch(() => {}); } }, 15000);
+
+  /* ---------- personal notifications (feature 6) ----------
+     Opt-in per user: "your approval is needed" alerts that carry the
+     approval id plus a deep link, so the decision-maker lands on the exact
+     approval instead of polling the dashboard. */
+
+  async function loadNotifyBadge() {
+    try {
+      const v = await api('/ui/api/notifications?unread=1&limit=1');
+      const n = v.unread ?? 0;
+      const b = $('#notify-badge');
+      if (!b) return;
+      b.textContent = n > 99 ? '99+' : n;
+      b.hidden = !n;
+    } catch { /* badge is decorative; never break the poll */ }
+  }
+
+  // A deep link from a personal notification: /app?approval=5, /app?triage=9
+  // or /app?task=12. Consumed once on load so reloads go back to normal.
+  function consumeDeepLink() {
+    let deep = null;
+    try {
+      const p = new URLSearchParams(location.search);
+      const approval = p.get('approval');
+      const triage = p.get('triage');
+      const task = p.get('task');
+      if (approval) deep = { kind: 'approval', id: Number(approval) };
+      else if (triage) deep = { kind: 'triage', id: Number(triage) };
+      else if (task) deep = { kind: 'task', id: Number(task) };
+      if (deep && Number.isInteger(deep.id) && deep.id > 0) {
+        history.replaceState(null, '', '/app');
+      } else {
+        deep = null;
+      }
+    } catch { /* keep normal landing */ }
+    return deep;
+  }
+
+  async function markNotificationsReadByLink(deepLink) {
+    try {
+      const v = await api('/ui/api/notifications?unread=1&limit=100');
+      const matches = (v.notifications || []).filter((n) => n.deep_link === deepLink);
+      await Promise.all(matches.map((n) =>
+        api(`/ui/api/notifications/${n.id}/read`, { method: 'POST' })));
+      loadNotifyBadge().catch(() => {});
+    } catch { /* best effort: the landing still works */ }
+  }
+
+  function flashDeepLink(sel) {
+    const el = stream.querySelector(sel);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('deep-link-flash');
+    setTimeout(() => el.classList.remove('deep-link-flash'), 5000);
+  }
+
+  async function showNotifications() {
+    const pane = $('#pane-title'), paneSub = $('#pane-sub');
+    state.view = { kind: 'notify' };
+    if (!pane) { renderNav(); return; }
+    pane.textContent = 'Notifications';
+    paneSub.textContent = 'personal, opt-in';
+    setComposer(false);
+    renderNav();
+    stream.innerHTML = '<div class="empty">Loading…</div>';
+    try {
+      const [nv, pv] = await Promise.all([
+        api('/ui/api/notifications?limit=50'),
+        api('/ui/api/notify/prefs'),
+      ]);
+      const items = nv.notifications ?? [];
+      const prefs = pv.prefs ?? { approvals: false, completions: false };
+      const toggle = (key, label, sub) => `
+        <label class="notify-pref">
+          <input type="checkbox" data-pref="${key}" ${prefs[key] ? 'checked' : ''}>
+          <span><b>${label}</b><span class="task-sub">${sub}</span></span>
+        </label>`;
+      stream.innerHTML = `<div class="listpane">
+        <div class="view-bar">
+          <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} belum dibaca · ${items.length} total</span>
+        </div>
+        <div style="padding:0 12px 12px">
+          <h4 style="margin:6px 0 10px">Preferensi (off = tidak ada notifikasi)</h4>
+          <div class="notify-prefs">
+            ${toggle('approvals', 'Persetujuan dibutuhkan', 'approval gate + item action_approval di Needs You')}
+            ${toggle('completions', 'Task selesai', 'toggle terpisah — bisa dimatikan sendiri')}
+          </div>
+        </div>
+        <h4 style="margin:8px 12px 6px">Riwayat</h4>
+        ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">Belum ada notifikasi. Nyalakan preferensi di atas untuk diberi tahu saat approval menunggu.</p>` : ''}
+        ${items.map((n) => `
+        <div class="notify-row ${n.read_at ? '' : 'unread'}" data-notify="${n.id}" data-deep="${esc(n.deep_link)}">
+          <span class="notify-dot" aria-hidden="true"></span>
+          <div class="task-main">
+            <div class="task-title">${esc(n.title)}</div>
+            ${n.body ? `<p class="task-sub">${esc(n.body)}</p>` : ''}
+            <p class="task-sub">${esc(n.kind)}${n.approval_id ? ` · approval #${n.approval_id}` : ''}${n.triage_item_id ? ` · triage #${n.triage_item_id}` : ''}${n.task_id ? ` · task #${n.task_id}` : ''} · ${dayLabel(n.created_at)}</p>
+          </div>
+        </div>`).join('')}
+      </div>`;
+      stream.querySelectorAll('[data-pref]').forEach((input) =>
+        input.addEventListener('change', async () => {
+          input.disabled = true;
+          try {
+            await api('/ui/api/notify/prefs', {
+              method: 'PUT',
+              body: JSON.stringify({ [input.dataset.pref]: input.checked }),
+            });
+            toast(`Notifikasi ${input.dataset.pref === 'approvals' ? 'persetujuan' : 'completion'} ${input.checked ? 'nyala' : 'mati'}`);
+          } catch (e) {
+            input.checked = !input.checked;
+            toast(e.message, 'err');
+          }
+          input.disabled = false;
+        }));
+      stream.querySelectorAll('[data-notify]').forEach((row) =>
+        row.addEventListener('click', async () => {
+          const n = items.find((x) => x.id === Number(row.dataset.notify));
+          if (!n) return;
+          if (!n.read_at) {
+            api(`/ui/api/notifications/${n.id}/read`, { method: 'POST' })
+              .then(() => loadNotifyBadge().catch(() => {}))
+              .catch(() => {});
+          }
+          openDeepLink(n.deep_link);
+        }));
+      loadNotifyBadge().catch(() => {});
+    } catch (e) {
+      stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load notifications</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
+      $('#retry')?.addEventListener('click', showNotifications);
+    }
+  }
+
+  // Navigate inside the app to a notification's deep link.
+  function openDeepLink(deepLink) {
+    let p;
+    try { p = new URLSearchParams(new URL(deepLink, location.origin).search); } catch { return; }
+    const approval = p.get('approval');
+    const triage = p.get('triage');
+    const task = p.get('task');
+    if (approval) return showTasks({ approval: Number(approval) });
+    if (task) return showTasks({ task: Number(task) });
+    if (triage) {
+      showTriage();
+      setTimeout(() => window.AgentTriage?.highlight?.(Number(triage)), 700);
+    }
+  }
+
 
   /* ---------- tasks & approvals (chunk 4) ---------- */
   function taskStatusBadge(s) {
@@ -1889,7 +2039,7 @@
       b.hidden = !n;
     } catch { /* badge is decorative; never break the poll */ }
   }
-  async function showTasks() {
+  async function showTasks(deep = null) {
     const pane = $('#pane-title'), paneSub = $('#pane-sub'), stream = $('#stream');
     if (!pane) { state.view = { kind: 'tasks' }; return; }
     state.view = { kind: 'tasks' };
@@ -1930,7 +2080,7 @@
         <h4 style="margin:8px 12px 6px">Task queue</h4>
         ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
         ${tasks.map((t, x) => `
-        <div class="task-row enter" style="--d:${stag(x)}ms">
+        <div class="task-row enter" style="--d:${stag(x)}ms" data-task="${t.id}">
           <div class="task-main">
             <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
             ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
@@ -1955,9 +2105,13 @@
           }
         }));
       loadApprovalsBadge().catch(() => {});
+      // Deep link (personal notification): flash and center the exact
+      // approval or task this link points at.
+      if (deep?.approval) flashDeepLink(`[data-approval="${deep.approval}"]`);
+      else if (deep?.task) flashDeepLink(`[data-task="${deep.task}"]`);
     } catch (e) {
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load tasks</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
-      $('#retry')?.addEventListener('click', showTasks);
+      $('#retry')?.addEventListener('click', () => showTasks(deep));
     }
   }
 
@@ -1989,8 +2143,21 @@
   /* Where /app opens. Home is #general — the Inbox is one view in the
      sidebar, not the landing page. A reload returns to the view you were
      reading; a fresh sign-in (flagged by login.html/signup.html) goes home.
-     A remembered view that no longer exists falls back to home too. */
+     A remembered view that no longer exists falls back to home too.
+     A personal-notification deep link (?approval=/?triage=/?task=) wins
+     over everything: the user lands on that exact item. */
   async function openLanding() {
+    const deep = consumeDeepLink();
+    if (deep) {
+      const deepLink = `/app?${deep.kind}=${deep.id}`;
+      markNotificationsReadByLink(deepLink).catch(() => {});
+      if (deep.kind === 'triage') {
+        showTriage();
+        setTimeout(() => window.AgentTriage?.highlight?.(deep.id), 700);
+        return;
+      }
+      return showTasks(deep.kind === 'approval' ? { approval: deep.id } : { task: deep.id });
+    }
     let fresh = false;
     try {
       fresh = sessionStorage.getItem('aghub.signedIn') === '1';
@@ -2066,6 +2233,7 @@
     b.addEventListener('click', () => {
       ({
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
+        notify: showNotifications,
         runs: showRuns, handoffs: showHandoffs, github: showGithub, notes: showNotes,
         tasks: showTasks, usage: showUsage, ledger: showLedger,
       })[b.dataset.view]();

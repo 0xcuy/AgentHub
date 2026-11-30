@@ -23,6 +23,7 @@ USAGE:
   aghub config set --url URL --token TOKEN [--path P]   Save config (dir 700, file 600)
   aghub config show [--path P]                          Show config location (token redacted)
   aghub say <channel> <message...> [--wake] [--urgent] [--json]
+  aghub preview <channel> <message...> [--wake] [--json]    Dry-run: who would wake? (no message, no webhooks)
   aghub dm <handle> <message...> [--urgent] [--json]
   aghub inbox [--unread] [--limit N] [--json]
   aghub inbox-read [--all | --ids 1,2,3] [--json]
@@ -79,6 +80,7 @@ pub async fn run(args: Vec<String>) -> i32 {
         "init" => wrap(init::run(&rest).await.map(|_| ())),
         "mcp-config" => cmd_mcp_config(&rest),
         "say" => wrap(say(&rest).await),
+        "preview" => wrap(preview(&rest).await),
         "dm" => wrap(dm(&rest).await),
         "inbox" => wrap(inbox(&rest).await),
         "inbox-read" => wrap(inbox_read(&rest).await),
@@ -297,6 +299,47 @@ async fn say(rest: &[String]) -> Result<(), String> {
             ch["name"].as_str().unwrap_or("?"),
             res["message"]["id"]
         );
+    }
+    Ok(())
+}
+
+/// Dry-run `say`: shows who would be woken without sending anything.
+async fn preview(rest: &[String]) -> Result<(), String> {
+    let vals = positionals(rest);
+    if vals.len() < 2 {
+        return Err("usage: aghub preview <channel> <message...> [--wake] [--json]".into());
+    }
+    let client = client()?;
+    let ch = client.resolve_channel(&vals[0]).await.map_err(|e| e.to_string())?;
+    let body = vals[1..].join(" ");
+    let res = client
+        .simulate_wake(ch["id"].as_i64().unwrap_or(0), &body, flag(rest, "--wake"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let sim = &res["simulation"];
+    if as_json_flag(rest) {
+        println!("{}", pretty(&res));
+    } else {
+        println!(
+            "→ #{} [wake_mode={}]: {} akan dibangunkan, {} dilewati (TIDAK ada pesan/webhook nyata)",
+            ch["name"].as_str().unwrap_or("?"),
+            sim["wake_mode"].as_str().unwrap_or("?"),
+            sim["would_wake_count"],
+            sim["would_skip_count"],
+        );
+        for r in sim["results"].as_array().cloned().unwrap_or_default() {
+            let mark = if r["verdict"] == "would_wake" {
+                "WAKE"
+            } else {
+                "skip"
+            };
+            println!(
+                "  [{mark}] @{} (webhook: {}): {}",
+                r["handle"].as_str().unwrap_or("?"),
+                if r["has_webhook"].as_bool().unwrap_or(false) { "ada" } else { "tidak" },
+                r["reason"].as_str().unwrap_or("?"),
+            );
+        }
     }
     Ok(())
 }

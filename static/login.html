@@ -188,9 +188,21 @@ form.addEventListener('submit', async (e) => {
       return;
     }
     // A fresh sign-in opens home (#general), not the view this browser
-    // happened to be on before.
+    // happened to be on before. Exception: an unread personal approval
+    // notification — the user lands on THAT approval, not the dashboard
+    // (the whole point of the notification).
     try { sessionStorage.setItem('aghub.signedIn', '1'); } catch { /* storage blocked */ }
-    location.href = '/app';
+    let dest = '/app';
+    try {
+      const r = await fetch('/ui/api/notifications?unread=1&limit=10', { cache: 'no-store' });
+      if (r.ok) {
+        const v = await r.json();
+        const first = (v.notifications || []).find((n) =>
+          (n.deep_link || '').startsWith('/app?approval=') || (n.deep_link || '').startsWith('/app?triage='));
+        if (first) dest = first.deep_link;
+      }
+    } catch { /* fall back to the dashboard */ }
+    location.href = dest;
   } catch { showAlert('Network error — try again.'); btn.disabled = false; btn.textContent = 'Sign in'; }
 });
 </script>

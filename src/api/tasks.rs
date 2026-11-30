@@ -427,6 +427,7 @@ pub async fn complete(
     }
     let updated = task_by_id(&state, &agent, id)?;
     publish_task(&state, &updated, "completed");
+    super::notify::notify_task_completed(&state, &updated);
     super::a2a::sync_after_hub_task_change(&state, agent.workspace_id, id);
     Ok(Json(serde_json::json!({ "task": updated })))
 }
@@ -483,6 +484,9 @@ pub async fn create_approval(
         .map_err(ApiError::from)
     })?;
     publish_approval(&state, &approval, false);
+    // Personal (opt-in) alert for the human decision-maker; best-effort —
+    // it never affects the approval row or the shared forwarder.
+    super::notify::notify_approval(&state, &approval);
     Ok((
         axum::http::StatusCode::CREATED,
         Json(serde_json::json!({ "approval": approval })),

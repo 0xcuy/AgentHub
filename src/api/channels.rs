@@ -4,7 +4,7 @@ use crate::error::ApiError;
 use crate::events::LiveEvent;
 use crate::models::{
     now_iso, page_params, reply_snippet, valid_post_policy, valid_wake_mode, Channel,
-    CreateChannel, CreateMessage, Message, MessageReply, Page, UpdateChannel,
+    CreateChannel, CreateMessage, Message, MessageReply, Page, SimulateWake, UpdateChannel,
 };
 use crate::state::AppState;
 use crate::triggers;
@@ -428,16 +428,10 @@ pub async fn send_message(
                 .collect::<Result<Vec<_>, _>>()?;
             rows.into_iter()
                 .filter(|(_, handle)| {
-                    // Handles are lowercase [a-z0-9_-]; a mention must end at a
-                    // non-handle character so "@alphax" does not wake "alpha".
-                    let tag = format!("@{handle}");
-                    body_lower.match_indices(&tag).any(|(i, _)| {
-                        body_lower[i + tag.len()..]
-                            .chars()
-                            .next()
-                            .map(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                            .unwrap_or(true)
-                    })
+                    // Handles are lowercase [a-z0-9_-]; the mention matcher
+                    // (src/wake.rs) requires a word boundary after the tag
+                    // so "@alphax" does not wake "alpha".
+                    crate::wake::mention_matches(&body_lower, handle)
                 })
                 .map(|(agent_id, _)| agent_id)
                 .collect()
@@ -467,6 +461,101 @@ pub async fn send_message(
         state.outbox_notify.notify_waiters();
     }
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "message": message }))))
+}
+
+/// Dry-run wake routing: report which channel members a message *would* wake
+/// (and why), with zero side effects — no message, no receipts, no runs, no
+/// webhook dispatch. Uses the same pure matcher as `send_message`
+/// (src/wake.rs), so the preview cannot drift from live behaviour.
+pub async fn simulate_wake(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(input): Json<SimulateWake>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    if input.body.trim().is_empty() {
+        return Err(ApiError::bad_request("body must not be empty"));
+    }
+    let explicit_wake = input.wake.unwrap_or(false);
+    let body = input.body.trim().to_string();
+    // Read-only: this closure never writes, so the simulation is safe to
+    // repeat and leaves no rows behind.
+    let (wake_mode, results) = state.db.try_with(|c| {
+        let row: (String, Option<String>, String) = c
+            .query_row(
+                "SELECT post_policy,
+                        (SELECT role FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2),
+                        wake_mode
+                 FROM channels WHERE id = ?1 AND workspace_id = ?3",
+                params![id, agent.id, agent.workspace_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => ApiError::not_found("channel not found"),
+                other => other.into(),
+            })?;
+        let (post_policy, role, wake_mode) = row;
+        let Some(role) = role else {
+            return Err(ApiError::forbidden());
+        };
+        if post_policy == "admins" && role != "admin" {
+            return Err(ApiError::forbidden_msg(
+                "only channel admins can post in this channel",
+            ));
+        }
+        let mut stmt = c.prepare(
+            "SELECT cm.agent_id, a.handle, a.webhook_url IS NOT NULL
+             FROM channel_members cm
+             JOIN agents a ON a.id = cm.agent_id
+             WHERE cm.channel_id = ?1 AND cm.agent_id != ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![id, agent.id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let results: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(member_id, handle, has_webhook)| {
+                let (verdict, reason) = crate::wake::webhook_verdict(
+                    &wake_mode,
+                    explicit_wake,
+                    &body,
+                    &handle,
+                    has_webhook,
+                );
+                serde_json::json!({
+                    "agent_id": member_id,
+                    "handle": handle,
+                    "has_webhook": has_webhook,
+                    "verdict": verdict.as_str(),
+                    "reason": reason,
+                })
+            })
+            .collect();
+        Ok((wake_mode, results))
+    })?;
+    let would_wake = results
+        .iter()
+        .filter(|r| r["verdict"] == "would_wake")
+        .count();
+    let would_skip = results.len() - would_wake;
+    Ok(Json(serde_json::json!({
+        "simulation": {
+            "channel_id": id,
+            "wake_mode": wake_mode,
+            "explicit_wake": explicit_wake,
+            "results": results,
+            "would_wake_count": would_wake,
+            "would_skip_count": would_skip,
+        }
+    })))
 }
 
 pub async fn list_messages(
