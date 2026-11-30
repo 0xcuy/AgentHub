@@ -35,9 +35,11 @@ jobs:
       - name: Run coverage
         run: cargo llvm-cov --workspace --lcov --output-path lcov.info
         env:
-          # Same as the cargo test job: tests/restore_scripts.rs shells out
-          # to scripts/restore.sh, which looks for the aghub binary here.
-          AGHUB_BIN: target/debug/aghub
+          # cargo-llvm-cov builds into its own target dir, so the debug
+          # binary is NOT at target/debug/aghub. tests/restore_scripts.rs
+          # shells out to scripts/restore.sh, which needs AGHUB_BIN to
+          # point at the binary llvm-cov built.
+          AGHUB_BIN: target/llvm-cov-target/debug/aghub
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
