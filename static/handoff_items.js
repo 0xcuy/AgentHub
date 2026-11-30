@@ -5,6 +5,7 @@
 (() => {
   const panels = new Map();
   const addItemDrafts = new Map();
+  const pickupPromptCache = new Map();
   let pendingHandoffDraftSnapshot = null;
   let mePromise = null;
   let realtimeStarted = false;
@@ -184,6 +185,7 @@
     if (!panel.isConnected) return;
     try {
       const [{ itemsData, handoff }, who] = await Promise.all([reload(handoffId), me()]);
+      pickupPromptCache.set(handoffId, pickupPromptWithChecklist(handoff, itemsData));
       if (panel.isConnected) renderChecklist(panel, handoffId, itemsData, handoff, who);
     } catch (err) {
       if (!panel.isConnected) return;
@@ -443,7 +445,7 @@
   }
 
   async function writeClipboard(text) {
-    if (navigator.clipboard && window.isSecureContext) {
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
       return;
     }
@@ -478,6 +480,9 @@
     if (handoff.tests_status) lines.push(`Tests status: ${handoff.tests_status}`);
     if (handoff.blockers) lines.push(`Blockers: ${handoff.blockers}`);
     if (handoff.next_step) lines.push(`Next step: ${handoff.next_step}`);
+    if (handoff.status === 'open') {
+      lines.push(`Pick up this handoff with POST /v1/handoffs/${handoff.id}/pickup before updating checklist items or closing it.`);
+    }
     lines.push('', 'REQUIRED HANDOFF CHECKLIST');
     if (items.length) {
       lines.push(`Progress now: ${progress.label || `${items.length} items`}`);
@@ -499,17 +504,52 @@
     return lines.join('\n');
   }
 
-  async function copyPickupPromptWithChecklist(handoffId, btn) {
+  function loadPickupPrompt(handoffId) {
+    return reload(handoffId).then(({ itemsData, handoff }) => pickupPromptWithChecklist(handoff, itemsData));
+  }
+
+  function copyPickupPromptWithChecklist(handoffId, btn) {
     btn.disabled = true;
-    try {
-      const { itemsData, handoff } = await reload(handoffId);
-      await writeClipboard(pickupPromptWithChecklist(handoff, itemsData));
-      notify('Pickup prompt copied with checklist');
-    } catch (err) {
-      notify(err.message, 'err');
-    } finally {
-      btn.disabled = false;
+    const promptPromise = loadPickupPrompt(handoffId);
+    promptPromise.then((text) => {
+      pickupPromptCache.set(handoffId, text);
+    }).catch(() => { /* the visible copy flow reports the failure */ });
+
+    const finish = (promise) => {
+      promise
+        .then(() => notify('Pickup prompt copied with checklist'))
+        .catch((err) => notify(err.message, 'err'))
+        .finally(() => { btn.disabled = false; });
+    };
+
+    const fallbackCopy = () => {
+      if (pickupPromptCache.has(handoffId)) {
+        return writeClipboard(pickupPromptCache.get(handoffId));
+      }
+      return promptPromise.then(async (text) => {
+        try {
+          await writeClipboard(text);
+        } catch (_) {
+          throw new Error('Prompt loaded, but the browser blocked clipboard access outside the click. Click Copy Pickup Prompt again to copy it.');
+        }
+      });
+    };
+
+    if (window.ClipboardItem && navigator.clipboard?.write) {
+      let writePromise = null;
+      try {
+        const item = new ClipboardItem({
+          'text/plain': promptPromise.then((text) => new Blob([text], { type: 'text/plain' })),
+        });
+        writePromise = navigator.clipboard.write([item]);
+      } catch (_) {
+        writePromise = null;
+      }
+      finish(writePromise || fallbackCopy());
+      return;
     }
+
+    finish(fallbackCopy());
   }
 
   function enhanceCard(card) {
@@ -517,14 +557,15 @@
     if (!handoffId || card.dataset.handoffItemsEnhanced === '1') return;
     card.dataset.handoffItemsEnhanced = '1';
     ensureStyles();
-    const copy = $('[data-hp-copy]', card);
-    if (copy && copy.dataset.handoffItemsCopy !== '1') {
+    const originalCopy = $('[data-hp-copy]', card);
+    if (originalCopy) {
+      const copy = originalCopy.cloneNode(true);
+      originalCopy.replaceWith(copy);
       copy.dataset.handoffItemsCopy = '1';
       copy.addEventListener('click', (event) => {
         event.preventDefault();
-        event.stopImmediatePropagation();
         copyPickupPromptWithChecklist(Number(copy.dataset.hpCopy || handoffId), copy);
-      }, true);
+      });
     }
     const panel = node('section', 'hi-panel');
     panel.setAttribute('aria-label', 'Handoff Checklist');

@@ -469,38 +469,88 @@ mod tests {
         assert_eq!(colliding, following + 1);
     }
 
-    fn migration_ledger_appends_when_upgrade_order_occupies_version_slot() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE schema_migrations (
-                version INTEGER PRIMARY KEY,
-                name TEXT NOT NULL
-            );",
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name) VALUES (35, ?1)",
-            ["0035_run_step_receipts"],
-        )
-        .unwrap();
+    fn startup_migration_records_handoff_when_upgrade_order_occupies_slot() {
+        let unique = format!(
+            "aghub-handoff-migration-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(unique);
+        let path_string = path.to_string_lossy().into_owned();
 
-        insert_migration_ledger_entry(&conn, 35, "0037_handoff_items").unwrap();
-
-        let version: i64 = conn
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE name = ?1",
-                ["0037_handoff_items"],
-                |r| r.get(0),
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL
+                );
+                CREATE TABLE schema_migration_names (
+                    name TEXT PRIMARY KEY
+                );",
             )
             .unwrap();
-        assert_eq!(version, 36);
-        let run_step_version: i64 = conn
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE name = ?1",
-                ["0035_run_step_receipts"],
+
+            let mut compact_version = 0_i64;
+            for (name, sql) in MIGRATIONS {
+                if *name == "0033_handoff_items" {
+                    continue;
+                }
+                compact_version += 1;
+                conn.execute_batch(sql)
+                    .unwrap_or_else(|err| panic!("apply pre-upgrade migration {name}: {err}"));
+                conn.execute(
+                    "INSERT INTO schema_migration_names (name) VALUES (?1)",
+                    [name],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                    rusqlite::params![compact_version, name],
+                )
+                .unwrap();
+            }
+            assert_eq!(compact_version, (MIGRATIONS.len() - 1) as i64);
+        }
+
+        let db = Db::open(&path_string).unwrap();
+        db.migrate().unwrap();
+        db.with(|c| {
+            let handoff_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0033_handoff_items'",
+                [],
                 |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(run_step_version, 35);
+            )?;
+            assert_eq!(handoff_version, MIGRATIONS.len() as i64);
+            let run_step_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(run_step_version, (MIGRATIONS.len() - 1) as i64);
+            let handoff_rows: i64 = c.query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE name = '0033_handoff_items'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(handoff_rows, 1);
+            let applied_rows: i64 = c.query_row(
+                "SELECT COUNT(*) FROM schema_migration_names WHERE name = '0033_handoff_items'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(applied_rows, 1);
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path_string}{suffix}"));
+        }
     }
 }
