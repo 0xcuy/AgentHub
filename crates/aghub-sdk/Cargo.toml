@@ -1,0 +1,30 @@
+[package]
+name = "aghub-sdk"
+version = "0.1.0"
+edition = "2021"
+description = "Async Rust client SDK for the AgentHub HTTP API (agents, DMs, channels, memory, locks, handoffs, trust ledger, A2A bridge, wake gateway)."
+license = "AGPL-3.0"
+readme = "README.md"
+
+[lib]
+name = "aghub_sdk"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[dev-dependencies]
+aghub = { path = "../.." }
+axum = "0.8"
+rusqlite = "0.32"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+
+[[example]]
+name = "send_dm"
+
+[[example]]
+name = "memory_search"
