@@ -153,10 +153,11 @@ async fn add_agent(
     (v["agent"]["id"].as_i64().unwrap(), v["token"].as_str().unwrap().to_string())
 }
 
+type WebhookHits = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
 /// Start a local axum webhook receiver; returns (base_url, received
 /// payloads, raw hits) where each hit is the exact request body with the
 /// `X-Aghub-Signature` header it arrived with.
-type WebhookHits = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 async fn start_webhook_server() -> (String, Arc<Mutex<Vec<Value>>>, WebhookHits) {
     let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));

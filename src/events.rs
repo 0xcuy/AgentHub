@@ -69,6 +69,18 @@ pub enum LiveEvent {
         workspace_id: i64,
         approval: serde_json::Value,
     },
+    /// A steering instruction was attached to an active run (workspace-scoped).
+    #[serde(rename = "run.correction_queued")]
+    RunCorrectionQueued {
+        workspace_id: i64,
+        correction: serde_json::Value,
+    },
+    /// The run worker reported a steering instruction applied (workspace-scoped).
+    #[serde(rename = "run.correction_applied")]
+    RunCorrectionApplied {
+        workspace_id: i64,
+        correction: serde_json::Value,
+    },
 }
 
 /// One bus message: a globally unique, monotonically increasing id plus the

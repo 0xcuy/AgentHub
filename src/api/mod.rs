@@ -2,6 +2,7 @@ pub mod a2a;
 pub mod agents;
 pub mod briefs;
 pub mod channels;
+pub mod corrections;
 pub mod dead_letters;
 pub mod dms;
 pub mod github;
@@ -65,6 +66,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/briefs.js", get(crate::ui::briefs_script))
         .route("/run_steps.js", get(crate::ui::run_steps_script))
         .route("/static/run_steps.js", get(crate::ui::run_steps_script))
+        .route("/corrections.js", get(crate::ui::corrections_script))
+        .route("/static/corrections.js", get(crate::ui::corrections_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/status", get(status::page))
@@ -192,6 +195,19 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/run-steps/recent-runs",
             get(run_steps::recent_runs),
+        )
+        .route(
+            "/v1/runs/{id}/corrections",
+            post(corrections::create).get(corrections::list),
+        )
+        .route("/v1/runs/{id}/corrections/poll", post(corrections::poll))
+        .route(
+            "/v1/runs/{id}/corrections/{correction_id}/apply",
+            post(corrections::apply),
+        )
+        .route(
+            "/v1/run-corrections/active-runs",
+            get(corrections::active_runs),
         )
         .route(
             "/v1/triage/rules",
