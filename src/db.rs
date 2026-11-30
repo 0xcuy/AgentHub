@@ -110,6 +110,62 @@ const MIGRATIONS: &[(&str, &str)] = &[
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
 
+// Parallel branches can occupy the same legacy numeric slot. Names are
+// authoritative, so rebuild the legacy ledger in canonical order while
+// preserving unknown rows from newer schemas.
+fn reconcile_legacy_migration_ledger(conn: &mut Connection) -> rusqlite::Result<()> {
+    use std::collections::HashSet;
+
+    let applied: HashSet<String> = {
+        let mut stmt = conn.prepare("SELECT name FROM schema_migration_names")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows
+    };
+    let legacy_rows: Vec<(i64, String)> = {
+        let mut stmt =
+            conn.prepare("SELECT version, name FROM schema_migrations ORDER BY version, rowid")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows
+    };
+
+    let mut entries: Vec<(i64, String)> = Vec::new();
+    for (i, (name, _)) in MIGRATIONS.iter().enumerate() {
+        if applied.contains(*name) {
+            entries.push(((i + 1) as i64, (*name).to_string()));
+        }
+    }
+
+    let mut next_version = MIGRATIONS.len() as i64 + 1;
+    let mut unknown_seen = HashSet::new();
+    for (_, name) in legacy_rows {
+        let is_canonical = MIGRATIONS
+            .iter()
+            .any(|(migration_name, _)| *migration_name == name);
+        let is_superseded_alias = MIGRATION_ALIASES
+            .iter()
+            .any(|(canonical, legacy)| *legacy == name && applied.contains(*canonical));
+        if is_canonical || is_superseded_alias || !unknown_seen.insert(name.clone()) {
+            continue;
+        }
+        entries.push((next_version, name));
+        next_version += 1;
+    }
+
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM schema_migrations", [])?;
+    for (version, name) in entries {
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+            rusqlite::params![version, name],
+        )?;
+    }
+    tx.commit()
+}
+
 #[derive(Clone)]
 pub struct Db(Arc<Mutex<Connection>>);
 
@@ -123,7 +179,7 @@ impl Db {
     }
 
     pub fn migrate(&self) -> rusqlite::Result<()> {
-        let conn = self.0.lock().unwrap();
+        let mut conn = self.0.lock().unwrap();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
@@ -183,6 +239,7 @@ impl Db {
                 }
             }
         }
+        reconcile_legacy_migration_ledger(&mut conn)?;
         Ok(())
     }
 
@@ -200,5 +257,90 @@ impl Db {
     ) -> Result<T, crate::error::ApiError> {
         let mut conn = self.0.lock().unwrap();
         f(&mut conn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_steering_slot_collision_reconciles_legacy_ledger_once() {
+        let db = Db::open(":memory:").expect("open migration fixture");
+        db.with(|c| {
+            c.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+            )?;
+            for (i, (name, sql)) in MIGRATIONS.iter().enumerate() {
+                if *name == "0033_personal_notifications" {
+                    break;
+                }
+                c.execute_batch(sql)?;
+                c.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                    rusqlite::params![(i + 1) as i64, name],
+                )?;
+            }
+            let corrections = MIGRATIONS
+                .iter()
+                .find(|(name, _)| *name == "0036_run_corrections")
+                .expect("run corrections migration");
+            c.execute_batch(corrections.1)?;
+            c.execute(
+                "INSERT INTO schema_migrations (version, name) VALUES (32, '0036_run_corrections')",
+                [],
+            )?;
+            Ok(())
+        })
+        .expect("seed branch-collision fixture");
+
+        db.migrate().expect("first reconciled migration");
+        db.migrate().expect("second migration is idempotent");
+
+        let (tables, names, ledger) = db
+            .with(|c| {
+                let table_count = |name: &str| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        [name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                };
+                let name_count = |name: &str| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM schema_migration_names WHERE name = ?1",
+                        [name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                };
+                let ledger_row = |name: &str| {
+                    c.query_row(
+                        "SELECT version FROM schema_migrations WHERE name = ?1",
+                        [name],
+                        |r| r.get::<_, i64>(0),
+                    )
+                };
+                Ok((
+                    (
+                        table_count("user_notifications")?,
+                        table_count("run_step_receipts")?,
+                        table_count("run_corrections")?,
+                    ),
+                    (
+                        name_count("0033_personal_notifications")?,
+                        name_count("0035_run_step_receipts")?,
+                        name_count("0036_run_corrections")?,
+                    ),
+                    (
+                        ledger_row("0033_personal_notifications")?,
+                        ledger_row("0035_run_step_receipts")?,
+                        ledger_row("0036_run_corrections")?,
+                    ),
+                ))
+            })
+            .expect("inspect reconciled migration state");
+        assert_eq!(tables, (1, 1, 1));
+        assert_eq!(names, (1, 1, 1));
+        assert_eq!(ledger, (32, 33, 34));
     }
 }
