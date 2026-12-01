@@ -1144,13 +1144,3 @@ pub fn check_dm_permission_conn(
         Err(dm_policy_blocked())
     }
 }
-
-pub fn check_dm_permission(
-    state: &AppState,
-    sender: &Agent,
-    recipient_id: i64,
-) -> Result<(), ApiError> {
-    state
-        .db
-        .try_with(|c| check_dm_permission_conn(c, sender, recipient_id))
-}

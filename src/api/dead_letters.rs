@@ -598,16 +598,7 @@ fn insert_channel_message_tx(
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows.into_iter()
-                .filter(|(_, handle)| {
-                    let tag = format!("@{handle}");
-                    body_lower.match_indices(&tag).any(|(i, _)| {
-                        body_lower[i + tag.len()..]
-                            .chars()
-                            .next()
-                            .map(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                            .unwrap_or(true)
-                    })
-                })
+                .filter(|(_, handle)| crate::wake::mention_matches(&body_lower, handle))
                 .map(|(agent_id, _)| agent_id)
                 .collect()
         };

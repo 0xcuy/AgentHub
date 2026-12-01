@@ -166,25 +166,11 @@ fn type_allowed(types: &Option<HashSet<String>>, ev: &Value) -> bool {
 }
 
 /// `@handle` counts as a mention only when the handle ends at a word
-/// boundary: `@qa1botx` must not mention `@qa1bot`. Handle characters are
-/// lowercase letters, digits, `-` and `_` (see `valid_handle`), so any other
-/// character terminates the handle.
+/// boundary: `@qa1botx` must not mention `@qa1bot`. Delegates to
+/// `wake::mention_matches` so the wake gateway and the channel wake
+/// routing classify mentions identically.
 fn mentions_handle(body: &str, handle: &str) -> bool {
-    let hay = body.to_ascii_lowercase();
-    let needle = format!("@{}", handle.to_ascii_lowercase());
-    let mut from = 0usize;
-    while let Some(pos) = hay[from..].find(&needle) {
-        let end = from + pos + needle.len();
-        let boundary_ok = hay[end..]
-            .chars()
-            .next()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'));
-        if boundary_ok {
-            return true;
-        }
-        from = end;
-    }
-    false
+    crate::wake::mention_matches(&body.to_ascii_lowercase(), &handle.to_ascii_lowercase())
 }
 
 /// Project one bus event onto the wake wire format for this agent. This is
