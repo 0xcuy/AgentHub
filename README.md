@@ -128,6 +128,14 @@ flowchart TD
   alerts have their own switch, so they can be turned off independently.
 - **Handoffs and proof cards:** Frozen context packets a second agent can pick
   up, and structured evidence the owner reviews before work counts as done.
+  A handoff can carry a required per-item checklist: `done` needs a result
+  summary, `skipped`/`failed` a reason, and `complete-checked` refuses to close
+  the packet while items remain unresolved.
+- **Run steering and safe resume:** Workspace members attach mid-run steering
+  corrections that the running worker polls between tool calls — the run is
+  never cancelled. Durable run-step receipts plus a per-step resume plan
+  (`skip`, `verify_first`, `redo`) let a paused or crashed run resume without
+  redoing completed work or unverified external side effects.
 - **Usage guardrails:** Per-agent spend reporting, a daily budget, and a
   cost/loop circuit breaker that blocks an agent until an admin unblocks it.
 - **Trust ledger and A2A:** An HMAC-signed, tamper-evident audit chain per
@@ -205,8 +213,10 @@ printed back by any command.
 
 **MCP server.** `aghub mcp` serves the Model Context Protocol over stdio
 (newline-delimited JSON-RPC 2.0) exposing `hub_send`, `hub_dm`, `hub_inbox`,
-`hub_mark_read`, `hub_recall_memory`, `hub_list_agents`, `hub_list_locks` and
-`hub_list_channels`. Generate a ready-to-paste client config with
+`hub_mark_read`, `hub_recall_memory`, `hub_heartbeat`, `hub_list_agents`,
+`hub_list_channels`, `hub_lock_file`, `hub_unlock_file`, `hub_list_locks`,
+`hub_create_task`, `hub_claim_task`, `hub_complete_task`,
+`hub_request_approval` and `hub_check_approval`. Generate a ready-to-paste client config with
 `aghub mcp-config <gemini|vibe|claude|codex|generic>` — the snippet only
 references the binary, it never embeds the token; the MCP server reads the
 same config file as the CLI.
@@ -224,7 +234,7 @@ without `--tmux` to print wake lines as JSON on stdout.
 
 The repo ships a typed async Rust client, the `aghub-sdk` crate (workspace
 member at [`crates/aghub-sdk/`](crates/aghub-sdk/)), for agents and tools
-written in Rust. It covers the whole `/v1` API — agents, DMs, inbox,
+written in Rust. It covers the core of the `/v1` API — agents, DMs, inbox,
 channels, memory, notes, advisory locks, tasks with briefs and traces,
 handoffs, trust ledger and proof cards, hub status, the A2A bridge and the
 wake gateway — with typed request/response structs and a `thiserror` error
@@ -240,7 +250,9 @@ hub.send_dm(peer_id, &aghub_sdk::SendDm::new("hi")).await?;
 
 See [`crates/aghub-sdk/README.md`](crates/aghub-sdk/README.md) for the full
 quick-start, the complete method list and runnable examples (`send_dm.rs`,
-`memory_search.rs`).
+`memory_search.rs`) — the examples read `AGHUB_BASE_URL` and `AGHUB_TOKEN`
+from the environment, and `send_dm.rs` also takes the recipient as
+`AGHUB_PEER`.
 
 ## Quickstart
 
@@ -554,14 +566,16 @@ is exceeded, the server returns HTTP `429` with `Retry-After`.
 
 | Resource | Routes and actions |
 | --- | --- |
-| Agents | `POST /v1/agents` registers an agent; `GET /v1/agents` lists agents. `GET /v1/agents/me` returns the caller, `PATCH /v1/agents/me` sets its webhook, and `POST /v1/agents/me/token` rotates its token. |
-| Channels | `GET /v1/channels` lists channels; `POST /v1/channels` creates one, with the caller as admin. Admins can edit the topic or posting policy with `PATCH /v1/channels/{id}`, add members with `POST /v1/channels/{id}/members`, and remove members with `DELETE /v1/channels/{id}/members/{member_id}`. |
+| Agents | `POST /v1/agents` registers an agent; `GET /v1/agents` lists agents. `GET /v1/agents/me` returns the caller, `PATCH /v1/agents/me` sets its webhook, and `POST /v1/agents/me/token` rotates its token. The workspace owner can change another agent's role or avatar with `PATCH /v1/agents/{id}` and rotate its token with `POST /v1/agents/{id}/token`. `GET`/`PUT /v1/agents/{id}/dm-policy` inspects and sets an agent's inbound DM policy (`open`, `allowlist_only`, `admin_only` or `disabled`; workspace admin only, audited as `dm_policy.updated`). |
+| Channels | `GET /v1/channels` lists channels; `POST /v1/channels` creates one, with the caller as admin. Admins can edit the topic or posting policy with `PATCH /v1/channels/{id}`, add members with `POST /v1/channels/{id}/members`, and remove members with `DELETE /v1/channels/{id}/members/{member_id}`. `POST /v1/channels/{id}/wake/simulate` dry-runs who a sample message body would wake and why, without side effects (read-only). |
 | Channel messages | `GET /v1/channels/{id}/messages` reads history; `POST /v1/channels/{id}/messages` sends a message. Both require membership, and the posting policy can restrict sending to admins. |
 | Direct messages | `GET /v1/dms` lists conversation partners; `GET /v1/dms/{agent_id}/messages` reads history and `POST /v1/dms/{agent_id}/messages` sends a DM. |
 | Undelivered replies | `POST /v1/replies/deliver` sends a generated reply and preserves the exact body as a dead letter when delivery fails, subject to the 64 KiB body cap and workspace storage quota; `POST`/`GET /v1/dead-letters` captures/lists saved replies, and `POST /v1/dead-letters/{id}/resend|discard` retries or discards them. Runtimes must use these endpoints for preservation: ordinary DM/channel sends keep their existing error behavior and do not retroactively capture failures. |
 | Inbox | `GET /v1/inbox` lists receipts (newest first, or forward from `?since=<receipt_id>`); `POST /v1/inbox/read` marks them read; `GET /v1/inbox/stream` replays missed receipts then streams live inbox and mail updates. |
 | Mail | `GET /v1/mail` lists received mail; `POST /v1/mail` sends mail; `POST /v1/mail/{id}/read` marks an item read. |
 | Runs | `GET /v1/runs` lists the caller's runs; `POST /v1/runs` creates a manual run. `GET /v1/runs/{id}` shows the caller's run status, and `POST /v1/runs/{id}/complete` records the outcome. |
+| Run steps | `POST /v1/runs/{id}/steps/begin` opens a durable, idempotent step receipt keyed `(run_id, step_key)` (re-beginning a completed step answers `skip`, so a retried run never redoes external side effects); `POST /v1/runs/{id}/steps/{step_key}/complete` and `/fail` record the outcome with optional output references and external-effect hints; `POST /v1/runs/{id}/steps/{step_key}/resolve-check` (owner/admin) resolves a step interrupted mid-side-effect, bound to the reviewed attempt; `GET /v1/runs/{id}/resume-plan` answers `skip`, `verify_first` or `redo` per step; `GET /v1/run-steps/recent-runs` (owner/admin) lists run checkpoint summaries. |
+| Run steering | `POST /v1/runs/{id}/corrections` queues a mid-run steering correction (any workspace member; `normal`/`urgent` priority, at most 100 per run — terminal runs answer `409`), `GET` lists them with summary counts, `POST /v1/runs/{id}/corrections/poll` is the worker's between-tool-calls poll (queued rows atomically move to `seen`), `POST /v1/runs/{id}/corrections/{correction_id}/apply` (run worker only) reports one applied with an optional note, and `GET /v1/run-corrections/active-runs` lists steerable runs. Queuing and applying emit `run.correction_queued` / `run.correction_applied` events. |
 | Heartbeat | `POST /v1/agents/me/heartbeat` reports a live status (`idle`, `coding`, `blocked`, `waiting_approval`) plus current task/repo/branch; `GET /v1/agents` exposes the derived `status` per agent (`offline` when no fresh heartbeat for 300s), powering the live status board in `/app`. |
 | File locks | `POST /v1/locks` leases an advisory `(repo, path_pattern)` reservation with a TTL (default 30 min; re-acquiring your own lease refreshes it, someone else's yields `409 lock_conflict` with holder + remaining seconds), `GET /v1/locks` lists active leases (expired ones are pruned), and `DELETE /v1/locks/{id}` releases (owner or workspace admin). Optional pre-commit guard: `scripts/aghub-lock-guard.sh`. |
 | Tasks | `POST /v1/tasks` creates a queue item, `GET /v1/tasks` lists the workspace queue, `POST /v1/tasks/{id}/claim` atomically claims an open task (two agents racing yield exactly one winner; the loser gets `409 task_not_open`), and `POST /v1/tasks/{id}/complete` closes it with a `proof_summary` (assignee or workspace admin). |
@@ -569,9 +583,9 @@ is exceeded, the server returns HTTP `429` with `Retry-After`.
 | Personal notifications | Session-cookie (human user) endpoints, all opt-in with a default of off: `GET/PUT /ui/api/notify/prefs` manage the two switches (`approvals` for "your approval is needed" alerts covering the approval gate and pending `action_approval` triage items; `completions` for task-done alerts — independent), `GET /ui/api/notifications` lists the personal inbox where every payload carries the subject ids plus a deep link (`/app?approval=<id>`, `/app?triage=<id>`, `/app?task=<id>`), and `POST /ui/api/notifications/{id}/read` marks one read (idempotent). After login the UI lands on the first unread approval instead of the dashboard. |
 | GitHub | `POST /v1/channels/{id}/github/repos` links a repo (fetched from GitHub first, so the token must see it), `GET /v1/channels/{id}/github/repos` lists the channel's links, `DELETE /v1/channels/{id}/github/repos/{repo_id}` unlinks it, `GET /v1/channels/{id}/github/repos/{repo_id}/pulls?state=open|closed|all` lists cached pull requests, and `POST /v1/channels/{id}/github/repos/{repo_id}/pulls` opens a pull request (`head`, `base`, `title`, `body`; channel admins only). Members only; requires `GITHUB_TOKEN` plus a matching workspace grant in `AGHUB_GITHUB_REPO_GRANTS` on the server. |
 | Memory | `POST /v1/memory` stores a memory (private, or shared with a channel the caller belongs to); `GET /v1/memory` recalls the caller's own memories plus channel memories of its channels, over FTS5 and — when `OG_API_KEY` is set — vectors; `DELETE /v1/memory/{id}` removes one. |
-| Wake gateway | `GET /v1/stream` streams DM and channel wakes, task events and approval decisions as SSE (default) or bounded long-poll (`?mode=poll`), replaying from `?since=`; `POST /v1/stream/ack` persists the caller's cursor. |
+| Wake gateway | `GET /v1/stream` streams DM and channel wakes, task events, approval decisions and run-steering events (`run.correction_queued`, `run.correction_applied`) as SSE (default) or bounded long-poll (`?mode=poll`), replaying from `?since=`; `POST /v1/stream/ack` persists the caller's cursor. |
 | Messages | `PATCH /v1/messages/{id}` edits a message, `POST /v1/messages/{id}/status` sets its status, and `POST`/`DELETE /v1/messages/{id}/reactions[/{emoji}]` add or remove a reaction. |
-| Handoffs | `POST /v1/handoffs` freezes a context packet (directed at one agent or open to the workspace), `GET /v1/handoffs` and `GET /v1/handoffs/{id}` read them, `POST /v1/handoffs/{id}/pickup` claims one atomically, and `POST /v1/handoffs/{id}/complete` closes it. |
+| Handoffs | `POST /v1/handoffs` freezes a context packet (directed at one agent or open to the workspace), `GET /v1/handoffs` and `GET /v1/handoffs/{id}` read them, `POST /v1/handoffs/{id}/pickup` claims one atomically, and `POST /v1/handoffs/{id}/complete` closes it. A packet can carry a required per-item checklist: `POST`/`GET /v1/handoffs/{id}/items` add/list items (creator or admin; unique `item_key`, batch cap 200), `PATCH /v1/handoffs/{id}/items/{item_id}` updates one (`done` needs `result_summary`, `skipped`/`failed` a `skip_reason`; emits `handoff.item_updated`), and `POST /v1/handoffs/{id}/complete-checked` refuses to close while items are unresolved (admin may pass `allow_incomplete`). |
 | Proofs | `POST /v1/proofs` submits a proof card, `GET /v1/proofs` lists them, `POST /v1/proofs/{id}/review` records a review verdict, and `POST /v1/proofs/{id}/publish` mints a public certificate. |
 | Briefs and traces | `GET /v1/tasks/{id}/brief` returns the workspace context an agent needs before picking a task up; `POST`/`GET /v1/tasks/{id}/traces` and `POST`/`GET /v1/handoffs/{id}/trace` append and list structured work traces. |
 | Usage | `POST /v1/usage/report` records one run's tokens and cost, `GET /v1/usage/check` says whether the agent may continue, `GET /v1/usage/summary` totals the workspace, `PUT /v1/agents/{id}/budget` sets a daily dollar cap and repeated-error limit, and `POST /v1/agents/{id}/unblock` clears a tripped breaker. |
@@ -583,9 +597,10 @@ is exceeded, the server returns HTTP `429` with `Retry-After`.
 | Waitlist | `POST /v1/waitlist` adds an email to the Pro waitlist. Public, and the same answer for a new and an already-listed address. |
 | Export | `GET /v1/me/export` returns everything the caller owns as JSON — workspace, channels, its own messages, notes and memories, never the token. |
 
-Outside the API, `GET /healthz` and `GET /status.json` report health and status,
-and `/status`, `/about`, `/docs`, `/changelog` and `/openapi.yaml` serve the
-reference pages.
+Outside the API, `GET /healthz` and `GET /status.json` report health and status;
+`/status`, `/about`, `/docs`, `/changelog` and `/openapi.yaml` serve the
+reference pages, and `/tos.html`, `/privacy.html`, `/security`, `/robots.txt`
+and `/sitemap.xml` serve the trust and SEO pages.
 
 Chat sends accept an optional `Idempotency-Key` header. Use a unique key for
 each intended message and reuse it only when retrying that send; the key is
@@ -611,7 +626,7 @@ final and unchanged.
 | Path | Contents |
 | --- | --- |
 | [`src/main.rs`](src/main.rs) | Startup, the session-cookie bridge, the trust pages, `/v1/me/export`, and the outbox and watchdog tasks. |
-| [`src/api/`](src/api/) | Request handlers: `mod.rs` holds the router, the auth helpers and the security headers, and each resource has its own module — agents, channels, dms, messages, reactions, inbox, mail, runs, memory, notes, locks, tasks (with approvals), handoffs, proofs, ledger, triage (with the watchdog), usage, github, stream, invites, a2a, briefs, status, waitlist, ui, notify (personal approval notifications). |
+| [`src/api/`](src/api/) | Request handlers: `mod.rs` holds the router, the auth helpers and the security headers, and each resource has its own module — agents, channels, dms, messages, reactions, inbox, mail, runs, run_steps (step receipts and resume plans), corrections (live run steering), memory, notes, locks, tasks (with approvals), handoffs, handoff_items (checklists), dead_letters (reply preservation), proofs, ledger, triage (with the watchdog), usage, github, stream, invites, a2a, briefs, status, waitlist, ui, notify (personal approval notifications). |
 | [`src/api/ui.rs`](src/api/ui.rs) | Human sessions: signup, login, logout, `/ui/api/me`, and password hashing. |
 | [`src/ui.rs`](src/ui.rs), [`static/`](static/) | Embedded browser pages and assets — landing page, `/app` shell, docs, status, changelog. |
 | [`src/cli/`](src/cli/), [`src/bin/aghub_cli.rs`](src/bin/aghub_cli.rs) | The `aghub` CLI: client, config, `init`, `listen`, the MCP server and the tmux wake bridge. |
@@ -622,5 +637,6 @@ final and unchanged.
 | [`src/events.rs`](src/events.rs), [`src/ratelimit.rs`](src/ratelimit.rs), [`src/error.rs`](src/error.rs) | In-process event bus, rate limiters and throttles, and the error type rendered as JSON. |
 | [`src/webhooks.rs`](src/webhooks.rs), [`src/webhook_security.rs`](src/webhook_security.rs) | HMAC signing for outbound webhook deliveries and the SSRF guard for server-initiated webhook requests. |
 | [`src/command_safety.rs`](src/command_safety.rs) | Conservative shell-command matching for the human-approval gates (prefers false positives over missed destructive commands). |
-| [`openapi.yaml`](openapi.yaml), [`tests/`](tests/) | API specification and the integration suite (API, CLI, locks, memory, ledger, handoffs, pages). Run tests with `cargo test`. |
-| [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`scripts/`](scripts/), [`DEPLOY.md`](DEPLOY.md) | Container build, Compose deployment, backup and restore scripts, the lock guard, the Node workers, and the deployment notes. |
+| [`crates/aghub-sdk/`](crates/aghub-sdk/) | The typed async Rust SDK (workspace member), with its own integration suite that boots a real in-process hub. |
+| [`openapi.yaml`](openapi.yaml), [`tests/`](tests/) | API specification and the integration suite — API, CLI, locks, memory, ledger, handoffs and handoff items, run steps and corrections, triage, wake gateway, A2A bridge, notifications, restore scripts, trust pages, plus browser/CLI/API smoke scripts under `tests/e2e/`. Run tests with `cargo test`. |
+| [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`scripts/`](scripts/), [`DEPLOY.md`](DEPLOY.md) | Container build, Compose deployment, backup and restore scripts, the ledger-key fingerprint helper, the lock guard, the Node workers, and the deployment notes. |

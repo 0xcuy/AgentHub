@@ -235,11 +235,9 @@ form.addEventListener('submit', async (e) => {
 
 /* ---- workspace invites (audit gap P1-1) ---- */
 let inviteToken = null;
-let bearer = null;
 
 async function apiJson(path, opts) {
   opts = Object.assign({ headers: { 'Content-Type': 'application/json' } }, opts);
-  if (bearer) opts.headers.Authorization = 'Bearer ' + bearer;
   const res = await fetch(path, opts);
   const v = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((v.error && v.error.message) || 'Request failed');
@@ -298,7 +296,6 @@ async function showInvitesPanel() {
   try {
     const me = await apiJson('/ui/api/me');
     if (!me || !me.workspace || !me.workspace.name) return hideInvitesPanel();
-    bearer = me.agent && me.agent.token;
     document.getElementById('invites-panel').hidden = false;
     document.getElementById('invites-sub').textContent =
       'Invites for ' + me.workspace.name + ' — a one-time link adds a teammate here when they sign up. Valid for 7 days.';

@@ -1599,6 +1599,115 @@ async fn outbox_retries_then_fails_and_survives_restart() {
     assert_eq!(status, "failed");
 }
 
+// Regression (Devin review, PR #102): 100 older queued runs whose agent has
+// no webhook used to fill every slot of the due-run batch, so a newer manual
+// run for an agent with a reachable webhook was never attempted.
+#[tokio::test]
+async fn outbox_manual_run_not_starved_by_undeliverable_runs() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let path = format!(
+        "/tmp/aghub-test-outbox-starve-{n}-{}.db",
+        std::process::id()
+    );
+    let db = aghub::db::Db::open(&path).expect("open test db");
+    db.migrate().expect("migrate");
+    let http = reqwest::Client::builder().build().unwrap();
+    let mut state = aghub::state::AppState::new(db, http);
+    state.allow_private_webhooks = true;
+    let router = aghub::api::build_router(state.clone()); // no dispatcher: we drive it by hand
+    let (a1, t1) = register(&router, "alpha", None).await; // alpha has no webhook
+    let (base, received, _hits) = start_webhook_server().await;
+    let (a2, t2) = add_agent(&router, &t1, "beta", Some(&format!("{base}/run"))).await;
+
+    // 100 older queued manual runs for the webhook-less agent: undeliverable
+    // rows that must never occupy the dispatcher's due batch.
+    state
+        .db
+        .with(|c| {
+            for _ in 0..100 {
+                c.execute(
+                    "INSERT INTO agent_runs
+                        (agent_id, message_id, trigger_type, status, attempts, created_at, updated_at)
+                     VALUES (?1, NULL, 'manual', 'queued', 0,
+                             '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z')",
+                    [a1],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // beta's manual run, created after the 100 undeliverable rows
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/dms/{a2}/messages"),
+        Some(&t1),
+        Some(json!({ "body": "please run" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let msg_id = v["message"]["id"].as_i64().unwrap();
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/runs",
+        Some(&t2),
+        Some(json!({ "message_id": msg_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let manual_run_id = v["run"]["id"].as_i64().unwrap();
+
+    // one dispatcher pass: only the webhook-backed runs may be attempted —
+    // the DM-triggered run and the manual run, never the 100 dead rows
+    let attempted = aghub::outbox::process_due(&state.db, true).await;
+    assert_eq!(
+        attempted.len(),
+        2,
+        "only the two webhook-backed runs should be attempted"
+    );
+    assert!(
+        attempted.contains(&manual_run_id),
+        "the manual run must not be starved by undeliverable rows"
+    );
+
+    // the manual run is delivered to its webhook
+    let run_status: String = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT status FROM agent_runs WHERE id = ?1",
+                [manual_run_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(run_status, "delivered");
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p["run_id"] == manual_run_id),
+        "webhook never received the manual run payload"
+    );
+
+    // the undeliverable rows stay queued and untouched
+    let queued_no_webhook: i64 = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM agent_runs
+                 WHERE agent_id = ?1 AND status = 'queued' AND attempts = 0",
+                [a1],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(queued_no_webhook, 100);
+}
+
 // --- Phase 2: SSE live inbox ---
 
 #[tokio::test]
@@ -1990,7 +2099,7 @@ async fn security_headers_on_all_responses() {
             "style-src 'self' 'unsafe-inline'",
             "img-src 'self' data:",
             "font-src 'self'",
-            "connect-src 'self'",
+            "connect-src 'self' https://api.github.com",
             "frame-ancestors 'none'",
         ] {
             assert!(

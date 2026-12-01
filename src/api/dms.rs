@@ -130,10 +130,11 @@ pub async fn send(
             None => None,
         };
         let now = now_iso();
+        let urgent = input.urgent.unwrap_or(false);
         let msg_id: i64 = tx.query_row(
-            "INSERT INTO messages (sender_id, recipient_id, body, idempotency_key, reply_to_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-            params![agent.id, recipient_id, input.body.trim(), idem_key, input.reply_to_id, now],
+            "INSERT INTO messages (sender_id, recipient_id, body, urgent, idempotency_key, reply_to_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+            params![agent.id, recipient_id, input.body.trim(), urgent, idem_key, input.reply_to_id, now],
             |r| r.get(0),
         )?;
         let receipt_id: i64 = tx.query_row(
@@ -152,7 +153,7 @@ pub async fn send(
                 recipient_id: Some(recipient_id),
                 body: input.body.trim().to_string(),
                 created_at: now,
-                urgent: false,
+                urgent,
                 reply_to,
                 edited_at: None,
                 task_status: None,
