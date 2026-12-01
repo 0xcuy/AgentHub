@@ -599,11 +599,17 @@
 <header class="ah-header-wrap" id="ah-header">
   <div class="ah-nav nav-in">
     <a class="ah-logo brand" href="/" aria-label="AgentHub Home">
-      <span class="siera-emblem" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="8.5" stroke="rgba(94,234,212,.45)" stroke-width="1.3" stroke-dasharray="4 3"/>
-          <rect class="ah-visor" x="6" y="9.5" width="12" height="5" rx="2.5" fill="url(#ahGradHdr)"/>
-          <defs><linearGradient id="ahGradHdr" x1="6" y1="9.5" x2="18" y2="14.5"><stop stop-color="#a99bff"/><stop offset="1" stop-color="#5eead4"/></linearGradient></defs>
+      <span class="siera-emblem" aria-hidden="true" style="background:none;border:0;box-shadow:none;padding:0">
+        <svg viewBox="0 0 60 60" fill="none" style="width:32px;height:32px">
+          <defs><linearGradient id="ahGradHdr" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+          <line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/>
+          <line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/>
+          <rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahGradHdr)"/>
+          <g class="ah-visor">
+            <ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/>
+            <ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/>
+            <circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/>
+          </g>
         </svg>
       </span>
       <span>AgentHub</span>
@@ -656,14 +662,29 @@
 
       <h1>
         Meet
-        <span class="hero-core-badge" aria-hidden="true">
-          <svg viewBox="0 0 32 32" fill="none">
-            <g class="hero-orbit">
-              <circle cx="16" cy="16" r="12" stroke="rgba(169,155,255,.5)" stroke-width="1.4" stroke-dasharray="5 4"/>
-              <circle cx="16" cy="4" r="2" fill="#5eead4"/>
+        <span class="hero-core-badge" aria-hidden="true" style="background:transparent;border:0;box-shadow:0 18px 46px rgba(94,234,212,.32);width:.96em;height:.96em">
+          <svg viewBox="0 0 60 60" fill="none" style="width:100%;height:100%">
+            <defs>
+              <radialGradient id="ahHeroBody" cx="35%" cy="28%" r="72%">
+                <stop offset="0%" stop-color="#86efac"/>
+                <stop offset="35%" stop-color="#5eead4"/>
+                <stop offset="100%" stop-color="#38bdf8"/>
+              </radialGradient>
+            </defs>
+            <line x1="21" y1="15" x2="16.5" y2="7.5" stroke="#5eead4" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="16" cy="6.5" r="3.4" fill="#5eead4"/>
+            <line x1="39" y1="15" x2="43.5" y2="7.5" stroke="#5eead4" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="44" cy="6.5" r="3.4" fill="#67e8f9"/>
+            <rect x="9" y="13" width="42" height="39" rx="16" fill="url(#ahHeroBody)"/>
+            <ellipse cx="30" cy="19" rx="12" ry="3.8" fill="#ffffff" opacity=".28"/>
+            <g class="ah-visor">
+              <ellipse cx="22" cy="33" rx="5.2" ry="7.4" transform="rotate(-24 22 33)" fill="#090a10"/>
+              <ellipse cx="38" cy="33" rx="5.2" ry="7.4" transform="rotate(24 38 33)" fill="#090a10"/>
+              <path d="M19.8 29.8 l.9 -1.9 .9 1.9 1.9 .9 -1.9 .9 -.9 1.9 -.9 -1.9 -1.9 -.9z" fill="#fff"/>
+              <circle cx="23.6" cy="35.6" r="1.2" fill="#fff" opacity=".9"/>
+              <path d="M35.8 29.8 l.9 -1.9 .9 1.9 1.9 .9 -1.9 .9 -.9 1.9 -.9 -1.9 -1.9 -.9z" fill="#fff"/>
+              <circle cx="39.6" cy="35.6" r="1.2" fill="#fff" opacity=".9"/>
             </g>
-            <rect class="ah-visor" x="8.5" y="12.5" width="15" height="7" rx="3.5" fill="url(#ahHeroVisor)"/>
-            <defs><linearGradient id="ahHeroVisor" x1="8" y1="12" x2="24" y2="20"><stop stop-color="#d6adf2"/><stop offset=".55" stop-color="#7dd3fc"/><stop offset="1" stop-color="#5eead4"/></linearGradient></defs>
           </svg>
         </span>
         AgentHub
@@ -1434,9 +1455,19 @@
     <div class="foot-grid">
       <div>
         <a class="ah-logo" href="/" aria-label="AgentHub Home">
-          <span class="siera-emblem" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="rgba(94,234,212,.45)" stroke-width="1.3" stroke-dasharray="4 3"/><rect x="6" y="9.5" width="12" height="5" rx="2.5" fill="url(#ahGradFt)"/><defs><linearGradient id="ahGradFt" x1="6" y1="9.5" x2="18" y2="14.5"><stop stop-color="#a99bff"/><stop offset="1" stop-color="#5eead4"/></linearGradient></defs></svg>
-          </span>
+      <span class="siera-emblem" aria-hidden="true" style="background:none;border:0;box-shadow:none;padding:0">
+        <svg viewBox="0 0 60 60" fill="none" style="width:32px;height:32px">
+          <defs><linearGradient id="ahGradFt" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+          <line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/>
+          <line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/>
+          <rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahGradFt)"/>
+          <g class="ah-visor">
+            <ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/>
+            <ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/>
+            <circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/>
+          </g>
+        </svg>
+      </span>
           <span>AgentHub</span>
         </a>
         <p class="foot-statement">AI teammates aligned on your server. Built for multi-runtime reliability.</p>
@@ -1744,28 +1775,49 @@
 
       const activeIdx = Math.floor(nt * 0.8) % pts.length;
       pts.forEach((p, idx) => {
-        // Cyber-visor tile
-        ctx.fillStyle = '#15161f';
-        ctx.beginPath(); ctx.roundRect(p.px - 28, p.py - 28, 56, 56, 16); ctx.fill();
-        ctx.strokeStyle = p.color; ctx.lineWidth = idx === activeIdx ? 2.4 : 1.5; ctx.stroke();
-        // Glowing visor bar inside node
+        // Antennae for alien character silhouette
+        ctx.strokeStyle = p.color; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.px - 8, p.py - 22); ctx.lineTo(p.px - 13, p.py - 30);
+        ctx.moveTo(p.px + 8, p.py - 22); ctx.lineTo(p.px + 13, p.py - 30);
+        ctx.stroke();
         ctx.fillStyle = p.color;
-        ctx.beginPath(); ctx.roundRect(p.px - 14, p.py - 6, 28, 11, 5.5); ctx.fill();
+        ctx.beginPath(); ctx.arc(p.px - 13, p.py - 31, 2.8, 0, Math.PI * 2); ctx.arc(p.px + 13, p.py - 31, 2.8, 0, Math.PI * 2); ctx.fill();
+
+        // Alien squircle head
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.roundRect(p.px - 23, p.py - 22, 46, 44, 16); ctx.fill();
+        if (idx === activeIdx) {
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+        }
+
+        // Angled almond alien eyes
+        ctx.fillStyle = '#090a10';
+        ctx.save(); ctx.translate(p.px - 8.5, p.py); ctx.rotate(-0.38);
+        ctx.beginPath(); ctx.ellipse(0, 0, 4.6, 6.8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-1, -2.2, 1.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+
+        ctx.save(); ctx.translate(p.px + 8.5, p.py); ctx.rotate(0.38);
+        ctx.fillStyle = '#090a10';
+        ctx.beginPath(); ctx.ellipse(0, 0, 4.6, 6.8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-1, -2.2, 1.5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
 
         // Name below
         ctx.font = '600 12px Inter, sans-serif';
         ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-        ctx.fillText(p.name, p.px, p.py + 44);
+        ctx.fillText(p.name, p.px, p.py + 39);
 
         // Telemetry pill above active/alternating node
         if (idx === activeIdx || idx === (activeIdx + 2) % pts.length) {
           ctx.font = '700 10px ui-monospace, monospace';
           const tw = ctx.measureText(p.badge).width + 16;
           ctx.fillStyle = 'rgba(20, 22, 30, .92)';
-          ctx.beginPath(); ctx.roundRect(p.px - tw / 2, p.py - 54, tw, 20, 10); ctx.fill();
+          ctx.beginPath(); ctx.roundRect(p.px - tw / 2, p.py - 58, tw, 20, 10); ctx.fill();
           ctx.strokeStyle = p.color; ctx.lineWidth = 1; ctx.stroke();
           ctx.fillStyle = p.color;
-          ctx.fillText(p.badge, p.px, p.py - 41);
+          ctx.fillText(p.badge, p.px, p.py - 45);
         }
       });
       if (!reduced) requestAnimationFrame(drawNet);
@@ -1974,7 +2026,7 @@
       const [title, tag, col] = nodes[i % nodes.length];
       const d = document.createElement('div');
       d.className = 'proto-tile';
-      d.innerHTML = `<span style="width:24px;height:6px;border-radius:99px;background:${col};display:block"></span><div><b>${title}</b><div>${tag}</div></div>`;
+      d.innerHTML = `<svg width="30" height="30" viewBox="0 0 60 60" aria-hidden="true"><line x1="21" y1="15" x2="17" y2="8.5" stroke="${col}" stroke-width="4" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="${col}"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="${col}" stroke-width="4" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="${col}"/><rect x="10" y="14" width="40" height="37" rx="15" fill="${col}"/><ellipse cx="22.2" cy="33" rx="4.8" ry="6.8" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.8" ry="6.8" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><div><b>${title}</b><div>${tag}</div></div>`;
       cField.appendChild(d);
     }
   }

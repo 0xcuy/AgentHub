@@ -21,9 +21,9 @@
   }
   .rail-group { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
   .rail-logo {
-    width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center;
-    background: var(--grad); color: #070812; font-family: var(--display); font-weight: 800; font-size: 16px;
-    text-decoration: none; box-shadow: 0 6px 18px rgba(139, 123, 255, .28); margin-bottom: 4px;
+    width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center;
+    background: rgba(94, 234, 212, .12); border: 1px solid rgba(94, 234, 212, .35);
+    text-decoration: none; box-shadow: 0 6px 18px rgba(94, 234, 212, .22); margin-bottom: 4px; padding: 3px;
   }
   .rail-btn {
     position: relative; width: 40px; height: 40px; border-radius: 11px; border: 1px solid transparent;
@@ -534,7 +534,19 @@
 <div class="shell">
   <aside class="ob-rail" id="ob-rail" aria-label="Workspace navigation rail">
     <div class="rail-group">
-      <a class="rail-logo" href="/" title="AgentHub Home" aria-label="AgentHub Home">A</a>
+      <a class="rail-logo" href="/" title="AgentHub Home" aria-label="AgentHub Home">
+        <svg class="bot-av interactive" viewBox="0 0 60 60" aria-hidden="true">
+          <defs><linearGradient id="railAlien" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs>
+          <line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/>
+          <line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/>
+          <rect x="10" y="14" width="40" height="37" rx="15" fill="url(#railAlien)"/>
+          <g class="bot-eyes">
+            <ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/>
+            <ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/>
+            <circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/>
+          </g>
+        </svg>
+      </a>
       <button type="button" class="rail-btn" id="rail-chats" title="Chats &amp; Channels" aria-label="Chats and Channels">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       </button>

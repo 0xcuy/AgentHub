@@ -1,26 +1,26 @@
-/* Open-Bot-inspired interactive SVG avatars for AgentHub.
-   Shared by /app and /signup — zero external dependencies, strict CSP safe. */
+/* Cosmic Alien Squad interactive SVG avatars for AgentHub.
+   Shared by /app, /signup, triage, and handoffs — zero external deps, strict CSP safe. */
 (() => {
   const PRESETS = [
-    { id: 'cat',     label: 'Cat',     color: '#f59e0b' },
-    { id: 'brain',   label: 'Brain',   color: '#ec4899' },
-    { id: 'wizard',  label: 'Wizard',  color: '#8b7bff' },
-    { id: 'gamepad', label: 'Arcade',  color: '#fb7185' },
-    { id: 'search',  label: 'Scout',   color: '#38bdf8' },
-    { id: 'sprout',  label: 'Sprout',  color: '#34d399' },
-    { id: 'star',    label: 'Star',    color: '#fbbf24' },
-    { id: 'bot',     label: 'Bot',     color: '#5eead4' },
+    { id: 'bot',     label: 'Cosmic',  color: '#5eead4' },
+    { id: 'wizard',  label: 'Commander', color: '#a99bff' },
+    { id: 'gamepad', label: 'Cyber',   color: '#34d399' },
+    { id: 'brain',   label: 'Oracle',  color: '#f59e0b' },
+    { id: 'search',  label: 'Voyager', color: '#38bdf8' },
+    { id: 'cat',     label: 'Imp',     color: '#fb7185' },
+    { id: 'star',    label: 'Void',    color: '#8b7bff' },
+    { id: 'sprout',  label: 'Sprout',  color: '#4ade80' },
   ];
 
   const COLORS = [
     { id: '',        label: 'Preset',   hex: '' },
-    { id: '#f59e0b', label: 'Amber',    hex: '#f59e0b' },
-    { id: '#ec4899', label: 'Pink',     hex: '#ec4899' },
-    { id: '#8b7bff', label: 'Lavender', hex: '#8b7bff' },
-    { id: '#38bdf8', label: 'Sky',      hex: '#38bdf8' },
-    { id: '#34d399', label: 'Mint',     hex: '#34d399' },
-    { id: '#fb7185', label: 'Coral',    hex: '#fb7185' },
     { id: '#5eead4', label: 'Cyan',     hex: '#5eead4' },
+    { id: '#a99bff', label: 'Lavender', hex: '#a99bff' },
+    { id: '#34d399', label: 'Mint',     hex: '#34d399' },
+    { id: '#f59e0b', label: 'Amber',    hex: '#f59e0b' },
+    { id: '#38bdf8', label: 'Sky',      hex: '#38bdf8' },
+    { id: '#fb7185', label: 'Coral',    hex: '#fb7185' },
+    { id: '#ec4899', label: 'Pink',     hex: '#ec4899' },
   ];
 
   function parseAvatar(raw) {
@@ -32,73 +32,100 @@
     return { id: preset.id, label: preset.label, color: hex, customColor: parts[1] || '' };
   }
 
+  function alienEyePair(leftX, rightX, y, tilt = 22) {
+    return `<g class="bot-eyes">
+      <ellipse cx="${leftX}" cy="${y}" rx="4.7" ry="6.6" transform="rotate(-${tilt} ${leftX} ${y})" fill="#090a10"/>
+      <ellipse cx="${rightX}" cy="${y}" rx="4.7" ry="6.6" transform="rotate(${tilt} ${rightX} ${y})" fill="#090a10"/>
+      <path d="M${leftX - 1.5} ${y - 2.6} l.7 -1.5 .7 1.5 1.5 .7 -1.5 .7 -.7 1.5 -.7 -1.5 -1.5 -.7z" fill="#fff"/>
+      <circle cx="${leftX + 1.4}" cy="${y + 2.2}" r="1" fill="#fff" opacity=".85"/>
+      <path d="M${rightX - 1.5} ${y - 2.6} l.7 -1.5 .7 1.5 1.5 .7 -1.5 .7 -.7 1.5 -.7 -1.5 -1.5 -.7z" fill="#fff"/>
+      <circle cx="${rightX + 1.4}" cy="${y + 2.2}" r="1" fill="#fff" opacity=".85"/>
+    </g>`;
+  }
+
   function shapeSvg(id, color) {
     switch (id) {
-      case 'cat':
+      case 'wizard':
+        // Twin-Antenna Commander Alien
         return `
-          <path d="M12 18 L15 7 L23 14 C27 12.8 33 12.8 37 14 L45 7 L48 18 C51 22 52 27 51 33 C50 43 43 49 30 49 C17 49 10 43 9 33 C8 27 9 22 12 18 Z" fill="${color}"/>
-          <path d="M47 41 C54 41 56 34 52 30" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round"/>
+          <path d="M21 18 Q18 10 15 8" fill="none" stroke="${color}" stroke-width="3.6" stroke-linecap="round"/>
+          <circle cx="14.5" cy="7.5" r="3.4" fill="${color}"/>
+          <circle cx="14.5" cy="7.5" r="1.4" fill="#ffffff" opacity=".85"/>
+          <path d="M39 18 Q42 10 45 8" fill="none" stroke="${color}" stroke-width="3.6" stroke-linecap="round"/>
+          <circle cx="45.5" cy="7.5" r="3.4" fill="${color}"/>
+          <circle cx="45.5" cy="7.5" r="1.4" fill="#ffffff" opacity=".85"/>
+          <path d="M14 34 C14 20 20 15 30 15 C40 15 46 20 46 34 C46 46 39 52 30 52 C21 52 14 46 14 34 Z" fill="${color}"/>
+          <ellipse cx="30" cy="21" rx="9" ry="3.5" fill="#fff" opacity=".2"/>
+          ${alienEyePair(22.5, 37.5, 34, 24)}`;
+      case 'gamepad':
+        // Mint Cube Cyber Alien
+        return `
+          <rect x="11" y="13" width="38" height="36" rx="11" fill="${color}"/>
+          <rect x="15" y="17" width="30" height="8" rx="4" fill="#fff" opacity=".16"/>
+          <rect x="16" y="25" width="28" height="16" rx="7" fill="#090a10" opacity=".88"/>
           <g class="bot-eyes">
-            <rect x="21" y="25" width="5.2" height="10" rx="2.6" fill="#0b0b12"/>
-            <rect x="33.8" y="25" width="5.2" height="10" rx="2.6" fill="#0b0b12"/>
+            <path d="M19 31 L27 33.5 L21 37 Z" fill="#a7f3d0"/>
+            <path d="M41 31 L33 33.5 L39 37 Z" fill="#a7f3d0"/>
           </g>`;
       case 'brain':
+        // Tri-Eye Oracle Alien
         return `
-          <path d="M18 44 C11 44 7 38 8 31 C6 25 10 18 16 17 C18 11 25 9 30 12 C35 9 42 11 44 17 C50 18 54 25 52 31 C53 38 49 44 42 44 L36 44 L31 52 L27 44 Z" fill="${color}"/>
+          <ellipse cx="30" cy="32" rx="18" ry="20" fill="${color}"/>
+          <ellipse cx="30" cy="18" rx="8" ry="3.5" fill="#fff" opacity=".22"/>
           <g class="bot-eyes">
-            <rect x="22" y="23" width="5.2" height="10" rx="2.6" fill="#0b0b12"/>
-            <rect x="34" y="23" width="5.2" height="10" rx="2.6" fill="#0b0b12"/>
-          </g>`;
-      case 'wizard':
-        return `
-          <path d="M30 8 C35 16 40 28 43 38 L52 44 C41 49 19 49 8 44 L17 38 C20 26 24 15 30 8 Z" fill="${color}"/>
-          <g class="bot-eyes">
-            <rect x="22.5" y="27" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/>
-            <rect x="32.7" y="27" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/>
-          </g>`;
-      case 'gamepad':
-        return `
-          <path d="M16 17 H44 C50 17 54 22 54 29 L53 40 C52.5 45 48 48 44 46 L38 40 H22 L16 46 C12 48 7.5 45 7 40 L6 29 C6 22 10 17 16 17 Z" fill="${color}"/>
-          <g class="bot-eyes">
-            <rect x="20" y="25" width="5.2" height="9.5" rx="2.6" fill="#0b0b12"/>
-            <rect x="34.8" y="25" width="5.2" height="9.5" rx="2.6" fill="#0b0b12"/>
+            <circle cx="30" cy="22" r="5" fill="#090a10"/>
+            <circle cx="30" cy="22" r="2.3" fill="#fef08a"/>
+            <circle cx="21.5" cy="35" r="5" fill="#090a10"/>
+            <circle cx="21.5" cy="35" r="2.3" fill="#fef08a"/>
+            <circle cx="38.5" cy="35" r="5" fill="#090a10"/>
+            <circle cx="38.5" cy="35" r="2.3" fill="#fef08a"/>
           </g>`;
       case 'search':
+        // Space Helmet Voyager Alien
         return `
-          <line x1="39" y1="39" x2="51" y2="51" stroke="${color}" stroke-width="8" stroke-linecap="round"/>
-          <circle cx="27" cy="27" r="18" fill="${color}"/>
+          <circle cx="30" cy="31" r="21" fill="${color}"/>
+          <rect x="7" y="26" width="5" height="10" rx="2.5" fill="${color}" stroke="#090a10" stroke-opacity=".2"/>
+          <rect x="48" y="26" width="5" height="10" rx="2.5" fill="${color}" stroke="#090a10" stroke-opacity=".2"/>
+          <rect x="15" y="20" width="30" height="21" rx="10.5" fill="#0b1020" stroke="#e0f2fe" stroke-width="2" stroke-opacity=".45"/>
           <g class="bot-eyes">
-            <rect x="19" y="22" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/>
-            <rect x="30.2" y="22" width="4.8" height="9.2" rx="2.4" fill="#0b0b12"/>
+            <path d="M20 31.5 Q23 27 26 31.5" fill="none" stroke="#67e8f9" stroke-width="3.2" stroke-linecap="round"/>
+            <path d="M34 31.5 Q37 27 40 31.5" fill="none" stroke="#67e8f9" stroke-width="3.2" stroke-linecap="round"/>
+          </g>`;
+      case 'cat':
+        // Twin-Horned Imp Alien
+        return `
+          <path d="M18 19 Q12 10 17 7 Q22 11 23 17 Z" fill="${color}"/>
+          <path d="M42 19 Q48 10 43 7 Q38 11 37 17 Z" fill="${color}"/>
+          <rect x="12" y="16" width="36" height="35" rx="16" fill="${color}"/>
+          <ellipse cx="30" cy="21" rx="9" ry="3.2" fill="#fff" opacity=".2"/>
+          ${alienEyePair(22.5, 37.5, 33.5, 22)}`;
+      case 'star':
+        // Obsidian Void Alien with glowing neon eyes
+        return `
+          <ellipse cx="30" cy="31" rx="19" ry="21" fill="#13141c" stroke="${color}" stroke-width="3"/>
+          <g class="bot-eyes">
+            <path d="M18 26 L27 31 L20 35 Z" fill="${color}"/>
+            <path d="M42 26 L33 31 L40 35 Z" fill="${color}"/>
           </g>`;
       case 'sprout':
+        // Cosmic Leaf-Antennae Alien
         return `
-          <path d="M30 22 C29 13 21 9 14 12 C14 19 20 23 30 22 Z" fill="${color}"/>
-          <path d="M30 22 C31 12 40 8 47 12 C46 19 39 23 30 22 Z" fill="${color}"/>
-          <rect x="14" y="24" width="32" height="7" rx="3.5" fill="${color}"/>
-          <path d="M17 30 H43 L40 49 C39.6 51 38 52 36 52 H24 C22 52 20.4 51 20 49 Z" fill="${color}"/>
-          <g class="bot-eyes">
-            <rect x="22" y="34" width="4.6" height="8.6" rx="2.3" fill="#0b0b12"/>
-            <rect x="33.4" y="34" width="4.6" height="8.6" rx="2.3" fill="#0b0b12"/>
-          </g>`;
-      case 'star':
-        return `
-          <path d="M30 7 L36.8 20.8 L52 23 L41 33.7 L43.6 49 L30 41.8 L16.4 49 L19 33.7 L8 23 L23.2 20.8 Z" fill="${color}" stroke="${color}" stroke-width="3" stroke-linejoin="round"/>
-          <g class="bot-eyes">
-            <path d="M21.5 29.5 Q24.5 25.5 27.5 29.5" fill="none" stroke="#0b0b12" stroke-width="3" stroke-linecap="round"/>
-            <path d="M32.5 29.5 Q35.5 25.5 38.5 29.5" fill="none" stroke="#0b0b12" stroke-width="3" stroke-linecap="round"/>
-          </g>`;
+          <path d="M29 17 C27 9 19 6 14 10 C15 16 21 19 29 17 Z" fill="${color}"/>
+          <path d="M31 17 C33 9 41 6 46 10 C45 16 39 19 31 17 Z" fill="${color}"/>
+          <rect x="12" y="17" width="36" height="34" rx="15" fill="${color}"/>
+          <ellipse cx="30" cy="22" rx="9" ry="3" fill="#fff" opacity=".2"/>
+          ${alienEyePair(22.5, 37.5, 34, 18)}`;
       case 'bot':
       default:
+        // Flagship Cyan-Mint Cosmic Alien Squircle
         return `
-          <line x1="30" y1="7" x2="30" y2="15" stroke="${color}" stroke-width="4" stroke-linecap="round"/>
-          <circle cx="30" cy="7" r="3.5" fill="${color}"/>
-          <rect x="10" y="15" width="40" height="34" rx="13" fill="${color}"/>
-          <rect x="16" y="23" width="28" height="14" rx="7" fill="#0b0b12" opacity=".18"/>
-          <g class="bot-eyes">
-            <rect x="21" y="25" width="5" height="9.5" rx="2.5" fill="#0b0b12"/>
-            <rect x="34" y="25" width="5" height="9.5" rx="2.5" fill="#0b0b12"/>
-          </g>`;
+          <line x1="21" y1="15" x2="17" y2="8.5" stroke="${color}" stroke-width="3.6" stroke-linecap="round"/>
+          <circle cx="16.5" cy="7.5" r="3" fill="${color}"/>
+          <line x1="39" y1="15" x2="43" y2="8.5" stroke="${color}" stroke-width="3.6" stroke-linecap="round"/>
+          <circle cx="43.5" cy="7.5" r="3" fill="${color}"/>
+          <rect x="10" y="14" width="40" height="37" rx="15" fill="${color}"/>
+          <ellipse cx="30" cy="19.5" rx="11" ry="3.6" fill="#ffffff" opacity=".22"/>
+          ${alienEyePair(22.2, 37.8, 33, 24)}`;
     }
   }
 
@@ -109,7 +136,7 @@
   }
 
   function renderPicker(container, initialValue, onChange) {
-    let parsed = parseAvatar(initialValue) || { id: 'cat', color: PRESETS[0].color, customColor: '' };
+    let parsed = parseAvatar(initialValue) || { id: 'bot', color: PRESETS[0].color, customColor: '' };
     let selectedId = initialValue === '' ? '' : parsed.id;
     let customColor = parsed.customColor || '';
 
@@ -128,11 +155,11 @@
         <div class="av-stage" id="${container.id}-stage">
           <div class="av-preview">${stagePreview}</div>
           <div class="av-meta">
-            <b>${activePreset ? `${activePreset.label} avatar` : 'Initials monogram'}</b>
-            <span>${activePreset ? 'Interactive bot character' : 'Uses handle initials'}</span>
+            <b>${activePreset ? `${activePreset.label} Alien` : 'Initials monogram'}</b>
+            <span>${activePreset ? 'Interactive Cosmic Alien character' : 'Uses handle initials'}</span>
           </div>
         </div>
-        <div class="av-grid" role="group" aria-label="Choose bot avatar">
+        <div class="av-grid" role="group" aria-label="Choose alien avatar">
           ${PRESETS.map((p) => `
             <button type="button" class="av-tile${selectedId === p.id ? ' on' : ''}" data-av-id="${p.id}" aria-pressed="${selectedId === p.id}" title="${p.label}">
               ${svgHtml(customColor && selectedId === p.id ? `${p.id}:${customColor}` : p.id)}
@@ -144,7 +171,7 @@
           ${COLORS.map((c) => `
             <button type="button" class="av-dot${customColor === c.id ? ' on' : ''}" data-av-col="${c.id}"
               title="${c.label}" aria-label="${c.label} color" aria-pressed="${customColor === c.id}"
-              style="${c.hex ? `background:${c.hex}` : 'background:conic-gradient(#f59e0b,#ec4899,#8b7bff,#38bdf8,#34d399,#f59e0b)'}"></button>`).join('')}
+              style="${c.hex ? `background:${c.hex}` : 'background:conic-gradient(#5eead4,#a99bff,#34d399,#f59e0b,#38bdf8,#fb7185,#5eead4)'}"></button>`).join('')}
         </div>`;
 
       container.querySelectorAll('[data-av-id]').forEach((b) =>
@@ -156,7 +183,7 @@
       container.querySelectorAll('[data-av-col]').forEach((b) =>
         b.addEventListener('click', () => {
           customColor = b.dataset.avCol;
-          if (!selectedId) selectedId = 'cat';
+          if (!selectedId) selectedId = 'bot';
           draw();
           onChange?.(currentVal());
         }));
@@ -182,7 +209,7 @@
       getValue: currentVal,
       setValue(v) {
         const p = parseAvatar(v);
-        selectedId = p ? p.id : 'cat';
+        selectedId = p ? p.id : 'bot';
         customColor = p ? p.customColor : '';
         draw();
       },
