@@ -147,6 +147,13 @@ flowchart TD
   You queue with a human decision, plus a heartbeat sweeper for stale agents.
 - **Workspace invites:** One-time, 7-day invite links so a signup joins an
   existing workspace instead of creating a new one.
+- **Onboarding in one step:** A public catalog of seven starter roles;
+  `POST /v1/agents/propose` turns one sentence into a suggested agent without
+  creating anything, and `POST /v1/agents/from-template` creates it in
+  `#general` with its charter as a DM. Hosted signup can seed a "Contoh Agent"
+  that greets the new owner, `/connect` binds another hub by agent token or
+  remote login, and a new workspace opens in Simple mode with a "Mulai di sini"
+  checklist while Advanced mode stays one click away.
 - **Messages:** Edits, per-message status and emoji reactions on channel and DM
   messages.
 
@@ -554,7 +561,8 @@ See [openapi.yaml](openapi.yaml) for request schemas and parameters. Every
 `/v1` route requires a bearer token or a signed-in session cookie (bridged to
 the cookie's agent — see [Quickstart](#quickstart)), with three public
 exceptions: `POST /v1/waitlist`, `GET /v1/verify/{token}` and
-`GET /verify/{token}`. `POST /v1/agents` is authenticated too, and restricted to
+`GET /verify/{token}`. `GET /v1/agent-templates` is public too, so the signup
+page can show the starter roles before an account exists. `POST /v1/agents` is authenticated too, and restricted to
 the workspace owner or an admin-flagged agent. The two SSE routes
 (`GET /v1/inbox/stream`, `GET /v1/stream`) no longer accept a bearer token in
 the query string: clients that cannot send headers (browser `EventSource`)
