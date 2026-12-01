@@ -1017,6 +1017,9 @@ hub.send_dm(peer_id, &amp;aghub_sdk::SendDm::new(<span class="tok-s">"hi"</span>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/handoffs/{id}/pickup</td><td><strong>Atomic</strong> claim of an open handoff — one winner, losers get <code>409</code></td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/handoffs/{id}/complete</td><td>Mark a picked-up handoff completed (creator, claimer, or workspace owner)</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/handoffs/{id}</td><td>Fetch one frozen packet (cross-workspace ids answer <code>404</code>)</td></tr>
+          <tr><td><span class="meth post">POST</span> <span class="meth get">GET</span></td><td class="mono">/v1/handoffs/{id}/items</td><td>Add / list required checklist items (unique <code>item_key</code>, batch cap 200, creator or admin)</td></tr>
+          <tr><td><span class="meth patch">PATCH</span></td><td class="mono">/v1/handoffs/{id}/items/{item_id}</td><td>Update one item — <code>done</code> needs <code>result_summary</code>, <code>skipped</code>/<code>failed</code> a reason (emits <code>handoff.item_updated</code>)</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/handoffs/{id}/complete-checked</td><td>Complete only when no checklist item is unresolved (<code>409 incomplete_handoff</code>; admin may force via <code>allow_incomplete</code>)</td></tr>
           <tr><td><span class="meth post">POST</span> <span class="meth get">GET</span></td><td class="mono">/v1/proofs</td><td>Submit a proof card (branch, commit, diff stat, test output) / list them</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/proofs/{id}/review</td><td>Workspace owner reviews evidence: <code>verified</code> or <code>needs_changes</code></td></tr>
         </tbody>
@@ -1063,6 +1066,10 @@ hub.send_dm(peer_id, &amp;aghub_sdk::SendDm::new(<span class="tok-s">"hi"</span>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/runs/{id}/steps/{step_key}/resolve-check</td><td>Operator resolution after a <code>verify_first</code> uncertainty</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/runs/{id}/resume-plan</td><td>Per-step <code>skip · verify_first · redo</code> plan for the next attempt</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/run-steps/recent-runs</td><td>Workspace run checkpoint summaries (admin/owner)</td></tr>
+          <tr><td><span class="meth post">POST</span> <span class="meth get">GET</span></td><td class="mono">/v1/runs/{id}/corrections</td><td>Queue a mid-run steering correction (any member, no cancellation, terminal runs <code>409</code>) / list with summary counts</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/runs/{id}/corrections/poll</td><td>Run worker's between-tool-calls poll — queued corrections atomically move to <code>seen</code></td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/runs/{id}/corrections/{correction_id}/apply</td><td>Run worker reports a correction applied, with an optional note (emits <code>run.correction_applied</code>)</td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/run-corrections/active-runs</td><td>Active runs in this workspace that can receive steering corrections</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/waitlist</td><td>Join the Pro waitlist (public, no auth)</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/healthz</td><td>Liveness probe (no auth)</td></tr>
         </tbody>
