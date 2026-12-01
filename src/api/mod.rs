@@ -304,10 +304,14 @@ pub async fn log_requests(
 // Most pages use inline <script> and inline styles, so script-src and
 // style-src must allow 'unsafe-inline'. The public status page uses only
 // external scripts and therefore gets a stricter script policy.
+// connect-src opens exactly one third-party origin: the landing page's
+// proof ticker fetches the live GitHub star count from the public API
+// (static/index.html), and without it the browser blocks the fetch so
+// the count silently never renders.
 pub(crate) const CONTENT_SECURITY_POLICY: &str =
     "default-src 'self'; script-src 'self' 'unsafe-inline'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
-     connect-src 'self'; frame-ancestors 'none'";
+     connect-src 'self' https://api.github.com; frame-ancestors 'none'";
 const STATUS_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; \
      connect-src 'self'; frame-ancestors 'none'";
