@@ -6594,3 +6594,229 @@ async fn channel_creation_with_invalid_member_leaves_no_channel() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["messages"].as_array().unwrap().len(), 0);
 }
+
+/// Devin P1 review, BUG_0001: the onboarding charter was written as a bare
+/// `messages` row, so the new agent's `GET /v1/inbox` stayed empty and its
+/// webhook never fired. The charter must arrive as a real inbox item.
+#[tokio::test]
+async fn template_charter_arrives_in_the_new_agents_inbox() {
+    let router = test_app("keyTplCharter");
+    let (owner_id, owner_token) = register(&router, "charter-owner", None).await;
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/agents/from-template",
+        Some(&owner_token),
+        Some(json!({ "template_id": "qa" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let token = v["token"].as_str().unwrap().to_string();
+    assert!(v["charter"].as_str().unwrap().contains("Charter kamu"));
+
+    let (status, inbox) = call(&router, "GET", "/v1/inbox", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let items = inbox["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        1,
+        "the charter must be a receipted inbox item: {inbox}"
+    );
+    assert_eq!(items[0]["message"]["sender_id"], owner_id);
+    assert!(
+        items[0]["message"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Charter kamu"),
+        "{inbox}"
+    );
+    assert!(items[0]["receipt_id"].is_i64(), "{inbox}");
+}
+
+/// Devin P1 review, SEC_0002: a delegated `is_admin` agent that is not in
+/// #general could create an agent from a template, and the auto-join handed it
+/// a credential that read the human's #general history.
+#[tokio::test]
+async fn template_create_by_an_agent_outside_general_cannot_reach_general() {
+    let (router, state) = test_app_with_state("keyTplGeneral");
+    let (_owner_id, owner_token) = register(&router, "gen-owner", None).await;
+    let (_side_id, side_token) = add_agent(&router, &owner_token, "gen-side-admin", None).await;
+    flag_create_admin(&state, "gen-side-admin");
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/agents/from-template",
+        Some(&side_token),
+        Some(json!({ "template_id": "qa", "name": "Leaked QA", "handle": "gen-leaked" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert!(
+        v["channel_id"].is_null(),
+        "an admin outside #general must not add the new agent to it: {v}"
+    );
+    let leaked_token = v["token"].as_str().unwrap().to_string();
+
+    let general_id: i64 = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT c.id FROM channels c
+                   JOIN agents a ON a.workspace_id = c.workspace_id
+                  WHERE c.name = 'general' AND a.handle = 'gen-owner'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/channels/{general_id}/messages"),
+        Some(&leaked_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the created agent must not read #general: {v}"
+    );
+}
+
+async fn get_with_cookie(router: &RouterT, cookie: &str, uri: &str) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .uri(uri)
+        .header("cookie", cookie)
+        .body(Body::empty())
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, v)
+}
+
+/// Devin P1 review, SEC_0001: `load_hub` scoped only by workspace, so an
+/// invited member could drive another member's saved remote credential.
+#[tokio::test]
+async fn hub_connection_is_private_to_the_agent_that_created_it() {
+    let (router, state) = test_app_with_state("keyHubOwner");
+    let (owner_id, owner_token) = register(&router, "hub-owner", None).await;
+    let owner_cookie = login_cookie(&router, "hub-owner@example.com").await;
+
+    // Invite a second human into the same workspace.
+    let (status, v) = call(
+        &router,
+        "POST",
+        "/v1/workspaces/invites",
+        Some(&owner_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "invite creation: {v}");
+    let invite = v["invite"]["token"].as_str().unwrap().to_string();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ui/signup")
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({
+                "email": "hub-guest@example.com",
+                "password": "password123",
+                "handle": "hub-guest",
+                "name": "hub-guest",
+                "webhook_url": null,
+                "invite_token": invite,
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "invited signup must succeed");
+    let guest_cookie = login_cookie(&router, "hub-guest@example.com").await;
+
+    // The owner's saved connection to a remote hub.
+    let hub_id: i64 = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "INSERT INTO hub_connections
+                   (workspace_id, owner_agent_id, url, token, label,
+                    remote_agent_handle, remote_agent_name, created_at)
+                 VALUES ((SELECT workspace_id FROM agents WHERE id = ?1), ?1,
+                         'https://hub.example.com', 'remote-token', 'hub.example.com',
+                         'peer', 'peer', '2026-01-01T00:00:00Z')
+                 RETURNING id",
+                [owner_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+
+    let (status, v) = get_with_cookie(&router, &guest_cookie, "/ui/api/hubs").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["hubs"].as_array().unwrap().len(),
+        0,
+        "another member must not see the connection: {v}"
+    );
+    let (status, v) = get_with_cookie(
+        &router,
+        &guest_cookie,
+        &format!("/ui/api/hubs/{hub_id}/channels"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "another member must not use the connection: {v}"
+    );
+
+    // The owner still sees it.
+    let (status, v) = get_with_cookie(&router, &owner_cookie, "/ui/api/hubs").await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["hubs"].as_array().unwrap().len(), 1);
+}
+
+/// Devin P1 review, SEC_0004: a remote hub body was buffered without a limit,
+/// so one hostile response could exhaust this instance's memory.
+#[tokio::test]
+async fn hub_responses_are_capped() {
+    let router = test_app("keyHubSize");
+    let (_owner_id, _owner_token) = register(&router, "hub-size-owner", None).await;
+    let cookie = login_cookie(&router, "hub-size-owner@example.com").await;
+
+    let app = axum::Router::new().route(
+        "/v1/agents/me",
+        axum::routing::get(|| async {
+            let big = "x".repeat(2 * 1024 * 1024);
+            format!("{{\"agent\":{{\"handle\":\"peer\",\"name\":\"{big}\"}}}}")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ui/api/hubs")
+        .header("cookie", &cookie)
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            json!({ "url": format!("http://{addr}"), "token": "remote-token" }).to_string(),
+        ))
+        .unwrap();
+    let res = Oneshot::new(router.clone(), req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(v["error"]["code"], "hub_response_too_large", "{v}");
+}

@@ -137,6 +137,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0037_handoff_items",
         include_str!("../migrations/0037_handoff_items.sql"),
     ),
+    (
+        "0038_hub_connections",
+        include_str!("../migrations/0038_hub_connections.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -557,7 +561,23 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(handoff_version, MIGRATIONS.len() as i64);
+            // The compacted ledger put the later migration in the slot the
+            // handoff migration claims by name. The handoff insert must pick a
+            // free version, and reconciliation must then restore both to their
+            // canonical order instead of leaving a duplicate slot behind.
+            let handoff_slot = MIGRATIONS
+                .iter()
+                .position(|(name, _)| *name == "0037_handoff_items")
+                .unwrap() as i64
+                + 1;
+            assert_eq!(handoff_version, handoff_slot);
+            let later_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0038_hub_connections'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(later_version, MIGRATIONS.len() as i64);
+            assert_ne!(handoff_version, later_version);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],
