@@ -2170,19 +2170,43 @@
     hide.textContent = 'Sembunyikan';
     hide.addEventListener('click', () => { setStartFlag('dismissed'); card.hidden = true; });
     head.append(hide);
-    const list = document.createElement('ol');
-    for (const step of steps) {
-      const li = document.createElement('li');
-      if (step.done) li.className = 'done';
+    const list = document.createElement('div');
+    list.style.display = 'grid';
+    list.style.gap = '6px';
+    const actions = [
+      () => openAddAgentDialog(),
+      () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); },
+      () => { location.href = '/docs'; },
+    ];
+    const btnLabels = ['+ Pick template', 'Open #general', 'CLI docs →'];
+    steps.forEach((step, idx) => {
+      const row = document.createElement('div');
+      row.className = 'sc-step-row';
+      const left = document.createElement('div');
+      left.className = 'sc-step-left';
       const tick = document.createElement('span');
       tick.className = 'tick';
-      tick.textContent = step.done ? '✓' : '○';
+      tick.style.color = step.done ? 'var(--mint)' : 'var(--faint)';
+      tick.style.fontWeight = '700';
+      tick.textContent = step.done ? '✓' : String(idx + 1);
       const text = document.createElement('span');
       text.className = 'sc-text';
+      text.style.fontSize = 'var(--fs-sm)';
+      text.style.color = step.done ? 'var(--faint)' : 'var(--text)';
+      if (step.done) text.style.textDecoration = 'line-through';
       text.textContent = step.text;
-      li.append(tick, text);
-      list.append(li);
-    }
+      left.append(tick, text);
+      row.append(left);
+      if (!step.done) {
+        const act = document.createElement('button');
+        act.type = 'button';
+        act.className = 'btn btn-sm';
+        act.textContent = btnLabels[idx];
+        act.addEventListener('click', actions[idx]);
+        row.append(act);
+      }
+      list.append(row);
+    });
     card.append(head, list);
   }
 
@@ -2320,6 +2344,7 @@
       $('#aa-name').focus();
     }));
   $('#aa-cancel').addEventListener('click', () => $('#add-agent-dialog').close());
+  $('#aa-close-x')?.addEventListener('click', () => $('#add-agent-dialog').close());
   $('#aa-done').addEventListener('click', () => $('#add-agent-dialog').close());
   $('#av-cancel')?.addEventListener('click', () => $('#avatar-dialog').close());
   $('#av-save')?.addEventListener('click', async () => {
@@ -2383,6 +2408,138 @@
     await fetch('/ui/logout', { method: 'POST' });
     location.href = '/login';
   });
+
+  /* ---------- OpenBot 3-Pane Rail, Popovers, Collapse & Chat Filter ---------- */
+  (() => {
+    const popIds = ['#more-popover', '#help-popover', '#account-popover', '#side-plus-pop'];
+    function closePopovers(except) {
+      popIds.forEach((sel) => {
+        const el = $(sel);
+        if (el && el !== except) el.hidden = true;
+      });
+      ['#rail-more', '#rail-help', '#rail-settings', '#side-plus-btn'].forEach((sel) => {
+        const b = $(sel);
+        if (b && (!except || b.getAttribute('aria-controls') !== except.id)) b.setAttribute('aria-expanded', 'false');
+      });
+    }
+    function togglePop(btnSel, popSel) {
+      const btn = $(btnSel), pop = $(popSel);
+      if (!btn || !pop) return;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = pop.hidden;
+        closePopovers(willOpen ? pop : null);
+        pop.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', String(willOpen));
+      });
+    }
+    togglePop('#rail-more', '#more-popover');
+    togglePop('#rail-help', '#help-popover');
+    togglePop('#rail-settings', '#account-popover');
+    togglePop('#side-plus-btn', '#side-plus-pop');
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.ob-popover, #ob-rail, #side-plus-btn, #side-plus-pop')) closePopovers(null);
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePopovers(null); });
+
+    // Trigger real #nav view buttons cleanly (supports Advanced items even if collapsed)
+    function triggerView(viewName) {
+      const btn = $(`#nav [data-view="${viewName}"]`);
+      if (!btn) return;
+      if (btn.dataset.advanced === '1' && mode() !== 'advanced') setMode('advanced');
+      btn.click();
+    }
+    document.querySelectorAll('#ob-rail [data-rail-view]').forEach((rb) => {
+      rb.addEventListener('click', () => { closePopovers(null); triggerView(rb.dataset.railView); });
+    });
+    document.querySelectorAll('#more-popover [data-pop-view]').forEach((pb) => {
+      pb.addEventListener('click', () => { closePopovers(null); triggerView(pb.dataset.popView); });
+    });
+    $('#rail-chats')?.addEventListener('click', () => {
+      closePopovers(null);
+      document.body.classList.remove('sidebar-collapsed');
+      const ch = state.channels?.[0];
+      if (ch) showChannel(ch.id); else triggerView('inbox');
+    });
+    $('#plus-new-agent')?.addEventListener('click', () => { closePopovers(null); $('#add-agent')?.click(); });
+    $('#plus-new-channel')?.addEventListener('click', () => { closePopovers(null); $('#new-channel')?.click(); });
+    $('#pop-connect-hub')?.addEventListener('click', () => { closePopovers(null); $('#connect-hub')?.click(); });
+    $('#pop-cmdk')?.addEventListener('click', () => { closePopovers(null); $('#cmdk-open')?.click(); });
+    $('#pop-token')?.addEventListener('click', () => { closePopovers(null); $('#token-btn')?.click(); });
+    $('#pop-mode')?.addEventListener('click', () => { closePopovers(null); $('#mode-toggle')?.click(); });
+    $('#pop-quickstart')?.addEventListener('click', () => {
+      closePopovers(null);
+      try { localStorage.removeItem(startKey('dismissed')); } catch {}
+      updateStartCard();
+    });
+    $('#pop-logout')?.addEventListener('click', () => { closePopovers(null); $('#logout-btn')?.click(); });
+
+    // Collapse / Expand middle sidebar
+    $('#sidebar-collapse')?.addEventListener('click', () => document.body.classList.add('sidebar-collapsed'));
+    $('#sidebar-expand')?.addEventListener('click', () => document.body.classList.remove('sidebar-collapsed'));
+
+    // Sidebar "More tools & governance" inline disclosure
+    $('#side-more-toggle')?.addEventListener('click', () => {
+      const grp = $('#side-more-group'), tgl = $('#side-more-toggle');
+      if (!grp || !tgl) return;
+      const open = grp.hidden;
+      grp.hidden = !open;
+      tgl.setAttribute('aria-expanded', String(open));
+      if (open && mode() !== 'advanced') setMode('advanced');
+    });
+
+    // All / Unread filter on #channel-list and #dm-list
+    let chatFilter = 'all';
+    function applyChatFilter() {
+      document.querySelectorAll('#channel-list button.item, #dm-list button.item').forEach((row) => {
+        if (chatFilter === 'all') { row.hidden = false; return; }
+        const badge = row.querySelector('.unread');
+        row.hidden = !(badge && !badge.hidden && badge.textContent.trim() !== '');
+      });
+    }
+    document.querySelectorAll('[data-chat-filter]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        chatFilter = tab.dataset.chatFilter || 'all';
+        document.querySelectorAll('[data-chat-filter]').forEach((t) => {
+          const on = t === tab;
+          t.classList.toggle('active', on);
+          t.setAttribute('aria-selected', String(on));
+        });
+        applyChatFilter();
+      });
+    });
+
+    // Bottom community / sandbox card dismiss
+    try {
+      if (localStorage.getItem('aghub.tip.dismissed') === '1' && $('#side-community')) $('#side-community').hidden = true;
+    } catch {}
+    $('#side-community-close')?.addEventListener('click', () => {
+      if ($('#side-community')) $('#side-community').hidden = true;
+      try { localStorage.setItem('aghub.tip.dismissed', '1'); } catch {}
+    });
+
+    // Mirror active views & badge counts onto the left icon rail cleanly
+    function syncRail() {
+      const activeKind = state.view?.kind === 'note' ? 'notes' : state.view?.kind;
+      document.querySelectorAll('#ob-rail [data-rail-view]').forEach((b) =>
+        b.classList.toggle('active', b.dataset.railView === activeKind));
+      document.querySelectorAll('#more-popover [data-pop-view]').forEach((b) =>
+        b.classList.toggle('active', b.dataset.popView === activeKind));
+      if ($('#rail-chats')) $('#rail-chats').classList.toggle('active', activeKind === 'channel' || activeKind === 'dm' || activeKind === 'inbox');
+      applyChatFilter();
+
+      const nSrc = $('#needs-count'), nDst = $('#rail-needs-badge');
+      if (nSrc && nDst) { nDst.hidden = nSrc.hidden; nDst.textContent = nSrc.textContent; }
+      const hSrc = $('#handoffs-count'), hDst = $('#rail-handoffs-badge');
+      if (hSrc && hDst) { hDst.hidden = hSrc.hidden; hDst.textContent = hSrc.textContent; }
+      const uSrc = $('#usage-alert-count'), uDst = $('#rail-usage-badge');
+      if (uSrc && uDst) { uDst.hidden = uSrc.hidden; }
+    }
+    const navObs = new MutationObserver(syncRail);
+    const navEl = $('#nav');
+    if (navEl) navObs.observe(navEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    syncRail();
+  })();
 
   const drawer = $('#drawer');
   drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.classList.remove('open'); });

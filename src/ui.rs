@@ -261,7 +261,7 @@ fn landing_signed_in_html() -> &'static str {
                 "<a href=\"/app\">Open workspace</a>",
             )
             .replace(
-                "<a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>\n          <a class=\"btn\" href=\"/login\">Sign in</a>",
+                "<a class=\"btn btn-primary\" href=\"/demo\">Try live demo →</a>\n          <a class=\"btn\" href=\"/signup\" style=\"border-color:rgba(94,234,212,.38);color:var(--heading)\">Create your hub</a>\n          <a class=\"btn\" href=\"/login\">Sign in</a>",
                 "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>\n          <a class=\"btn\" href=\"#live\">Watch demo</a>",
             )
             .replace(
