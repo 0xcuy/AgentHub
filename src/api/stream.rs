@@ -167,10 +167,13 @@ fn type_allowed(types: &Option<HashSet<String>>, ev: &Value) -> bool {
 
 /// `@handle` counts as a mention only when the handle ends at a word
 /// boundary: `@qa1botx` must not mention `@qa1bot`. Delegates to
-/// `wake::mention_matches` so the wake gateway and the channel wake
-/// routing classify mentions identically.
+/// `wake::mention_matches` and lowercases with full Unicode semantics
+/// (like `wake_verdict`) so the stream relevance gate and the channel
+/// wake routing classify mentions identically: ASCII-only lowercasing
+/// leaves non-ASCII characters such as `İ` intact, turning them into
+/// spurious word boundaries.
 fn mentions_handle(body: &str, handle: &str) -> bool {
-    crate::wake::mention_matches(&body.to_ascii_lowercase(), &handle.to_ascii_lowercase())
+    crate::wake::mention_matches(&body.to_lowercase(), &handle.to_lowercase())
 }
 
 /// Project one bus event onto the wake wire format for this agent. This is
@@ -562,4 +565,38 @@ pub async fn ack(
         Ok(())
     })?;
     Ok(Json(json!({ "ok": true, "next_cursor": cursor })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mentions_handle_ascii_unchanged() {
+        assert!(mentions_handle("hey @alpha please review", "alpha"));
+        assert!(mentions_handle("HEY @ALPHA", "alpha"));
+        assert!(!mentions_handle("hey @alphax", "alpha"));
+        assert!(!mentions_handle("hello alpha", "alpha"));
+    }
+
+    // Regression (Devin review, PR #102): ASCII-only lowercasing left `İ`
+    // intact, so `@qaİstanbul` looked like `@qa` plus a non-handle character
+    // and woke `qa` even though `wake_verdict` (full Unicode lowercase)
+    // classified the same mention as a miss.
+    #[test]
+    fn mentions_handle_agrees_with_wake_verdict_on_unicode() {
+        for body in ["@qaİstanbul", "ping @qaIstanbul", "see @qa-i̇stanbul now"] {
+            let handle = "qa";
+            assert_eq!(
+                mentions_handle(body, handle),
+                crate::wake::wake_verdict("mentions", false, body, handle).0
+                    == crate::wake::Verdict::WouldWake,
+                "stream gate and wake verdict disagree on {body:?}"
+            );
+        }
+        // the prefix `qa` of `qaİstanbul` is not a mention of `qa`
+        assert!(!mentions_handle("@qaİstanbul", "qa"));
+        // a real mention still wakes
+        assert!(mentions_handle("@qa do it", "qa"));
+    }
 }
