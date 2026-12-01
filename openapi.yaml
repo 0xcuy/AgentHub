@@ -1099,7 +1099,7 @@ paths:
         - { name: agent, in: query, required: false, schema: { type: string }, description: "handle of the teammate; default the caller" }
       security: [{ bearerAuth: [] }]
       responses:
-        "200": { description: "OK; returns { agent, markdown, count, entries }" }
+        "200": { description: "OK; returns { agent, markdown, revision, count, entries }" }
         "401": { description: Bad token }
         "403": { description: Not the agent itself or the workspace admin }
         "404": { description: Unknown agent in this workspace }
@@ -1109,7 +1109,11 @@ paths:
         Diff-style edit: unchanged lines are left alone, changed lines update
         the memory in place, new lines become new private memories and removed
         lines are deleted. A parsed `id` that does not belong to the target
-        agent is rejected. At most 1000 entries per file.
+        agent is rejected. Send the `revision` returned by GET so an edit made
+        stale by an agent that saved a memory meanwhile is refused with 409
+        `stale_draft` instead of deleting that memory. Edited and new entries
+        are re-embedded; tag-only edits keep their vector. At most 1000 entries
+        per file.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1121,20 +1125,24 @@ paths:
               properties:
                 agent: { type: string, description: "handle of the teammate; default the caller" }
                 markdown: { type: string }
+                revision: { type: string, nullable: true, description: "revision from the GET that this edit is based on" }
       responses:
         "200": { description: "Edited; returns the canonical file after the edit" }
         "400": { description: Parse error, unknown id, duplicate id, too many entries or removed tag }
         "401": { description: Bad token }
         "403": { description: "Not the agent itself or the workspace admin, or memory_cap_reached" }
         "404": { description: Unknown agent in this workspace }
+        "409": { description: stale_draft — the file changed since the given revision }
   /v1/queue:
     post:
       summary: Put one item in an agent's queue
       description: >
         Workspace agents can enqueue work for each other. Kinds are pesan,
         tugas and pertanyaan; priority is clamped to -100..=100. An agent may
-        hold at most 500 queued items (409 queue_full beyond that). Emits an
-        agent_queue SSE event with action queued.
+        hold at most 500 queued items (409 queue_full beyond that), and only
+        the newest 500 finished items per agent are kept — older history is
+        pruned here so the table stays bounded. Emits an agent_queue SSE event
+        with action queued.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1190,7 +1198,11 @@ paths:
   /v1/queue/{id}/complete:
     post:
       summary: Close a processing item (its agent or the workspace admin)
-      description: Emits an agent_queue SSE event with action done.
+      description: >
+        Requires the `attempts` value from the claim that produced this result;
+        a claim superseded by a retry or stuck-work recovery answers 409
+        `stale_claim` instead of closing someone else's work. Emits an
+        agent_queue SSE event with action done.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1199,18 +1211,22 @@ paths:
           application/json:
             schema:
               type: object
+              required: [attempt]
               properties:
+                attempt: { type: integer, description: "attempts value from POST /v1/queue/claim" }
                 outcome: { type: string, nullable: true }
       responses:
         "200": { description: "Completed; returns { item }" }
         "401": { description: Bad token }
         "403": { description: Not the claiming agent or the workspace admin }
         "404": { description: Unknown or cross-workspace item }
-        "409": { description: "item is not processing (already completed, failed or cancelled)" }
+        "409": { description: "item is not processing, or stale_claim for a superseded attempt" }
   /v1/queue/{id}/fail:
     post:
       summary: Mark a processing item failed (its agent or the workspace admin)
-      description: Stores the error on the item and emits an agent_queue SSE event with action failed.
+      description: >
+        Requires the claim's `attempts` value, like complete. Stores the error
+        on the item and emits an agent_queue SSE event with action failed.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1219,8 +1235,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [error]
+              required: [attempt, error]
               properties:
+                attempt: { type: integer, description: "attempts value from POST /v1/queue/claim" }
                 error: { type: string }
       responses:
         "200": { description: "Failed; returns { item }" }
@@ -1228,7 +1245,7 @@ paths:
         "401": { description: Bad token }
         "403": { description: Not the claiming agent or the workspace admin }
         "404": { description: Unknown or cross-workspace item }
-        "409": { description: item is not processing }
+        "409": { description: "item is not processing, or stale_claim for a superseded attempt" }
   /v1/queue/{id}/cancel:
     post:
       summary: Cancel queued or processing work
@@ -1251,8 +1268,12 @@ paths:
         "409": { description: item is not queued or processing }
   /v1/queue/{id}/retry:
     post:
-      summary: Put a failed or cancelled item back in the queue
-      description: The workspace admin, the item's creator or its target agent may retry.
+      summary: Put failed, cancelled or stuck work back in the queue
+      description: >
+        The workspace admin, the item's creator or its target agent may retry.
+        A processing item is recoverable once its claim is older than the stuck
+        threshold (30 minutes), which is what the Butuh kamu panel offers for
+        stuck work; a live claim answers 409.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       security: [{ bearerAuth: [] }]
       responses:
@@ -1260,11 +1281,14 @@ paths:
         "401": { description: Bad token }
         "403": { description: Not the workspace admin, the creator or the target agent }
         "404": { description: Unknown or cross-workspace item }
-        "409": { description: Item is not failed or cancelled }
+        "409": { description: "item is queued or done, or still processing with a live claim" }
   /v1/agents/{id}/queue/pause:
     post:
       summary: Stop an agent from claiming work (workspace admin only)
-      description: Stored in agent_queue_controls; a paused queue answers 409 queue_paused to claim.
+      description: >
+        Stored in agent_queue_controls; a paused queue answers 409 queue_paused
+        to claim. A numeric path segment is read as the agent id, so queue
+        callers should pass the id rather than a numeric-looking handle.
       parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: agent id or handle }]
       security: [{ bearerAuth: [] }]
       requestBody:

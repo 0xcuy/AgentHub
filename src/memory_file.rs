@@ -19,6 +19,7 @@ pub struct FileEntry {
 }
 
 const ID_MARKER_OPEN: &str = "<!-- id:";
+const TAGS_MARKER_OPEN: &str = "<!-- tags:";
 const DEFAULT_KIND: &str = "fakta";
 
 fn section_title(kind: &str) -> &'static str {
@@ -37,7 +38,9 @@ pub fn render(agent_handle: &str, rows: &[FileEntry]) -> String {
     out.push_str(
         "> File ini adalah memori agent. Sunting barisnya lalu simpan: baris \
          yang diubah diperbarui, baris baru ditambahkan, baris yang dihapus \
-         dihapus dari memori. Jangan hapus penanda `<!-- id: N -->`.\n",
+         dihapus dari memori. Jangan hapus penanda `<!-- id: N -->` dan \
+         `<!-- tags: [...] -->`. Isi satu memori ditulis satu baris; baris \
+         baru di dalamnya ditulis sebagai `\\n`.\n",
     );
     for kind in MEMORY_KINDS {
         let entries: Vec<&FileEntry> = rows.iter().filter(|e| e.kind == *kind).collect();
@@ -55,12 +58,16 @@ pub fn render(agent_handle: &str, rows: &[FileEntry]) -> String {
 
 fn render_line(entry: &FileEntry) -> String {
     let mut line = String::from("- ");
-    if !entry.tags.is_empty() {
-        line.push_str(&format!("[tags: {}] ", entry.tags.join(", ")));
-    }
-    line.push_str(&entry.content);
+    line.push_str(&escape_content(&entry.content));
     if let Some(id) = entry.id {
         line.push_str(&format!(" <!-- id: {id} -->"));
+    }
+    if !entry.tags.is_empty() {
+        let json = serde_json::to_string(&entry.tags).unwrap_or_else(|_| "[]".to_string());
+        line.push_str(&format!(
+            " {TAGS_MARKER_OPEN} {} -->",
+            escape_content(&json)
+        ));
     }
     line
 }
@@ -92,13 +99,21 @@ pub fn parse(markdown: &str) -> Result<Vec<FileEntry>, String> {
         let Some(body) = line.strip_prefix("- ") else {
             continue;
         };
+        let (body, marker_tags) = match split_tags_marker(body) {
+            Ok(pair) => pair,
+            Err(err) => return Err(format!("line {line_no}: {err}")),
+        };
         let (body, id) = match split_id_marker(body) {
             Ok(pair) => pair,
             Err(err) => return Err(format!("line {line_no}: {err}")),
         };
-        let (body, tags) = split_tags(body);
-        let content = body.trim().to_string();
-        if content.is_empty() {
+        let (body, legacy_tags) = split_tags(body);
+        let tags = match marker_tags {
+            Some(tags) => tags,
+            None => legacy_tags,
+        };
+        let content = unescape_content(body.trim());
+        if content.trim().is_empty() {
             return Err(format!("line {line_no}: memory line has no text"));
         }
         entries.push(FileEntry {
@@ -130,7 +145,94 @@ fn split_id_marker(line: &str) -> Result<(&str, Option<i64>), String> {
     Ok((&line[..start], Some(id)))
 }
 
-/// Split a leading `[tags: a, b] ` prefix off a line.
+/// Split a trailing `<!-- tags: ["a","b"] -->` marker off a line.
+fn split_tags_marker(line: &str) -> Result<(&str, Option<Vec<String>>), String> {
+    let Some(start) = line.rfind(TAGS_MARKER_OPEN) else {
+        return Ok((line, None));
+    };
+    let tail = &line[start + TAGS_MARKER_OPEN.len()..];
+    let Some(end) = tail.find("-->") else {
+        return Ok((line, None));
+    };
+    if !tail[end + 3..].trim().is_empty() {
+        return Ok((line, None));
+    }
+    let raw = unescape_content(tail[..end].trim());
+    let tags: Vec<String> = serde_json::from_str(&raw)
+        .map_err(|_| "tags marker is not a JSON list of strings".to_string())?;
+    Ok((&line[..start], Some(tags)))
+}
+
+/// Escape a memory's text so one entry always fits on one line and can never
+/// be mistaken for markup, the view header or another entry's marker.
+fn escape_content(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, ch) in text.chars().enumerate() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '[' if index == 0 => out.push_str("\\["),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_content(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch == '&' {
+            let rest = chars.peek().map(|(index, _)| &text[*index..]).unwrap_or("");
+            if rest.starts_with("lt;") {
+                for _ in 0..3 {
+                    chars.next();
+                }
+                out.push('<');
+                continue;
+            }
+            if rest.starts_with("amp;") {
+                for _ in 0..4 {
+                    chars.next();
+                }
+                out.push('&');
+                continue;
+            }
+            if rest.starts_with("gt;") {
+                for _ in 0..3 {
+                    chars.next();
+                }
+                out.push('>');
+                continue;
+            }
+            out.push('&');
+            continue;
+        }
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next().map(|(_, c)| c) {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some('[') => out.push('['),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Split a leading `[tags: a, b] ` prefix off a line. Kept for files written
+/// before tags moved into the hidden marker.
 fn split_tags(line: &str) -> (&str, Vec<String>) {
     let Some(rest) = line.trim_start().strip_prefix('[') else {
         return (line, Vec::new());
@@ -217,5 +319,44 @@ mod tests {
             "lihat [docs](x)"
         );
         assert_eq!(parse("[catatan] bukan baris memori\n").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn multiline_content_and_marker_lookalikes_roundtrip() {
+        let rows = vec![
+            entry(
+                Some(4),
+                "fakta",
+                "baris satu\nbaris dua <!-- id: 99 -->\n[tags: palsu]",
+                &["a,b", "kutip \"x\"", "kurung ]"],
+            ),
+            entry(None, "keputusan", "backslash \\ dan <b>html</b>", &[]),
+        ];
+        let markdown = render("cat", &rows);
+        let parsed = parse(&markdown).unwrap();
+        assert_eq!(parsed, rows);
+        assert_eq!(markdown.matches("<!-- id: 4 -->").count(), 1);
+        assert!(!markdown.contains("<!-- id: 99 -->"));
+    }
+
+    #[test]
+    fn legacy_tag_prefix_still_parses() {
+        let parsed = parse("## Fakta\n- [tags: ci, rust] CI hijau\n").unwrap();
+        assert_eq!(parsed[0].tags, vec!["ci", "rust"]);
+        assert_eq!(parsed[0].content, "CI hijau");
+    }
+
+    #[test]
+    fn a_new_line_can_carry_tags() {
+        let parsed = parse("- tambah dengan tag <!-- tags: [\"baru\"] -->\n").unwrap();
+        assert_eq!(parsed[0].id, None);
+        assert_eq!(parsed[0].tags, vec!["baru"]);
+        assert_eq!(parsed[0].content, "tambah dengan tag");
+    }
+
+    #[test]
+    fn broken_tags_marker_is_an_error() {
+        let err = parse("- a <!-- tags: bukan json -->\n").unwrap_err();
+        assert!(err.contains("JSON list"), "unexpected: {err}");
     }
 }

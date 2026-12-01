@@ -12,6 +12,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
 
 const MAX_CONTENT_CHARS: usize = 100_000;
 const MAX_MEMORY_FILE_ENTRIES: usize = 1_000;
@@ -553,6 +554,10 @@ pub struct FileEdit {
     #[serde(default)]
     pub agent: Option<String>,
     pub markdown: String,
+    /// The `revision` the caller loaded. When present and stale, the edit is
+    /// refused instead of deleting memories saved since the file was read.
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 fn entries_of(state: &AppState, agent_id: i64) -> Result<Vec<memory_file::FileEntry>, ApiError> {
@@ -579,12 +584,36 @@ fn entries_of(state: &AppState, agent_id: i64) -> Result<Vec<memory_file::FileEn
 
 fn file_response(target_handle: &str, entries: Vec<memory_file::FileEntry>) -> serde_json::Value {
     let markdown = memory_file::render(target_handle, &entries);
+    let revision = file_revision(&markdown);
     serde_json::json!({
         "agent": target_handle,
         "markdown": markdown,
+        "revision": revision,
         "count": entries.len(),
         "entries": entries,
     })
+}
+
+/// Content hash of the canonical file; the base for optimistic concurrency.
+fn file_revision(markdown: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(markdown.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn entries_from_rows(rows: &[(i64, String, String, String)]) -> Vec<memory_file::FileEntry> {
+    rows.iter()
+        .map(|(id, kind, content, tags)| memory_file::FileEntry {
+            id: Some(*id),
+            kind: kind.clone(),
+            content: content.clone(),
+            tags: serde_json::from_str(tags).unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// GET /v1/memory/file — one agent's memory as a Markdown file.
@@ -667,7 +696,7 @@ pub async fn put_file(
     }
 
     let cap = state.memory_cap as i64;
-    let counts = state.db.try_with(|c| {
+    let (counts, reembed) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         let existing: Vec<(i64, String, String, String)> = {
             let mut stmt = tx.prepare(
@@ -681,6 +710,19 @@ pub async fn put_file(
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
+        if let Some(expected) = input.revision.as_deref() {
+            let current = file_revision(&memory_file::render(
+                &target.handle,
+                &entries_from_rows(&existing),
+            ));
+            if expected != current {
+                return Err(ApiError::with_code(
+                    StatusCode::CONFLICT,
+                    "stale_draft",
+                    "memory file changed since it was loaded; reload it and apply the edit again",
+                ));
+            }
+        }
         let existing_ids: std::collections::HashSet<i64> =
             existing.iter().map(|(id, _, _, _)| *id).collect();
         for entry in &parsed {
@@ -707,6 +749,7 @@ pub async fn put_file(
 
         let mut created_count = 0usize;
         let mut updated_count = 0usize;
+        let mut reembed: Vec<(i64, String)> = Vec::new();
         for entry in &parsed {
             let tags_json = serde_json::to_string(&entry.tags).unwrap_or_else(|_| "[]".into());
             match entry.id {
@@ -722,37 +765,50 @@ pub async fn put_file(
                     {
                         continue;
                     }
+                    let content_changed = current.2 != entry.content;
                     tx.execute(
                         "UPDATE memories SET kind = ?2, content = ?3, tags = ?4 WHERE id = ?1",
                         rusqlite::params![id, entry.kind, entry.content, tags_json],
                     )?;
-                    tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", [id])?;
-                    tx.execute(
-                        "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
-                        rusqlite::params![entry.content, id],
-                    )?;
-                    tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", [id])?;
+                    if content_changed {
+                        tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", [id])?;
+                        tx.execute(
+                            "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
+                            rusqlite::params![entry.content, id],
+                        )?;
+                        tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", [id])?;
+                        reembed.push((id, entry.content.clone()));
+                    }
                     updated_count += 1;
                 }
                 None => {
                     let now = now_iso();
                     let new_id: i64 = tx.query_row(
                         "INSERT INTO memories
-                           (agent_id, scope, channel_id, kind, content, tags, created_at)
-                         VALUES (?1, 'private', NULL, ?2, ?3, ?4, ?5) RETURNING id",
-                        rusqlite::params![target.id, entry.kind, entry.content, tags_json, now],
+                           (agent_id, workspace_id, scope, channel_id, kind, content, tags, created_at)
+                         VALUES (?1, ?2, 'private', NULL, ?3, ?4, ?5, ?6) RETURNING id",
+                        rusqlite::params![
+                            target.id,
+                            target.workspace_id,
+                            entry.kind,
+                            entry.content,
+                            tags_json,
+                            now
+                        ],
                         |r| r.get(0),
                     )?;
                     tx.execute(
                         "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
                         rusqlite::params![entry.content, new_id],
                     )?;
+                    reembed.push((new_id, entry.content.clone()));
                     created_count += 1;
                 }
             }
         }
         for id in &deleted {
             tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", [id])?;
+            tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", [id])?;
             tx.execute("DELETE FROM memories WHERE id = ?1", [id])?;
         }
         super::ledger::append_ledger_event_conn(
@@ -770,12 +826,41 @@ pub async fn put_file(
             }),
         )?;
         tx.commit()?;
-        Ok(serde_json::json!({
-            "created": created_count,
-            "updated": updated_count,
-            "deleted": deleted.len(),
-        }))
+        Ok((
+            serde_json::json!({
+                "created": created_count,
+                "updated": updated_count,
+                "deleted": deleted.len(),
+            }),
+            reembed,
+        ))
     })?;
+    // Vector layer (optional): refresh only entries whose text changed, and
+    // only if the row still holds the text that was embedded.
+    if state.embeddings.enabled() && !reembed.is_empty() {
+        let texts: Vec<String> = reembed.iter().map(|(_, text)| text.clone()).collect();
+        match state.embeddings.embed(texts).await {
+            Ok(vectors) => {
+                for ((id, text), vector) in reembed.iter().zip(vectors) {
+                    let dim = vector.len() as i64;
+                    let blob = vec_to_blob(&vector);
+                    if let Err(e) = state.db.with(|c| {
+                        c.execute(
+                            "INSERT OR REPLACE INTO memory_embeddings (memory_id, dim, vector) \
+                             SELECT ?1, ?2, ?3 \
+                             WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?1 AND content = ?4)",
+                            rusqlite::params![id, dim, blob, text],
+                        )
+                    }) {
+                        tracing::warn!(error = %e, memory_id = id, "failed to store embedding");
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "embedding failed; fts-only");
+            }
+        }
+    }
     let entries = entries_of(&state, target.id)?;
     let mut body = file_response(&target.handle, entries);
     body["changes"] = counts;

@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// An item claimed longer ago than this is called stuck.
-const STUCK_AFTER_MINUTES: i64 = 30;
+pub(crate) const STUCK_AFTER_MINUTES: i64 = 30;
 const MAX_ITEMS: usize = 100;
 
 #[derive(Deserialize)]

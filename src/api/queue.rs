@@ -26,6 +26,9 @@ const MAX_BODY_CHARS: usize = 8_000;
 const MAX_ERROR_CHARS: usize = 1_000;
 const MAX_REASON_CHARS: usize = 500;
 const MAX_ITEMS_PER_AGENT: i64 = 500;
+/// Terminal items kept per agent; older history is pruned on enqueue so the
+/// table cannot grow without bound.
+const MAX_HISTORY_PER_AGENT: i64 = 500;
 const MAX_LIMIT: i64 = 200;
 const KINDS: &[&str] = &["pesan", "tugas", "pertanyaan"];
 
@@ -112,7 +115,36 @@ fn optional_bounded(
 }
 
 fn find_agent(state: &AppState, workspace_id: i64, handle: &str) -> Result<Agent, ApiError> {
-    super::agent_by_ref(state, workspace_id, handle)
+    super::agent_by_handle(state, workspace_id, handle)
+}
+
+/// Path parameters on admin queue controls accept an agent id or a handle.
+fn find_agent_ref(state: &AppState, workspace_id: i64, value: &str) -> Result<Agent, ApiError> {
+    super::agent_by_ref(state, workspace_id, value)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum StatusFilter {
+    /// No `status` given: only work that still needs attention.
+    Active,
+    /// `status=all`: every state, including finished history.
+    All,
+    One(String),
+}
+
+fn parse_status_filter(raw: Option<&str>) -> Result<StatusFilter, ApiError> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(StatusFilter::Active),
+        Some("all") => Ok(StatusFilter::All),
+        Some(status)
+            if ["queued", "processing", "done", "failed", "cancelled"].contains(&status) =>
+        {
+            Ok(StatusFilter::One(status.to_string()))
+        }
+        Some(_) => Err(ApiError::bad_request(
+            "status must be queued, processing, done, failed, cancelled or all",
+        )),
+    }
 }
 
 fn fetch_item(state: &AppState, workspace_id: i64, id: i64) -> Result<Option<QueueItem>, ApiError> {
@@ -220,6 +252,14 @@ pub async fn enqueue(
             ],
         )?;
         let id = c.last_insert_rowid();
+        c.execute(
+            "DELETE FROM agent_queue WHERE id IN (
+                SELECT id FROM agent_queue
+                WHERE agent_id = ?1 AND status IN ('done', 'failed', 'cancelled')
+                ORDER BY id DESC LIMIT -1 OFFSET ?2
+             )",
+            params![target.id, MAX_HISTORY_PER_AGENT],
+        )?;
         c.query_row(
             &format!("SELECT {QUEUE_COLS} FROM agent_queue WHERE id = ?1"),
             params![id],
@@ -270,19 +310,7 @@ pub async fn list(
             "only the agent itself or the workspace admin can read this queue",
         ));
     }
-    let filter = match query.status.as_deref().map(str::trim) {
-        None | Some("") | Some("all") => None,
-        Some(status)
-            if ["queued", "processing", "done", "failed", "cancelled"].contains(&status) =>
-        {
-            Some(status.to_string())
-        }
-        Some(_) => {
-            return Err(ApiError::bad_request(
-                "status must be queued, processing, done, failed, cancelled or all",
-            ))
-        }
-    };
+    let filter = parse_status_filter(query.status.as_deref())?;
     let limit = query.limit.unwrap_or(50).clamp(1, MAX_LIMIT);
 
     let (counts, items) = state.db.with(|c| {
@@ -295,20 +323,30 @@ pub async fn list(
             )?;
             counts.insert(status.to_string(), json!(n));
         }
-        let mut sql = format!(
-            "SELECT {QUEUE_COLS} FROM agent_queue WHERE agent_id = ?1 AND status IN ('queued', 'processing')"
-        );
-        if filter.is_some() {
-            sql = format!("SELECT {QUEUE_COLS} FROM agent_queue WHERE agent_id = ?1 AND status = ?2");
-        }
-        sql.push_str(" ORDER BY CASE status WHEN 'processing' THEN 0 ELSE 1 END, priority DESC, id ASC LIMIT ?");
+        let sql = match &filter {
+            StatusFilter::Active => format!(
+                "SELECT {QUEUE_COLS} FROM agent_queue \
+                 WHERE agent_id = ?1 AND status IN ('queued', 'processing') \
+                 ORDER BY CASE status WHEN 'processing' THEN 0 ELSE 1 END, priority DESC, id ASC LIMIT ?2"
+            ),
+            StatusFilter::All => format!(
+                "SELECT {QUEUE_COLS} FROM agent_queue WHERE agent_id = ?1 \
+                 ORDER BY CASE status \
+                     WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, \
+                 priority DESC, id ASC LIMIT ?2"
+            ),
+            StatusFilter::One(_) => format!(
+                "SELECT {QUEUE_COLS} FROM agent_queue \
+                 WHERE agent_id = ?1 AND status = ?2 ORDER BY priority DESC, id ASC LIMIT ?3"
+            ),
+        };
         let mut stmt = c.prepare(&sql)?;
-        let rows: Vec<QueueItem> = match filter {
-            Some(status) => stmt
-                .query_map(params![target.id, status, limit], map_item)?
-                .collect::<Result<_, _>>()?,
-            None => stmt
+        let rows: Vec<QueueItem> = match &filter {
+            StatusFilter::Active | StatusFilter::All => stmt
                 .query_map(params![target.id, limit], map_item)?
+                .collect::<Result<_, _>>()?,
+            StatusFilter::One(status) => stmt
+                .query_map(params![target.id, status, limit], map_item)?
                 .collect::<Result<_, _>>()?,
         };
         Ok::<(serde_json::Map<String, Value>, Vec<QueueItem>), rusqlite::Error>((counts, rows))
@@ -377,8 +415,18 @@ pub async fn claim(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompleteInput {
+    /// The `attempts` value from the claim that produced this result.
+    pub attempt: i64,
     #[serde(default)]
     pub outcome: Option<String>,
+}
+
+fn stale_claim() -> ApiError {
+    ApiError::with_code(
+        StatusCode::CONFLICT,
+        "stale_claim",
+        "this claim was retried or recovered; the item is owned by a newer attempt",
+    )
 }
 
 /// POST /v1/queue/{id}/complete — the claiming agent closes the item.
@@ -402,15 +450,21 @@ pub async fn complete(
             item.status
         )));
     }
+    if item.attempts != input.attempt {
+        return Err(stale_claim());
+    }
     let outcome = optional_bounded(input.outcome, "outcome", MAX_BODY_CHARS)?;
     let finished_at = now_iso();
-    state.db.with(|c| {
+    let changed = state.db.with(|c| {
         c.execute(
             "UPDATE agent_queue SET status = 'done', finished_at = ?2, outcome = COALESCE(?3, outcome)
-             WHERE id = ?1 AND status = 'processing'",
-            params![id, finished_at, outcome],
+             WHERE id = ?1 AND status = 'processing' AND attempts = ?4",
+            params![id, finished_at, outcome, input.attempt],
         )
     })?;
+    if changed == 0 {
+        return Err(stale_claim());
+    }
     let item = fetch_item(&state, caller.workspace_id, id)?
         .ok_or_else(|| ApiError::not_found("queue item not found"))?;
     publish(&state, &item, "done");
@@ -420,6 +474,8 @@ pub async fn complete(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FailInput {
+    /// The `attempts` value from the claim that produced this result.
+    pub attempt: i64,
     pub error: String,
 }
 
@@ -444,15 +500,21 @@ pub async fn fail(
             item.status
         )));
     }
+    if item.attempts != input.attempt {
+        return Err(stale_claim());
+    }
     let error = trim_bounded(&input.error, "error", MAX_ERROR_CHARS)?;
     let finished_at = now_iso();
-    state.db.with(|c| {
+    let changed = state.db.with(|c| {
         c.execute(
             "UPDATE agent_queue SET status = 'failed', finished_at = ?2, last_error = ?3
-             WHERE id = ?1 AND status = 'processing'",
-            params![id, finished_at, error],
+             WHERE id = ?1 AND status = 'processing' AND attempts = ?4",
+            params![id, finished_at, error, input.attempt],
         )
     })?;
+    if changed == 0 {
+        return Err(stale_claim());
+    }
     let item = fetch_item(&state, caller.workspace_id, id)?
         .ok_or_else(|| ApiError::not_found("queue item not found"))?;
     publish(&state, &item, "failed");
@@ -504,7 +566,9 @@ pub async fn cancel(
     Ok(Json(json!({ "item": item })))
 }
 
-/// POST /v1/queue/{id}/retry — put a failed item back in the queue.
+/// POST /v1/queue/{id}/retry — put a failed, cancelled or stuck item back in
+/// the queue. A processing item is only recoverable once its claim is older
+/// than the stuck threshold, the same rule the "Butuh kamu" queue uses.
 pub async fn retry(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -521,19 +585,37 @@ pub async fn retry(
             "only the workspace admin, the creator or the target agent can retry this item",
         ));
     }
-    if item.status != "failed" && item.status != "cancelled" {
+    let stuck_minutes = super::needs_you::STUCK_AFTER_MINUTES;
+    let changed = if item.status == "processing" {
+        state.db.with(|c| {
+            c.execute(
+                &format!(
+                    "UPDATE agent_queue SET status = 'queued', claimed_at = NULL, finished_at = NULL
+                     WHERE id = ?1 AND status = 'processing'
+                       AND datetime(claimed_at) < datetime('now', '-{stuck_minutes} minutes')"
+                ),
+                params![id],
+            )
+        })?
+    } else if item.status == "failed" || item.status == "cancelled" {
+        state.db.with(|c| {
+            c.execute(
+                "UPDATE agent_queue SET status = 'queued', claimed_at = NULL, finished_at = NULL
+                 WHERE id = ?1 AND status IN ('failed', 'cancelled')",
+                params![id],
+            )
+        })?
+    } else {
         return Err(ApiError::conflict(format!(
-            "item is {}; only a failed or cancelled item can be retried",
+            "item is {}; only a failed, cancelled or stuck item can be retried",
             item.status
         )));
+    };
+    if changed == 0 {
+        return Err(ApiError::conflict(format!(
+            "item is still processing; a claim must be older than {stuck_minutes} minutes to be retried"
+        )));
     }
-    state.db.with(|c| {
-        c.execute(
-            "UPDATE agent_queue SET status = 'queued', claimed_at = NULL, finished_at = NULL
-             WHERE id = ?1 AND status IN ('failed', 'cancelled')",
-            params![id],
-        )
-    })?;
     let item = fetch_item(&state, caller.workspace_id, id)?
         .ok_or_else(|| ApiError::not_found("queue item not found"))?;
     publish(&state, &item, "retried");
@@ -579,7 +661,7 @@ fn set_paused(
             "only the workspace admin (the workspace's human owner) can pause or resume a queue",
         ));
     }
-    let target = find_agent(&state, caller.workspace_id, handle.trim())?;
+    let target = find_agent_ref(&state, caller.workspace_id, handle.trim())?;
     let reason = if paused {
         optional_bounded(reason, "reason", MAX_REASON_CHARS)?
     } else {
@@ -651,5 +733,17 @@ mod tests {
             optional_bounded(Some(" why ".to_string()), "reason", 5).unwrap(),
             Some("why".to_string())
         );
+    }
+
+    #[test]
+    fn status_filter_keeps_all_and_single_states_apart() {
+        assert_eq!(parse_status_filter(None).unwrap(), StatusFilter::Active);
+        assert_eq!(parse_status_filter(Some("")).unwrap(), StatusFilter::Active);
+        assert_eq!(parse_status_filter(Some("all")).unwrap(), StatusFilter::All);
+        assert_eq!(
+            parse_status_filter(Some("failed")).unwrap(),
+            StatusFilter::One("failed".to_string())
+        );
+        assert!(parse_status_filter(Some("nope")).is_err());
     }
 }

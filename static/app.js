@@ -61,6 +61,14 @@
     d.textContent = s ?? '';
     return d.innerHTML;
   }
+  function escAttr(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
   function when(iso) {
     const d = new Date(iso);
     if (isNaN(d)) return iso;
@@ -153,7 +161,10 @@
     }
     if (!res.ok) {
       const v = await res.json().catch(() => ({}));
-      throw new Error(v.error?.message || `${res.status} ${res.statusText}`);
+      const err = new Error(v.error?.message || `${res.status} ${res.statusText}`);
+      err.status = res.status;
+      err.code = v.error?.code;
+      throw err;
     }
     return res.status === 204 ? null : res.json();
   }
@@ -666,7 +677,7 @@
           ${paused ? ` · <b style="color:var(--warn)">DIJEDA${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
         </span>
         <span class="spacer"></span>
-        <button type="button" class="btn btn-sm" data-queue-toggle="${esc(agent.handle)}" data-paused="${paused}">
+        <button type="button" class="btn btn-sm" data-queue-toggle="${agent.id}" data-paused="${paused}">
           ${paused ? 'Lanjutkan antrean' : 'Jeda antrean'}
         </button>
       </div>
@@ -700,7 +711,7 @@
       const isPaused = btn.dataset.paused === 'true';
       btn.disabled = true;
       try {
-        await api(`/v1/agents/${encodeURIComponent(agent.handle)}/queue/${isPaused ? 'resume' : 'pause'}`, {
+        await api(`/v1/agents/${agent.id}/queue/${isPaused ? 'resume' : 'pause'}`, {
           method: 'POST',
           body: JSON.stringify(isPaused ? {} : { reason: 'dijeda dari panel kendali agent' }),
         });
@@ -745,13 +756,19 @@
       try {
         const saved = await api('/v1/memory/file', {
           method: 'PUT',
-          body: JSON.stringify({ agent: agent.handle, markdown: area.value }),
+          body: JSON.stringify({ agent: agent.handle, markdown: area.value, revision: file.revision }),
         });
         const c = saved.changes || {};
         toast(`Memori disimpan · ${c.created || 0} baru, ${c.updated || 0} diubah, ${c.deleted || 0} dihapus`);
         area.value = saved.markdown || area.value;
+        file.revision = saved.revision;
       } catch (err) {
-        toast(err.message, 'err');
+        if (err.code === 'stale_draft') {
+          toast('File memori berubah sejak dibuka — dimuat ulang, silakan ulangi suntingan', 'err');
+          await renderAgentControls(panel, agent);
+        } else {
+          toast(err.message, 'err');
+        }
       } finally {
         btn.disabled = false;
       }
@@ -2263,7 +2280,7 @@
               <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
               <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
             </div>
-            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${esc(r)}" title="Pakai balasan ini sebagai alasan">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
+            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Pakai balasan ini sebagai alasan">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
           </div>`).join('')}
         </div>` : ''}
         <h4 style="margin:8px 12px 6px">Task queue</h4>
