@@ -2,7 +2,6 @@ use super::{extract_id, require_agent};
 use crate::error::ApiError;
 use crate::models::{now_iso, page_params, AgentRun, CompleteRun, CreateRun, Page};
 use crate::state::AppState;
-use crate::triggers;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -76,9 +75,10 @@ pub async fn create(
         )
         .map_err(ApiError::from)
     })?;
-    let db = state.db.clone();
-    let allow_private = state.allow_private_webhooks;
-    tokio::spawn(triggers::deliver_run(db, run_id, allow_private));
+    // Manual runs share the single outbox delivery path with message-triggered
+    // runs: the dispatcher owns every webhook POST, so a run can never be
+    // delivered twice by two racing delivery engines.
+    state.outbox_notify.notify_waiters();
     Ok((StatusCode::CREATED, Json(serde_json::json!({ "run": run }))))
 }
 
