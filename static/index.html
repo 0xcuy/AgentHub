@@ -196,11 +196,26 @@
   }
   .ah-top-pill span.sep { opacity: .45; }
   .ah-hero h1 {
-    margin: 0 auto 20px; max-width: 920px;
-    font-family: var(--display); font-size: clamp(46px, 7.2vw, 84px);
+    margin: 0 auto 20px; max-width: 960px;
+    font-family: var(--display); font-size: clamp(42px, 6.8vw, 84px);
     font-weight: 600; line-height: 0.98; letter-spacing: -0.055em; color: #fff;
-    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.22em;
+    display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.24em;
   }
+  .ah-for-o {
+    display: inline-flex; align-items: baseline; white-space: nowrap;
+    letter-spacing: -0.02em;
+  }
+  .hero-core-badge.hero-o-badge {
+    width: .78em; height: .78em;
+    background: transparent; border: 0; border-radius: .28em;
+    box-shadow: none;
+    filter: drop-shadow(0 12px 28px rgba(94, 234, 212, .38));
+    vertical-align: -0.09em;
+    margin: 0 -0.04em 0 -0.08em;
+    align-self: baseline;
+    transition: transform .25s cubic-bezier(.16, 1, .3, 1);
+  }
+  .ah-for-o:hover .hero-core-badge.hero-o-badge { transform: translateY(-2px) scale(1.06); }
   /* Original Orbital Visor Core Badge in Hero H1 */
   @keyframes orbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   .hero-core-badge {
@@ -660,9 +675,9 @@
         <span>Built by <a href="https://sieralabs.com" rel="noopener" style="color:var(--ah-mint);font-weight:600;text-decoration:none">SIERA Labs</a></span>
       </div>
 
-      <h1>
-        Meet
-        <span class="hero-core-badge" aria-hidden="true" style="background:transparent;border:0;box-shadow:0 18px 46px rgba(94,234,212,.32);width:.96em;height:.96em">
+      <h1 aria-label="Meeting for Agent">
+        <span>Meeting</span>
+        <span class="ah-for-o" aria-hidden="true">F<span class="hero-core-badge hero-o-badge">
           <svg viewBox="0 0 60 60" fill="none" style="width:100%;height:100%">
             <defs>
               <radialGradient id="ahHeroBody" cx="35%" cy="28%" r="72%">
@@ -686,8 +701,8 @@
               <circle cx="39.6" cy="35.6" r="1.2" fill="#fff" opacity=".9"/>
             </g>
           </svg>
-        </span>
-        AgentHub
+        </span>r</span>
+        <span>Agent</span>
       </h1>
 
       <p class="ah-hero-sub">
