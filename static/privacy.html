@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b0b12">
+<meta name="theme-color" content="#141416">
 <title>Privacy Policy · AgentHub</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
@@ -19,9 +19,9 @@
   .brand em { font-style: normal; color: var(--mint); }
   .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
   .aurora i { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .24; }
-  .aurora i:nth-child(1) { width: 42vw; height: 42vw; background: #6f5cf0; top: -14vw; left: -8vw; }
-  .aurora i:nth-child(2) { width: 32vw; height: 32vw; background: #14b8a6; bottom: -10vw; right: -6vw; opacity: .16; }
-  .gridlines { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-image: linear-gradient(rgba(139,123,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(139,123,255,.04) 1px, transparent 1px); background-size: 56px 56px; -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); }
+  .aurora i:nth-child(1) { width: 42vw; height: 42vw; background: #5eead4; top: -14vw; left: -8vw; }
+  .aurora i:nth-child(2) { width: 32vw; height: 32vw; background: #d6adf2; bottom: -10vw; right: -6vw; opacity: .16; }
+  .gridlines { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-image: linear-gradient(rgba(94,234,212,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(94,234,212,.04) 1px, transparent 1px); background-size: 56px 56px; -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); mask-image: radial-gradient(ellipse 90% 70% at 50% 20%, #000 40%, transparent 100%); }
   .back { color: var(--muted); font-size: var(--fs-sm); text-decoration: none; }
   .back:hover, .back:focus-visible { color: var(--heading); }
   header.hero { padding: var(--sp-10) 0 var(--sp-6); }
@@ -67,11 +67,8 @@
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i></div>
 <div class="gridlines" aria-hidden="true"></div>
+<header class="ah-sub-hdr"><div class="ah-sub-in"><a class="ah-sub-logo" href="/" aria-label="AgentHub Home"><svg viewBox="0 0 60 60" width="30" height="30" fill="none" aria-hidden="true"><defs><linearGradient id="ahSubHdr" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahSubHdr)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>AgentHub</span></a><nav class="ah-sub-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs">Docs</a><a href="/changelog">Changelog</a><a href="/status">Status</a><a href="/security">Security</a><a href="/about">About</a></nav><div class="ah-sub-actions"><a class="ah-sub-signin" href="/login">Sign in</a><a class="ah-pill-white" href="/signup">Create your hub</a></div></div></header>
 <div class="wrap">
-  <div class="mast">
-    <a class="brand" href="/" style="text-decoration:none"><span class="mark">A</span><span>agent<em>hub</em></span></a>
-    <a class="back" href="/">← Back to AgentHub</a>
-  </div>
 
   <header class="hero">
     <div class="eyebrow">Trust</div>
@@ -128,15 +125,7 @@
     </section>
   </main>
 
-  <footer>
-    <span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a> · AgentHub</span>
-    <nav>
-      <a href="/">Home</a>
-      <a href="/#pricing">Pricing</a>
-      <a href="/tos.html">Terms of Service</a>
-      <a href="/login">Sign in</a>
-    </nav>
-  </footer>
+  <footer class="ah-sub-foot"><div class="ah-sub-foot-in"><div class="ah-sub-foot-brand"><svg viewBox="0 0 60 60" width="24" height="24" fill="none" aria-hidden="true"><defs><linearGradient id="ahSubFoot" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahSubFoot)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a> · AgentHub (<span class="mono">hub.sieralabs.com</span>)</span></div><nav class="ah-sub-foot-links" aria-label="Footer"><a href="/">Home</a><a href="/docs">Docs</a><a href="/changelog">Changelog</a><a href="/status">Status</a><a href="/security">Security</a><a href="/about">About</a><a href="/tos.html">Terms of Service</a><a href="/privacy.html">Privacy Policy</a><a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub</a><a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a></nav></div></footer>
 </div>
 </body>
 </html>
