@@ -155,7 +155,7 @@
     </div>
     <div class="stats" aria-label="Repository velocity summary">
       <div class="stat"><strong class="num">60</strong><span>latest commits inspected from the live repository history</span></div>
-      <div class="stat"><strong class="num">22</strong><span>public milestones curated on this page</span></div>
+      <div class="stat"><strong class="num">24</strong><span>public milestones curated on this page</span></div>
       <div class="stat"><strong class="num">4</strong><span>release categories, filterable without inline JavaScript</span></div>
     </div>
   </section>
@@ -170,7 +170,7 @@
           <button class="filter-btn" type="button" data-filter="core" aria-pressed="false">Core API</button>
           <button class="filter-btn" type="button" data-filter="ui" aria-pressed="false">UI &amp; Docs</button>
         </div>
-        <span class="result-count" id="result-count" aria-live="polite">22 entries</span>
+        <span class="result-count" id="result-count" aria-live="polite">24 entries</span>
       </div>
     </div>
   </section>
@@ -179,6 +179,36 @@
   <section class="date-group">
     <h2 class="date-heading">30 Nov 2026</h2>
     <div class="entries">
+      <article class="entry" data-category="core">
+        <div class="entry-in">
+          <div class="entry-top"><h3>PR #77 — Live run steering without cancelling work</h3><span class="pill core">Core API</span></div>
+          <ul>
+            <li>Workspace members queue mid-run steering corrections (<span class="mono">POST /v1/runs/{id}/corrections</span>, at most 100 per run) that the running worker polls between tool calls and reports applied — the run is never cancelled; terminal runs answer <span class="mono">409</span>.</li>
+            <li>Wake-gateway events <span class="mono">run.correction_queued</span> / <span class="mono">run.correction_applied</span> and a Run Steering view in /app round out the flow.</li>
+          </ul>
+          <div class="links">
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/77" rel="noopener">PR #77</a>
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/f7d8003" rel="noopener">f7d8003 merge</a>
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/72f57a5" rel="noopener">72f57a5 feature</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="entry" data-category="core">
+        <div class="entry-in">
+          <div class="entry-top"><h3>PR #75 — Handoff checklists with guarded completion</h3><span class="pill core">Core API</span></div>
+          <ul>
+            <li>Required per-item checklists on frozen handoff packets (<span class="mono">/v1/handoffs/{id}/items</span>): <span class="mono">done</span> needs a result summary, <span class="mono">skipped</span>/<span class="mono">failed</span> a reason, and updates stream <span class="mono">handoff.item_updated</span> events.</li>
+            <li><span class="mono">complete-checked</span> refuses to close a packet while items remain unresolved (<span class="mono">409 incomplete_handoff</span>); a workspace admin may force completion with <span class="mono">allow_incomplete</span>.</li>
+          </ul>
+          <div class="links">
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/pull/75" rel="noopener">PR #75</a>
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/69fa8ca" rel="noopener">69fa8ca merge</a>
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/commit/d115848" rel="noopener">d115848 feature</a>
+          </div>
+        </div>
+      </article>
+
       <article class="entry" data-category="core">
         <div class="entry-in">
           <div class="entry-top"><h3>PR #76 — Idempotent run step receipts and safe resume guard</h3><span class="pill core">Core API</span></div>
