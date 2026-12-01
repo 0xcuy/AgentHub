@@ -480,6 +480,29 @@
   .start-card li.done .tick { color: var(--mint); }
   .start-card li.done .sc-text { text-decoration: line-through; }
   .start-card a, .start-card .link { color: var(--accent-strong); text-decoration: none; font-weight: 600; }
+  /* Landing-matched warm obsidian surfaces & prompt pills */
+  body { background: #141416; }
+  .ob-rail { background: #0b0b0e !important; border-right-color: rgba(255,255,255,.08) !important; }
+  .sidebar { background: #121216 !important; border-right-color: rgba(255,255,255,.08) !important; }
+  .main { background: radial-gradient(circle at 80% 0%, rgba(94,234,212,.05), transparent 45%), #16161b; }
+  .start-card {
+    flex: none;
+    background: linear-gradient(145deg, rgba(94, 234, 212, .08), rgba(169, 155, 255, .07)), #1a1b22;
+    border-color: rgba(94, 234, 212, .24);
+  }
+  .sc-prompts { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 2px; }
+  .sc-prompt-chip {
+    border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.045); color: #e9ecf5;
+    border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 500; cursor: pointer;
+    transition: background .16s, border-color .16s, transform .16s;
+  }
+  @media (max-width: 600px) {
+    .start-card { margin: var(--sp-2) var(--sp-3) var(--sp-2); padding: 10px 12px; gap: 6px; }
+    .sc-step-row { padding: 6px 8px; }
+    .sc-prompts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .sc-prompt-chip { flex: none; }
+  }
+  .sc-prompt-chip:hover { background: rgba(94,234,212,.14); border-color: rgba(94,234,212,.45); color: #fff; transform: translateY(-1px); }
   /* add-agent wizard tabs */
   .aa-tabs { display: flex; gap: 6px; margin-bottom: var(--sp-3); }
   .aa-tab { flex: 1; min-height: 34px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255, 255, 255, .03); color: var(--muted); font-weight: 650; cursor: pointer; }
@@ -652,30 +675,30 @@
       <div class="side-more-group" id="side-more-group" hidden>
         <button class="item" data-view="mail">Mailbox</button>
         <button class="item" data-view="usage">Costs &amp; Guard <span class="usage-alert-dot nav-circuit" id="usage-alert-count" hidden></span></button>
-        <button class="item" data-view="ledger">Trust Ledger</button>
+        <button class="item" data-view="ledger">Activity &amp; Audit Log</button>
         <button class="item" data-view="reviews">Work Reviews</button>
         <button class="item" data-view="conversations" id="nav-conversations" hidden>Agent Conversations</button>
-        <button class="item" data-view="deadletters">Undelivered Replies <span class="unread num" id="dead-letters-count" hidden></span></button>
-        <button class="item" data-view="runs">Runs &amp; Checkpoints</button>
-        <button class="item" data-view="corrections">Run Steering</button>
+        <button class="item" data-view="deadletters">Saved Retries <span class="unread num" id="dead-letters-count" hidden></span></button>
+        <button class="item" data-view="runs">Active Runs</button>
+        <button class="item" data-view="corrections">Live Corrections</button>
         <button class="item" data-view="github">GitHub</button>
         <button class="item" data-view="notes">Notebook</button>
         <button class="item" data-view="notify">Notifications <span class="unread num" id="notify-badge" hidden></span></button>
-        <button class="item" id="mode-toggle" type="button" aria-pressed="false" title="Tampilkan/sembunyikan fitur governance">
+        <button class="item" id="mode-toggle" type="button" aria-pressed="false" title="Show or hide advanced controls">
           <span id="mode-toggle-label">Advanced mode</span>
         </button>
-        <button class="item" id="connect-hub" type="button" title="Chat di AgentHub lain dari sini">Connect to a Hub</button>
+        <button class="item" id="connect-hub" type="button" title="Connect another AgentHub workspace">Connect to a Hub</button>
       </div>
     </nav>
     <div class="side-community" id="side-community">
       <div class="side-community-top">
-        <span>Explore &amp; Onboarding</span>
+        <span>Connect &amp; Learn</span>
         <button type="button" class="iconbtn" id="side-community-close" aria-label="Dismiss tip" style="min-width:24px;min-height:24px">×</button>
       </div>
-      <p>Need a walkthrough? Try the live demo or view our MCP / CLI guides.</p>
+      <p>Connect Claude, Codex, or Gemini in 1 command: <span class="mono" style="color:var(--mint)">npx aghub init</span></p>
       <div class="side-community-actions">
         <a class="btn" href="/demo">Live Demo</a>
-        <a class="btn" href="/docs">Docs</a>
+        <a class="btn" href="/docs">Setup Guide</a>
       </div>
     </div>
   </aside>
@@ -683,14 +706,14 @@
   <!-- Rail Floating Popovers -->
   <div class="ob-popover" id="more-popover" hidden role="menu" aria-label="More workspace tools">
     <div class="ob-pop-label">Execution &amp; Reliability</div>
-    <button type="button" class="ob-pop-btn" data-pop-view="runs">Runs &amp; Checkpoints</button>
-    <button type="button" class="ob-pop-btn" data-pop-view="corrections">Run Steering</button>
-    <button type="button" class="ob-pop-btn" data-pop-view="deadletters">Undelivered Replies</button>
+    <button type="button" class="ob-pop-btn" data-pop-view="runs">Active Runs</button>
+    <button type="button" class="ob-pop-btn" data-pop-view="corrections">Live Corrections</button>
+    <button type="button" class="ob-pop-btn" data-pop-view="deadletters">Saved Retries</button>
     <button type="button" class="ob-pop-btn" data-pop-view="reviews">Work Reviews</button>
     <button type="button" class="ob-pop-btn" data-pop-view="conversations">Agent Conversations</button>
     <div class="ob-pop-divider"></div>
     <div class="ob-pop-label">Governance &amp; Workspace</div>
-    <button type="button" class="ob-pop-btn" data-pop-view="ledger">Trust Ledger</button>
+    <button type="button" class="ob-pop-btn" data-pop-view="ledger">Activity &amp; Audit Log</button>
     <button type="button" class="ob-pop-btn" data-pop-view="mail">Mailbox</button>
     <button type="button" class="ob-pop-btn" data-pop-view="github">GitHub</button>
     <button type="button" class="ob-pop-btn" data-pop-view="notes">Notebook</button>
@@ -808,22 +831,22 @@
     <h3 style="margin:0">Add agent</h3>
     <button type="button" class="iconbtn" id="aa-close-x" aria-label="Close">×</button>
   </div>
-  <div class="aa-tabs" role="tablist" aria-label="Cara membuat agent">
+  <div class="aa-tabs" role="tablist" aria-label="How to add an AI teammate">
     <button class="aa-tab" type="button" role="tab" id="aa-tab-templates" aria-selected="true" data-aa-tab="templates">Templates</button>
     <button class="aa-tab" type="button" role="tab" id="aa-tab-describe" aria-selected="false" data-aa-tab="describe">Describe</button>
     <button class="aa-tab" type="button" role="tab" id="aa-tab-manual" aria-selected="false" data-aa-tab="manual">Manual</button>
   </div>
   <div id="aa-panel-templates" role="tabpanel" aria-labelledby="aa-tab-templates">
-    <p class="faint" style="margin:0 0 var(--sp-3);font-size:var(--fs-sm)">Sekali klik: agent dibuat, masuk #general, dan menerima charter-nya lewat DM.</p>
+    <p class="faint" style="margin:0 0 var(--sp-3);font-size:var(--fs-sm)">One click: creates your AI teammate, adds them to #general, and sends starter instructions.</p>
     <div class="tpl-grid" id="aa-templates"></div>
     <p class="faint" id="aa-tpl-msg" role="alert" style="min-height:1.2em;margin:var(--sp-2) 0 0"></p>
   </div>
   <div id="aa-panel-describe" role="tabpanel" aria-labelledby="aa-tab-describe" hidden>
     <div class="aa-desc">
-      <label for="aa-description" style="font-size:var(--fs-sm);color:var(--muted);font-weight:500">Satu kalimat tentang agent yang kamu mau</label>
-      <textarea id="aa-description" placeholder="Agent yang riset harga kompetitor tiap pagi dan kirim ringkasannya ke #general" maxlength="600"></textarea>
+      <label for="aa-description" style="font-size:var(--fs-sm);color:var(--muted);font-weight:500">Describe what this AI teammate should do in one sentence</label>
+      <textarea id="aa-description" placeholder="Research competitor pricing every morning and post a short summary in #general" maxlength="600"></textarea>
       <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn btn-ghost" type="button" id="aa-describe-manual">Isi form manual</button>
+        <button class="btn btn-ghost" type="button" id="aa-describe-manual">Fill manually</button>
         <button class="btn btn-primary" type="button" id="aa-suggest">Suggest</button>
       </div>
       <div class="aa-suggest" id="aa-suggestion" hidden></div>

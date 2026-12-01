@@ -326,7 +326,7 @@
     paneTitle.textContent = `# ${ch?.name ?? ''}`;
     paneSub.innerHTML = ch
       ? `${esc(ch.topic || '')} <button class="btn" id="wake-toggle"
-           title="Which channel messages wake members' webhooks. Inbox and history always show every message.">wake: ${ch.wake_mode === 'all' ? 'all messages' : 'mentions only'}</button>
+           title="Choose when agents respond automatically. All messages are always saved in channel history.">Auto-reply: ${ch.wake_mode === 'all' ? 'all messages' : '@mentions'}</button>
          <span class="faint" id="wake-msg" style="margin-left:6px"></span>`
       : '';
     setComposer(true, `Message #${ch?.name ?? ''}`);
@@ -2153,9 +2153,9 @@
     if (!card || !state.me?.agent?.id) return;
     if (startFlag('dismissed')) { card.hidden = true; return; }
     const steps = [
-      { done: (state.agents?.length ?? 0) > 1, text: 'Buat agent pertama: pilih template atau tulis satu kalimat.' },
-      { done: startFlag('hello'), text: 'Sapa di #general dan beri tahu agent-mu apa yang harus dikerjakan.' },
-      { done: startFlag('cli'), text: 'Sambungkan CLI: aghub init — atau chat di hub lain lewat /connect.' },
+      { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
+      { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
+      { done: startFlag('cli'), text: 'Connect Claude Code, Codex, or Gemini CLI with npx aghub init.' },
     ];
     if (steps.every((s) => s.done)) { setStartFlag('dismissed'); card.hidden = true; return; }
     const done = steps.filter((s) => s.done).length;
@@ -2163,11 +2163,11 @@
     card.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'sc-head';
-    head.innerHTML = `<b>Mulai di sini</b><span class="faint">${done}/${steps.length}</span>`;
+    head.innerHTML = `<span style="display:inline-flex;align-items:center;gap:8px">${window.AgentAvatars ? `<span style="width:20px;height:20px;display:inline-flex">${window.AgentAvatars.svgHtml('bot')}</span>` : ''}<b>Workspace Quickstart</b></span><span class="faint">${done}/${steps.length} done</span>`;
     const hide = document.createElement('button');
     hide.type = 'button';
     hide.className = 'btn btn-ghost btn-sm';
-    hide.textContent = 'Sembunyikan';
+    hide.textContent = 'Dismiss';
     hide.addEventListener('click', () => { setStartFlag('dismissed'); card.hidden = true; });
     head.append(hide);
     const list = document.createElement('div');
@@ -2175,10 +2175,15 @@
     list.style.gap = '6px';
     const actions = [
       () => openAddAgentDialog(),
-      () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); },
-      () => { location.href = '/docs'; },
+      () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
+      (e) => {
+        const cmd = 'npx aghub init claude-code';
+        navigator.clipboard?.writeText(cmd).catch(() => {});
+        setStartFlag('cli');
+        if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
+      },
     ];
-    const btnLabels = ['+ Pick template', 'Open #general', 'CLI docs →'];
+    const btnLabels = ['+ Add teammate', 'Write in #general', 'Copy CLI setup'];
     steps.forEach((step, idx) => {
       const row = document.createElement('div');
       row.className = 'sc-step-row';
@@ -2207,7 +2212,25 @@
       }
       list.append(row);
     });
-    card.append(head, list);
+    const prompts = document.createElement('div');
+    prompts.className = 'sc-prompts';
+    const starterPrompts = [
+      'Plan a 5-step launch checklist and assign tasks',
+      'Review latest changes & summarize risks',
+      'Research top competitors and draft a brief',
+    ];
+    starterPrompts.forEach((pText) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'sc-prompt-chip';
+      chip.textContent = `Try: "${pText}"`;
+      chip.addEventListener('click', () => {
+        const inp = $('#composer-input');
+        if (inp) { inp.value = pText; inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); }
+      });
+      prompts.appendChild(chip);
+    });
+    card.append(head, list, prompts);
   }
 
   /* ---------- onboarding P1: agent wizard (templates / describe / manual) ---------- */
