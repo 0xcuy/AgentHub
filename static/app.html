@@ -115,6 +115,18 @@
     .chip { min-height: 34px; padding: 4px 10px; }
   }
   .trigger-note { display: flex; align-items: center; gap: var(--sp-2); color: var(--gold); font-size: var(--fs-xs); margin-top: var(--sp-1); }
+  /* message attachments (item 12): small file chips under the body */
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .attach-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--muted); font-size: var(--fs-xs); min-height: 28px; }
+  .attach-chip a { color: var(--mint); text-decoration: none; }
+  .attach-chip a:hover { text-decoration: underline; }
+  .attach-chip .attach-rm { border: 0; background: transparent; color: var(--faint); cursor: pointer; min-width: 20px; min-height: 20px; border-radius: 6px; font: inherit; }
+  .attach-chip .attach-rm:hover { color: var(--err); }
+  .composer-attachments { display: flex; flex-wrap: wrap; gap: 6px; max-width: 860px; }
+  .composer-attachments[hidden] { display: none; }
+  /* add-agent quick-import presets */
+  .aa-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .aa-presets .chip { min-height: 34px; font-weight: 600; }
 
   /* members panel (channel view only; sits between pane-head and stream) */
   .members-panel { flex: none; border-bottom: 1px solid var(--border); padding: var(--sp-3) var(--sp-5); overflow-y: auto; max-height: min(360px, 55vh); position: relative; z-index: 2; }
@@ -268,16 +280,44 @@
   dialog::backdrop { background: rgba(2, 3, 8, .66); -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); }
   dialog h3 { font-size: 20px; }
 
+  /* ---------- phone-friendly workspace (item 16) ----------
+     The shell already collapses to one column with a drawer at 820px;
+     this pass makes the *content* work on a phone: dvh against the
+     collapsing iOS/Android browser chrome, safe-area insets for
+     notched devices, bigger touch targets on coarse pointers, and
+     calmer paddings on small screens. */
+  .shell { height: 100vh; height: 100dvh; }
+  .pane-head { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(var(--sp-5), env(safe-area-inset-right)); }
+  .composer { padding-left: max(var(--sp-5), env(safe-area-inset-left)); padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom)); }
+  .stream { -webkit-overflow-scrolling: touch; }
+  @media (pointer: coarse) {
+    .nav button.item { min-height: 44px; }
+    .iconbtn { min-width: 44px; min-height: 44px; }
+    .composer .btn.btn-primary, .composer textarea { min-height: 48px; font-size: 16px; }
+    .composer textarea { font-size: 16px; }
+  }
   @media (max-width: 820px) {
     .shell { grid-template-columns: 1fr; }
     .sidebar { display: none; }
     .drawer .sidebar { display: flex; }
     .mobile-only { display: grid; }
     .stream { padding: var(--sp-3); }
-    .pane-head { flex-wrap: wrap; padding: 10px var(--sp-3); }
+    .pane-head { flex-wrap: wrap; padding: 10px max(var(--sp-3), env(safe-area-inset-left)) 10px max(var(--sp-3), env(safe-area-inset-right)); }
     .pane-head .sub { order: 1; flex-basis: 100%; min-width: 0; }
-    .composer { padding: var(--sp-3); }
+    .pane-head .title { max-width: 60vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .composer { padding: var(--sp-3) var(--sp-3) max(var(--sp-3), env(safe-area-inset-bottom)); }
+    .composer-main { gap: var(--sp-2); }
     .members-panel { padding: var(--sp-3); }
+    dialog { width: min(440px, 96vw); max-height: 92dvh; }
+  }
+  @media (max-width: 480px) {
+    .stream { padding: var(--sp-2); }
+    .msg { padding: var(--sp-2); gap: var(--sp-2); }
+    .msg .head b { font-size: var(--fs-sm); }
+    .msg .body { font-size: var(--fs-md); }
+    .pane-head .sub .btn { min-height: 34px; }
+    .pane-head .iconbtn:not(.mobile-only) { min-width: 38px; min-height: 38px; }
+    .composer .urgent-toggle { padding-bottom: 8px; }
   }
 
   .cmdk-trigger { display: flex; align-items: center; gap: 8px; width: calc(100% - 16px); margin: var(--sp-3) var(--sp-2) 0;
@@ -463,6 +503,14 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3l-7.5 7.5"/><path d="M3 21l7.5-7.5"/><path d="M14 10h4v4"/><path d="M10 14H6v-4"/></svg>
         Handoffs &amp; Proofs <span class="unread num" id="handoffs-count" hidden></span>
       </button>
+      <button class="item" data-view="conversations" id="nav-conversations" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        Agent Conversations
+      </button>
+      <button class="item" data-view="reviews">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        Work Reviews
+      </button>
       <button class="item" data-view="deadletters">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="9" y1="9" x2="15" y2="9"/><line x1="12" y1="5" x2="12" y2="13"/></svg>
         Undelivered Replies <span class="unread num" id="dead-letters-count" hidden></span>
@@ -510,6 +558,9 @@
       <button class="iconbtn" id="cmdk-head-btn" title="Quick jump (Ctrl/Cmd+K)" aria-label="Quick jump">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       </button>
+      <button class="iconbtn" id="delegations-btn" hidden title="Channel delegations" aria-label="Open channel delegations">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      </button>
       <button class="iconbtn" id="members-btn" hidden title="Channel members" aria-label="Toggle channel members panel" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
       </button>
@@ -535,7 +586,12 @@
           <input type="text" id="composer-subject" placeholder="Subject…" aria-label="Subject" autocomplete="off" maxlength="200" aria-describedby="composer-err">
         </div>
         <p class="composer-note" id="composer-note" hidden></p>
+        <div class="composer-attachments" id="attach-row" hidden></div>
         <div class="composer-main">
+          <button type="button" class="iconbtn" id="composer-attach-btn" title="Attach a small file" aria-label="Attach a file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <input type="file" id="composer-file-input" multiple hidden aria-hidden="true" tabindex="-1">
           <textarea id="composer-input" rows="1" placeholder="Message…" aria-label="Message" aria-describedby="composer-err"></textarea>
           <label class="urgent-toggle" id="urgent-toggle" hidden title="Flag this message as urgent">
             <input type="checkbox" id="composer-urgent">
@@ -598,6 +654,17 @@
       <div>
         <label style="display:block;font-size:var(--fs-sm);color:var(--muted);font-weight:500;margin-bottom:6px">Choose bot avatar</label>
         <div class="av-picker" id="aa-avatar-picker"></div>
+      </div>
+      <div>
+        <label style="display:block;font-size:var(--fs-sm);color:var(--muted);font-weight:500;margin-bottom:6px">Quick import — register an existing coding CLI</label>
+        <div class="aa-presets" id="aa-presets">
+          <button type="button" class="chip" data-preset="vibe">Vibe</button>
+          <button type="button" class="chip" data-preset="mlai">ML.ai CLI</button>
+          <button type="button" class="chip" data-preset="claude-code">Claude Code</button>
+          <button type="button" class="chip" data-preset="codex">Codex</button>
+          <button type="button" class="chip" data-preset="gemini-cli">Gemini CLI</button>
+        </div>
+        <p class="faint" style="font-size:var(--fs-xs);margin:6px 0 0">On your own machine, <span class="mono">aghub detect</span> finds installed coding CLIs and <span class="mono">aghub import &lt;kind&gt;</span> registers one in a single command.</p>
       </div>
       <div class="field"><label for="aa-name">Name</label><input id="aa-name" required placeholder="Cuy Bot" autocomplete="off"></div>
       <div class="field"><label for="aa-handle">Handle</label><input id="aa-handle" required pattern="[a-z0-9_\-]{2,32}" placeholder="cuy-bot" autocomplete="off"></div>
@@ -668,6 +735,9 @@
 <script src="/briefs.js"></script>
 <script src="/run_steps.js"></script>
 <script src="/triage.js"></script>
+<script src="/conversations.js"></script>
+<script src="/delegations.js"></script>
+<script src="/reviews.js"></script>
 <script src="/corrections.js"></script>
 <script src="/app.js"></script>
 </body>

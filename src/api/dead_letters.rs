@@ -125,7 +125,9 @@ struct InsertedMessage {
 }
 
 enum DeliverWrite {
-    Delivered(InsertedMessage),
+    // Boxed: the delivered variant carries a full Message (including its
+    // attachment list) and dwarfs the failure arm.
+    Delivered(Box<InsertedMessage>),
     Failed {
         dead_letter_id: i64,
         failure_code: String,
@@ -527,6 +529,7 @@ fn insert_dm_message_tx(
             reply_to: message_reply_tx(tx, reply_to_id)?,
             edited_at: None,
             task_status: None,
+            attachments: Vec::new(),
         },
         run_ids,
         receipts: vec![(recipient_id, receipt_id)],
@@ -565,6 +568,7 @@ fn insert_channel_message_tx(
         reply_to: message_reply_tx(tx, reply_to_id)?,
         edited_at: None,
         task_status: None,
+        attachments: Vec::new(),
     };
     let recipient_ids: Vec<i64> = {
         let mut stmt = tx.prepare(
@@ -814,7 +818,7 @@ pub async fn deliver_reply(
                                 true,
                             )?,
                         };
-                        DeliverWrite::Delivered(inserted)
+                        DeliverWrite::Delivered(Box::new(inserted))
                     }
                 }
             }

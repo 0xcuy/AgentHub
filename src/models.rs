@@ -183,6 +183,22 @@ pub struct Message {
     pub reply_to: Option<MessageReply>,
     pub edited_at: Option<String>,
     pub task_status: Option<String>,
+    /// Inline files carried by the message (name, mime, size, base64 data).
+    /// Kept small on purpose — validated and capped at send time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MessageAttachment>,
+}
+
+/// One inline attachment on a chat message. `data_base64` is the raw file
+/// bytes; the hub never opens or executes it, it only stores and re-serves
+/// it to conversation readers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MessageAttachment {
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    pub size: i64,
+    pub data_base64: String,
 }
 
 /// Reply context is a preview: keep the first 140 characters and mark the cut.
@@ -207,6 +223,20 @@ pub struct CreateMessage {
     /// The message this one answers; must be in the same channel/DM.
     #[serde(default)]
     pub reply_to_id: Option<i64>,
+    /// Optional inline attachments (files carried by the chat message).
+    #[serde(default)]
+    pub attachments: Option<Vec<AttachmentInput>>,
+}
+
+/// Attachment as submitted by a sender: the hub derives `size` from the
+/// decoded payload and enforces the send-time caps.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachmentInput {
+    pub name: String,
+    #[serde(default)]
+    pub mime: Option<String>,
+    pub data_base64: String,
 }
 
 #[derive(Deserialize)]

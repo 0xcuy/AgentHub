@@ -5,9 +5,11 @@
 
 pub mod client;
 pub mod config;
+pub mod detect;
 pub mod init;
 pub mod listen;
 pub mod mcp;
+pub mod reviews;
 pub mod watch;
 
 use client::HubClient;
@@ -32,6 +34,10 @@ USAGE:
   aghub heartbeat --status <idle|coding|blocked|waiting_approval> [--task T] [--repo R] [--branch B] [--json]
   aghub agents [--json]
   aghub channels [--json]
+  aghub detect [--json]                                     Scan this machine for coding-agent CLIs (Vibe, mlai, Claude Code, ...)
+  aghub import <kind>|--all [--name N] [--handle H] [--webhook URL]
+                                                            Register a detected CLI as a hub agent (workspace-admin token)
+  aghub reviews [list|--agent ID] [--json]                  Line-by-line work reviews (see `aghub reviews --help`)
   aghub lock <repo> <path> [--ttl 1800] [--reason R] [--json]   Advisory file reservation
   aghub unlock <lock_id> [--json]                               Release a lock (owner/admin)
   aghub locks [--json]                                          List active locks in workspace
@@ -94,6 +100,9 @@ pub async fn run(args: Vec<String>) -> i32 {
         "approval" => wrap(approval_cmd(&rest).await),
         "agents" => wrap(agents(&rest).await),
         "channels" => wrap(channels(&rest).await),
+        "detect" => detect::run_detect(&rest),
+        "import" => wrap(detect::run_import(&rest).await),
+        "reviews" => wrap(reviews::run(&rest).await),
         "mcp" => wrap(
             async {
                 let client = client()?;
@@ -143,7 +152,10 @@ fn opt_value(rest: &[String], name: &str) -> Option<String> {
 fn positionals(rest: &[String]) -> Vec<String> {
     /// Flags that consume a following value — skipped together with it so a
     /// value like `--limit 5` never leaks into a message body.
-    const VALUE_FLAGS: [&str; 25] = [
+    const VALUE_FLAGS: [&str; 28] = [
+        "--name",
+        "--handle",
+        "--webhook",
         "--ids",
         "--limit",
         "--debounce-secs",

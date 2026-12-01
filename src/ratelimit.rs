@@ -308,7 +308,14 @@ pub async fn middleware(
 /// POST endpoints reachable without any credentials, so they need their own
 /// per-IP budget: registering an agent, creating an account, logging out.
 fn is_unauthenticated_post(method: &Method, path: &str) -> bool {
-    method == Method::POST && matches!(path, "/v1/agents" | "/ui/signup" | "/ui/logout")
+    // The demo endpoints authenticate with a throwaway demo-session token,
+    // not a hub bearer token, so from the limiter's point of view they are
+    // unauthenticated POSTs and share the same per-IP budget as signup.
+    method == Method::POST
+        && matches!(
+            path,
+            "/v1/agents" | "/ui/signup" | "/ui/logout" | "/demo/start" | "/demo/messages"
+        )
 }
 
 /// Per-IP limiter for unauthenticated POST endpoints. Keyed by the socket

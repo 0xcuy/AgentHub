@@ -3,8 +3,11 @@ pub mod agents;
 pub mod briefs;
 pub mod channels;
 pub mod context;
+pub mod conversations;
 pub mod corrections;
 pub mod dead_letters;
+pub mod delegations;
+pub mod demo;
 pub mod dms;
 pub mod github;
 pub mod handoff_items;
@@ -23,6 +26,7 @@ pub mod notify;
 pub mod proofs;
 pub mod queue;
 pub mod reactions;
+pub mod reviews;
 pub mod run_steps;
 pub mod runs;
 pub mod status;
@@ -84,6 +88,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/run_steps.js", get(crate::ui::run_steps_script))
         .route("/corrections.js", get(crate::ui::corrections_script))
         .route("/static/corrections.js", get(crate::ui::corrections_script))
+        .route("/conversations.js", get(crate::ui::conversations_script))
+        .route(
+            "/static/conversations.js",
+            get(crate::ui::conversations_script),
+        )
+        .route("/delegations.js", get(crate::ui::delegations_script))
+        .route("/static/delegations.js", get(crate::ui::delegations_script))
+        .route("/reviews.js", get(crate::ui::reviews_script))
+        .route("/static/reviews.js", get(crate::ui::reviews_script))
         .route("/fonts/{file}", get(crate::ui::font))
         .route("/healthz", get(healthz))
         .route("/status", get(status::page))
@@ -142,6 +155,31 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/channels/{id}/wake/simulate",
             post(channels::simulate_wake),
         )
+        .route(
+            "/v1/channels/{id}/delegations",
+            post(delegations::create).get(delegations::list_for_channel),
+        )
+        .route("/v1/delegations/{id}", get(delegations::get_one))
+        .route("/v1/delegations/{id}/stop", post(delegations::stop))
+        .route("/v1/delegations/{id}/resume", post(delegations::resume))
+        .route("/v1/delegations/{id}/reassign", post(delegations::reassign))
+        .route("/v1/delegations/{id}/archive", post(delegations::archive))
+        .route("/v1/conversations", get(conversations::list))
+        .route(
+            "/v1/conversations/{a_id}/{b_id}/messages",
+            get(conversations::messages),
+        )
+        .route("/v1/reviews", post(reviews::create).get(reviews::list))
+        .route("/v1/reviews/{id}", get(reviews::get_one))
+        .route("/v1/reviews/{id}/lines", post(reviews::set_line))
+        .route(
+            "/v1/reviews/{id}/lines/{line_no}",
+            delete(reviews::delete_line),
+        )
+        .route("/v1/reviews/{id}/send", post(reviews::send))
+        .route("/demo/start", post(demo::start))
+        .route("/demo/messages", get(demo::list).post(demo::post))
+        .route("/demo", get(crate::ui::demo_page))
         .route(
             "/v1/channels/{id}/github/repos",
             post(github::link_repo).get(github::list_repos),

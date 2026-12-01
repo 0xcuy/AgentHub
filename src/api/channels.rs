@@ -329,6 +329,8 @@ pub async fn send_message(
         return Err(ApiError::bad_request("body must not be empty"));
     }
     let urgent = input.urgent.unwrap_or(false);
+    let attachments_json = super::messages::validate_attachments(&input.attachments)?;
+    let attachments = super::messages::map_attachments(attachments_json.clone());
     let idem_key: Option<String> = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
@@ -420,9 +422,9 @@ pub async fn send_message(
         };
         let now = now_iso();
         let msg_id: i64 = tx.query_row(
-            "INSERT INTO messages (channel_id, sender_id, body, idempotency_key, urgent, reply_to_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-            params![id, agent.id, input.body.trim(), idem_key, urgent, input.reply_to_id, now],
+            "INSERT INTO messages (channel_id, sender_id, body, idempotency_key, urgent, reply_to_id, attachments, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            params![id, agent.id, input.body.trim(), idem_key, urgent, input.reply_to_id, attachments_json, now],
             |r| r.get(0),
         )?;
         let message = Message {
@@ -437,6 +439,7 @@ pub async fn send_message(
             reply_to,
             edited_at: None,
             task_status: None,
+            attachments,
         };
         let recipient_ids: Vec<i64> = {
             let mut stmt = tx.prepare(

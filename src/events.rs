@@ -104,6 +104,14 @@ pub enum LiveEvent {
         agent_id: i64,
         context: serde_json::Value,
     },
+    /// A channel delegation moved: `action` is created | stopped | resumed |
+    /// reassigned | archived. Wake-relevant to the owner, the actor and the
+    /// workspace admin (see the projection in src/api/stream.rs).
+    Delegation {
+        workspace_id: i64,
+        delegation: serde_json::Value,
+        action: String,
+    },
 }
 
 /// One bus message: a globally unique, monotonically increasing id plus the

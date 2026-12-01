@@ -490,6 +490,7 @@ pub async fn create_from_template(
                 reply_to: None,
                 edited_at: None,
                 task_status: None,
+                attachments: Vec::new(),
             },
         ))
     })?;

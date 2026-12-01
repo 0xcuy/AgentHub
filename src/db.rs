@@ -145,6 +145,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0038_transparency",
         include_str!("../migrations/0038_transparency.sql"),
     ),
+    (
+        "0038_p3_features",
+        include_str!("../migrations/0038_p3_features.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -414,13 +418,17 @@ mod tests {
     #[test]
     fn unknown_migration_versions_are_preserved_unless_colliding() {
         let db = Db::open(":memory:").expect("open unknown migration fixture");
+        // Seed the preserved row two slots past the canonical tail so it never
+        // occupies the first free version a colliding row must be renumbered
+        // into, regardless of how many migrations ship.
+        let future_seed = MIGRATIONS.len() as i64 + 2;
         db.with(|c| {
             c.execute_batch(
                 "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             )?;
             c.execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (40, '9999_future_unknown')",
-                [],
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, '9999_future_unknown')",
+                [future_seed],
             )?;
             c.execute(
                 "INSERT INTO schema_migrations (version, name) VALUES (1, '9998_collision_unknown')",
@@ -449,7 +457,7 @@ mod tests {
                 ))
             })
             .expect("inspect unknown migration versions");
-        assert_eq!(future, 40);
+        assert_eq!(future, future_seed);
         assert_eq!(colliding, MIGRATIONS.len() as i64 + 1);
     }
 
@@ -559,22 +567,26 @@ mod tests {
 
         let db = Db::open(&path_string).unwrap();
         db.migrate().unwrap();
+        // The handoff migration's canonical slot: its index in MIGRATIONS
+        // plus one. It was the tail when the test was written; newer
+        // migrations appended after it must not move it.
+        let handoff_slot = MIGRATIONS
+            .iter()
+            .position(|m| m.0 == "0037_handoff_items")
+            .unwrap() as i64
+            + 1;
         db.with(|c| {
             let handoff_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0037_handoff_items'",
                 [],
                 |r| r.get(0),
             )?;
-            // Two parallel branches legitimately claim the 0038 slot, so the
-            // handoff migration is not the newest one any more. Names are
+            // Three parallel branches legitimately claim the 0038 slot
+            // (hub connections, transparency, P3 features), so the handoff
+            // migration is not the newest one any more. Names are
             // authoritative: reconciliation must put every applied migration
-            // in its canonical position, giving both 0038 entries distinct
+            // in its canonical position, giving all 0038 entries distinct
             // versions without colliding with the handoff slot.
-            let handoff_slot = MIGRATIONS
-                .iter()
-                .position(|(name, _)| *name == "0037_handoff_items")
-                .unwrap() as i64
-                + 1;
             assert_eq!(handoff_version, handoff_slot);
             let canonical = |migration: &str| {
                 MIGRATIONS
@@ -593,12 +605,21 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
+            let p3_features_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0038_p3_features'",
+                [],
+                |r| r.get(0),
+            )?;
             assert_eq!(hub_version, canonical("0038_hub_connections"));
             assert_eq!(transparency_version, canonical("0038_transparency"));
+            assert_eq!(p3_features_version, canonical("0038_p3_features"));
             assert_ne!(hub_version, transparency_version);
+            assert_ne!(hub_version, p3_features_version);
+            assert_ne!(transparency_version, p3_features_version);
             assert_ne!(handoff_version, hub_version);
             assert_ne!(handoff_version, transparency_version);
-            assert_eq!(transparency_version, MIGRATIONS.len() as i64);
+            assert_ne!(handoff_version, p3_features_version);
+            assert_eq!(p3_features_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],
