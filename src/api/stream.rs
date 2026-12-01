@@ -28,7 +28,7 @@ use tokio_stream::StreamExt;
 /// Wake kinds accepted by `?events=` / `?types=`. `approval` deliberately
 /// covers both human approvals and triage decisions so the CLI default
 /// `dm,task,approval` wakes on every decision an agent is waiting for.
-pub const EVENT_TYPES: [&str; 8] = [
+pub const EVENT_TYPES: [&str; 9] = [
     "dm",
     "mention",
     "channel_message",
@@ -37,6 +37,7 @@ pub const EVENT_TYPES: [&str; 8] = [
     "reply.delivery_failed",
     "run.correction_queued",
     "run.correction_applied",
+    "delegation",
 ];
 
 pub const DEFAULT_POLL_WAIT_SECS: u64 = 20;
@@ -388,6 +389,30 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "workspace_id": workspace_id,
                 "agent_id": target,
                 "context": context,
+            })
+        }
+        LiveEvent::Delegation {
+            workspace_id: ws,
+            delegation,
+            action,
+        } if *ws == workspace_id => {
+            // Wake the delegation owner and the acting agent; the workspace
+            // admin also hears every move (delegation is an audited,
+            // governance-bearing action, so the owner of the workspace can
+            // always observe it live).
+            let owner = delegation["owner_agent_id"].as_i64();
+            let actor = delegation["acted_by"].as_i64();
+            if owner != Some(agent.id) && actor != Some(agent.id) && !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "delegation",
+                "kind": "delegation",
+                "workspace_id": workspace_id,
+                "sender_id": actor,
+                "action": action,
+                "delegation": delegation,
             })
         }
         _ => return None,

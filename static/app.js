@@ -17,6 +17,7 @@
     // of senders in loaded messages and may be incomplete. adminProven /
     // adminDisabled are session-wide and set only by real API outcomes.
     members: { channelId: null, seen: new Map(), adminProven: false, adminDisabled: false },
+    pendingFiles: [],  // composer attachments: { name, mime, size, data_base64 }
   };
 
   const LAST_VIEW_KEY = 'aghub.view';
@@ -28,6 +29,8 @@
     notify: () => showNotifications(),
     runs: () => showRuns(),
     corrections: () => showCorrections(),
+    conversations: () => showConversations(),
+    reviews: () => showReviews(),
     handoffs: () => showHandoffs(),
     deadletters: () => showDeadLetters(),
     github: () => showGithub(),
@@ -310,6 +313,10 @@
     const isChannel = state.view?.kind === 'channel';
     $('#members-btn').hidden = !isChannel;
     if (!isChannel) $('#members-panel').hidden = true;
+    $('#delegations-btn').hidden = !isChannel;
+    // Attachments only ride on chat messages; leaving the chat views drops
+    // any pending files so they never silently attach to a later message.
+    if (!(state.view?.kind === 'channel' || state.view?.kind === 'dm')) clearPendingFiles();
   }
 
   async function showChannel(id) {
@@ -419,6 +426,24 @@
       aria-label="Task status for @${esc(m.sender_handle)}'s message">${buttons}</span>`;
   }
 
+  /* Inline attachments (item 12): the hub stores small base64 files on the
+     message; render each as a chip with a data-URL download link. */
+  function attachmentsHtml(m) {
+    const list = m.attachments ?? [];
+    if (!list.length) return '';
+    const chips = list.map((a) => {
+      // esc() also on the mime: it lands inside a quoted attribute, so a
+      // crafted mime string must not be able to break out of it.
+      const mime = esc(a.mime || 'application/octet-stream');
+      const kb = a.size >= 1024 ? `${(a.size / 1024).toFixed(1)} KiB` : `${a.size} B`;
+      const href = `data:${mime};base64,${encodeURIComponent(a.data_base64)}`;
+      return `<span class="attach-chip" title="${esc(a.name)}">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        <a href="${href}" download="${esc(a.name)}">${esc(a.name)}</a> <span class="faint">· ${kb}</span></span>`;
+    }).join('');
+    return `<div class="attachments">${chips}</div>`;
+  }
+
   function msgHtml(m, enterDelay) {
     const mine = m.sender_id === state.me.agent.id;
     const status = m.task_status
@@ -433,6 +458,7 @@
             <span class="when num"> ${when(m.created_at)}</span></div>
           ${replyCtxHtml(m)}
           <p class="body">${esc(m.body)}</p>
+          ${attachmentsHtml(m)}
           ${readByHtml(m)}
           <div class="msg-bar">
             ${reactionsHtml(m)}
@@ -1212,6 +1238,55 @@
     await window.AgentHubRunSteps.show({ active: () => state.view?.kind === 'runs' });
   }
 
+  /* ---------- inter-agent conversations (module-owned view) ---------- */
+  // The workspace admin reads agent-to-agent DMs as chat (item 12). The
+  // server enforces the admin gate; non-admins get a quiet 404 view.
+  async function showConversations() {
+    state.view = { kind: 'conversations' };
+    paneTitle.textContent = 'Agent Conversations';
+    paneSub.textContent = 'Inter-agent DMs, readable as chat — not API logs';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubConversations?.show) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Conversations module unavailable</b>The conversations.js asset did not load.</div>';
+      return;
+    }
+    await window.AgentHubConversations.show({ active: () => state.view?.kind === 'conversations' });
+  }
+
+  /* ---------- line-by-line work reviews (module-owned view) ---------- */
+  async function showReviews() {
+    state.view = { kind: 'reviews' };
+    paneTitle.textContent = 'Work Reviews';
+    paneSub.textContent = 'Line-by-line review with feedback sent back to the agent';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubReviews?.show) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Reviews module unavailable</b>The reviews.js asset did not load.</div>';
+      return;
+    }
+    await window.AgentHubReviews.show({ active: () => state.view?.kind === 'reviews' });
+  }
+
+  /* ---------- channel delegations (module-owned view) ---------- */
+  async function showDelegations(channelId) {
+    const ch = state.channels.find((c) => c.id === channelId);
+    state.view = { kind: 'delegations', id: channelId };
+    paneTitle.textContent = `Delegations — #${ch?.name ?? ''}`;
+    paneSub.textContent = 'Stop / Resume / Reassign / Archive — audited delegation controls';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubDelegations?.show) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Delegations module unavailable</b>The delegations.js asset did not load.</div>';
+      return;
+    }
+    await window.AgentHubDelegations.show({
+      channelId,
+      channelName: ch?.name ?? 'channel',
+      active: () => state.view?.kind === 'delegations' && state.view.id === channelId,
+    });
+  }
+
   /* ---------- live run steering (module-owned view) ---------- */
   async function showCorrections() {
     state.view = { kind: 'corrections' };
@@ -1602,6 +1677,86 @@
     el.addEventListener('change', () => el.removeAttribute('aria-invalid'));
   });
 
+  /* ---------- composer attachments (item 12) ----------
+     Small files ride on the message itself; the server caps the total at
+     256 KiB decoded, so the client pre-checks the same limit to avoid a
+     doomed round-trip. */
+  const ATTACH_MAX_BYTES = 256 * 1024;
+  function pendingBytes() {
+    return state.pendingFiles.reduce((n, f) => n + (f.size || 0), 0);
+  }
+  function renderPendingFiles() {
+    const row = $('#attach-row');
+    if (!row) return;
+    row.textContent = '';
+    for (const f of state.pendingFiles) {
+      const chip = document.createElement('span');
+      chip.className = 'attach-chip';
+      const kb = f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KiB` : `${f.size} B`;
+      chip.innerHTML = `<b>${esc(f.name)}</b> <span class="faint">· ${kb}</span>`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'attach-rm';
+      rm.setAttribute('aria-label', `Remove ${f.name}`);
+      rm.textContent = 'x';
+      rm.addEventListener('click', () => {
+        state.pendingFiles = state.pendingFiles.filter((x) => x !== f);
+        renderPendingFiles();
+      });
+      chip.appendChild(rm);
+      row.appendChild(chip);
+    }
+    row.hidden = state.pendingFiles.length === 0;
+  }
+  function clearPendingFiles() {
+    state.pendingFiles = [];
+    renderPendingFiles();
+  }
+  async function addPendingFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    for (const file of files) {
+      const size = file.size;
+      if (size > ATTACH_MAX_BYTES) {
+        showComposerErr(`${file.name} is too large — attachments are capped at 256 KiB each.`);
+        continue;
+      }
+      if (pendingBytes() + size > ATTACH_MAX_BYTES) {
+        showComposerErr('Attachments together are capped at 256 KiB per message.');
+        continue;
+      }
+      if (state.pendingFiles.length >= 5) {
+        showComposerErr('A message carries at most 5 attachments.');
+        continue;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        const CHUNK = 0x8000;
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+        }
+        state.pendingFiles.push({
+          name: file.name,
+          mime: file.type || 'application/octet-stream',
+          size,
+          data_base64: btoa(bin),
+        });
+      } catch {
+        showComposerErr(`Could not read ${file.name}.`);
+      }
+    }
+    // Deliberately NOT clearing the composer error here: a rejected file
+    // must stay explained. A clean run clears it because nothing was set.
+    renderPendingFiles();
+  }
+  $('#composer-attach-btn')?.addEventListener('click', () => $('#composer-file-input')?.click());
+  $('#composer-file-input')?.addEventListener('change', (e) => {
+    addPendingFiles(e.target.files);
+    e.target.value = '';
+  });
+
   $('#composer-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = $('#composer-input');
@@ -1651,25 +1806,28 @@
     input.value = '';
     resizeComposer();
     try {
+      const attachments = state.pendingFiles.length ? state.pendingFiles : undefined;
       if (state.view?.kind === 'channel') {
         const urgent = $('#composer-urgent').checked;
         await api(`/v1/channels/${state.view.id}/messages`, {
           method: 'POST', headers: { 'Idempotency-Key': uuid() },
-          body: JSON.stringify({ body: text, urgent, reply_to_id: state.replyTo?.id }),
+          body: JSON.stringify({ body: text, urgent, reply_to_id: state.replyTo?.id, attachments }),
         });
         $('#composer-urgent').checked = false;
         setReply(null);
         setStartFlag('hello');
         updateStartCard();
+        clearPendingFiles();
         const items = await loadMessages(`/v1/channels/${state.view.id}/messages`);
         collectSeenSenders(items);
         renderMembersPanel();
       } else if (state.view?.kind === 'dm') {
         await api(`/v1/dms/${state.view.id}/messages`, {
           method: 'POST', headers: { 'Idempotency-Key': uuid() },
-          body: JSON.stringify({ body: text, reply_to_id: state.replyTo?.id }),
+          body: JSON.stringify({ body: text, reply_to_id: state.replyTo?.id, attachments }),
         });
         setReply(null);
+        clearPendingFiles();
         await loadMessages(`/v1/dms/${state.view.id}/messages`);
       }
     } catch (err) {
@@ -1896,6 +2054,9 @@
     panel.hidden = !panel.hidden;
     $('#members-btn').setAttribute('aria-expanded', String(!panel.hidden));
     if (!panel.hidden) renderMembersPanel();
+  });
+  $('#delegations-btn')?.addEventListener('click', () => {
+    if (state.view?.kind === 'channel') showDelegations(state.view.id);
   });
 
   /* ---------- dialogs, logout, drawer ---------- */
@@ -2141,6 +2302,23 @@
 
   $('#add-agent').addEventListener('click', openAddAgentDialog);
   $('#aa-form').addEventListener('submit', registerAgent);
+  // Quick import (item 11): one click prefills name + handle for a known
+  // coding CLI; the server-side catalog mirrors these defaults in aghub.
+  const CLI_PRESETS = {
+    'vibe': { name: 'Mistral Vibe', handle: 'vibe' },
+    'mlai': { name: 'ML.ai CLI', handle: 'mlai' },
+    'claude-code': { name: 'Claude Code', handle: 'claude-code' },
+    'codex': { name: 'Codex CLI', handle: 'codex' },
+    'gemini-cli': { name: 'Gemini CLI', handle: 'gemini-cli' },
+  };
+  $('#aa-presets')?.querySelectorAll('[data-preset]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const preset = CLI_PRESETS[btn.dataset.preset];
+      if (!preset) return;
+      $('#aa-name').value = preset.name;
+      $('#aa-handle').value = preset.handle;
+      $('#aa-name').focus();
+    }));
   $('#aa-cancel').addEventListener('click', () => $('#add-agent-dialog').close());
   $('#aa-done').addEventListener('click', () => $('#add-agent-dialog').close());
   $('#av-cancel')?.addEventListener('click', () => $('#avatar-dialog').close());
@@ -2253,6 +2431,8 @@
       { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
       { label: 'Notifications', kind: 'view', run: () => showNotifications() },
+      { label: 'Agent Conversations', kind: 'view', run: () => showConversations() },
+      { label: 'Work Reviews', kind: 'view', run: () => showReviews() },
       ...state.channels.map((c) => ({ label: `# ${c.name}`, kind: 'channel', run: () => showChannel(c.id) })),
       ...otherAgents().map((a) => ({ label: `@${a.handle} (${a.name})`, kind: 'dm', run: () => showDm(a.id) })),
     ];
@@ -2316,6 +2496,7 @@
   async function loadDirectory() {
     const v = await api('/v1/agents?limit=100');
     state.agents = v.agents ?? [];
+    window.AgentHubAgentsList = state.agents; // pickers in feature modules
     renderNav();
     updateStartCard();
     syncMailComposer(); // the To picker tracks registrations while Mailbox is open
@@ -2688,6 +2869,9 @@
     // Only the workspace admin can create agents — hide the affordance for
     // plain members (the server enforces it regardless).
     $('#add-agent').hidden = !state.me.is_workspace_admin;
+    // Conversations is an admin transparency view; keep it out of the nav
+    // for plain members (the API answers 404 for them regardless).
+    $('#nav-conversations').hidden = !state.me.is_workspace_admin;
     if (state.me.workspace) {
       const ws = $('#me-workspace');
       ws.textContent = state.me.workspace.name;
@@ -2708,8 +2892,13 @@
         notify: showNotifications,
         runs: showRuns, corrections: showCorrections, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
         tasks: showTasks, usage: showUsage, ledger: showLedger,
+        conversations: showConversations, reviews: showReviews,
       })[b.dataset.view]();
     }));
+
+  // Shell hooks for the module-owned views: delegations needs to return to
+  // its channel, and every module reads the agent directory for pickers.
+  window.AgentHubApp = { showChannel, showDm, showDelegations };
 
   boot();
 })();

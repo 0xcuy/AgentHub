@@ -805,6 +805,7 @@ fn insert_message_task_dispatch(
         reply_to: None,
         edited_at: None,
         task_status: None,
+        attachments: Vec::new(),
     };
     Ok((msg_id, receipt_id, hub_task_id, run_ids, message))
 }

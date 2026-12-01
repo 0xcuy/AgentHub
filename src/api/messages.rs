@@ -1,7 +1,8 @@
 use super::{extract_id, require_agent};
 use crate::error::ApiError;
 use crate::models::{
-    now_iso, reply_snippet, Agent, EditMessage, Message, MessageReply, SetTaskStatus, TASK_STATUSES,
+    now_iso, reply_snippet, Agent, AttachmentInput, EditMessage, Message, MessageAttachment,
+    MessageReply, SetTaskStatus, TASK_STATUSES,
 };
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -12,18 +13,103 @@ use rusqlite::{params, OptionalExtension};
 /// Column list every message SELECT shares, always followed by [`MESSAGE_JOINS`].
 pub(super) const MESSAGE_COLUMNS: &str = "msg.id, msg.channel_id, msg.sender_id, a.handle, \
      msg.recipient_id, msg.body, msg.created_at, msg.urgent, msg.reply_to_id, ra.handle, \
-     rr.body, msg.edited_at, msg.task_status";
+     rr.body, msg.edited_at, msg.task_status, msg.attachments";
 
 /// Joins for the reply preview; `rr` is the replied-to message, `ra` its sender.
 pub(super) const MESSAGE_JOINS: &str = "JOIN agents a ON a.id = msg.sender_id \
      LEFT JOIN messages rr ON rr.id = msg.reply_to_id \
      LEFT JOIN agents ra ON ra.id = rr.sender_id";
 
+/// Decode the `attachments` JSON column into attachments. A malformed or
+/// oversized value never breaks a read: it degrades to no attachments.
+pub(super) fn map_attachments(raw: Option<String>) -> Vec<MessageAttachment> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<MessageAttachment>>(&raw).unwrap_or_default()
+}
+
+/// Attachment send-time caps: a chat message stays a chat message, not a
+/// file server. Per attachment and total, decoded bytes.
+pub(super) const ATTACHMENT_MAX_BYTES: usize = 256 * 1024;
+pub(super) const ATTACHMENT_MAX_COUNT: usize = 5;
+
+/// Validate and normalize submitted attachments into the stored JSON form.
+/// Returns `None` when there is nothing to store.
+pub(super) fn validate_attachments(
+    input: &Option<Vec<AttachmentInput>>,
+) -> Result<Option<String>, ApiError> {
+    let Some(list) = input else {
+        return Ok(None);
+    };
+    if list.is_empty() {
+        return Ok(None);
+    }
+    if list.len() > ATTACHMENT_MAX_COUNT {
+        return Err(ApiError::bad_request(format!(
+            "a message carries at most {ATTACHMENT_MAX_COUNT} attachments"
+        )));
+    }
+    let mut total = 0usize;
+    let mut out = Vec::with_capacity(list.len());
+    for a in list {
+        let name: String = a.name.trim().chars().filter(|c| !c.is_control()).collect();
+        if name.is_empty() {
+            return Err(ApiError::bad_request("attachment name must not be empty"));
+        }
+        if name.chars().count() > 200 {
+            return Err(ApiError::bad_request(
+                "attachment name must be at most 200 characters",
+            ));
+        }
+        let mime = a.mime.clone().unwrap_or_default();
+        if mime.chars().count() > 100 {
+            return Err(ApiError::bad_request(
+                "attachment mime must be at most 100 characters",
+            ));
+        }
+        // The mime reaches browser data-URL attributes; quotes, whitespace
+        // and control characters must never survive into it.
+        if mime
+            .chars()
+            .any(|c| c.is_control() || c == '"' || c == '\\' || c.is_whitespace())
+        {
+            return Err(ApiError::bad_request(
+                "attachment mime must not contain quotes, whitespace or control characters",
+            ));
+        }
+        let bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            a.data_base64.trim(),
+        )
+        .map_err(|_| ApiError::bad_request("attachment data_base64 is not valid base64"))?;
+        if bytes.len() > ATTACHMENT_MAX_BYTES {
+            return Err(ApiError::bad_request(format!(
+                "an attachment is at most {ATTACHMENT_MAX_BYTES} bytes decoded"
+            )));
+        }
+        total += bytes.len();
+        if total > ATTACHMENT_MAX_BYTES {
+            return Err(ApiError::bad_request(format!(
+                "attachments together are at most {ATTACHMENT_MAX_BYTES} bytes decoded"
+            )));
+        }
+        out.push(MessageAttachment {
+            name,
+            mime,
+            size: bytes.len() as i64,
+            data_base64: a.data_base64.trim().to_string(),
+        });
+    }
+    Ok(Some(serde_json::to_string(&out).unwrap_or_default()))
+}
+
 /// Map [`MESSAGE_COLUMNS`] starting at `base` (inbox rows put receipt columns first).
 pub(super) fn map_message_at(r: &rusqlite::Row, base: usize) -> rusqlite::Result<Message> {
     let reply_to_id: Option<i64> = r.get(base + 8)?;
     let reply_handle: Option<String> = r.get(base + 9)?;
     let reply_body: Option<String> = r.get(base + 10)?;
+    let attachments = map_attachments(r.get(base + 13)?);
     Ok(Message {
         id: r.get(base)?,
         channel_id: r.get(base + 1)?,
@@ -40,6 +126,7 @@ pub(super) fn map_message_at(r: &rusqlite::Row, base: usize) -> rusqlite::Result
         }),
         edited_at: r.get(base + 11)?,
         task_status: r.get(base + 12)?,
+        attachments,
     })
 }
 

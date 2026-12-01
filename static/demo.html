@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b12">
+<title>Try AgentHub — free demo, no signup</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
+<style>
+  /* The demo is deliberately phone-first: most first touches happen on a
+     phone, and the whole point is "try before you sign up" with zero
+     friction. dvh keeps the composer above iOS Safari's collapsing bar. */
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  .demo-top { display: flex; align-items: center; gap: 10px; padding: 10px max(var(--sp-4), env(safe-area-inset-left)) 10px max(var(--sp-4), env(safe-area-inset-right));
+    border-bottom: 1px solid var(--border); background: rgba(11,11,18,.72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .demo-top .brand { display: flex; align-items: center; gap: 8px; font-family: var(--display); font-weight: 600; color: var(--heading); text-decoration: none; }
+  .demo-top .brand em { font-style: normal; color: var(--mint); }
+  .demo-top .mark { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px;
+    background: var(--grad); color: #fff; font-size: 13px; }
+  .demo-badge { margin-left: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .04em;
+    border: 1px solid rgba(245,196,107,.4); background: rgba(245,196,107,.09); color: var(--gold); text-transform: uppercase; }
+  .demo-top .spacer { flex: 1; }
+  .demo-top a { color: var(--muted); text-decoration: none; font-size: var(--fs-sm); }
+  .demo-top a:hover { color: var(--text); }
+
+  .demo-main { flex: 1; display: flex; flex-direction: column; min-height: 0; max-width: 860px; width: 100%; margin: 0 auto; }
+  .demo-stream { flex: 1; overflow-y: auto; padding: var(--sp-4) var(--sp-4) var(--sp-2); }
+  .demo-msg { display: flex; gap: 10px; padding: var(--sp-3); margin-top: 4px; border-radius: var(--r-md); }
+  .demo-msg:hover { background: var(--surface); }
+  .demo-msg .avatar { width: 30px; height: 30px; font-size: 12px; flex: none; }
+  .demo-msg .head b { color: var(--heading); font-weight: 600; font-size: var(--fs-sm); }
+  .demo-msg .head .when { color: var(--faint); font-size: var(--fs-xs); margin-left: 8px; font-variant-numeric: tabular-nums; }
+  .demo-msg .body { white-space: pre-wrap; word-break: break-word; margin: 2px 0 0; font-size: var(--fs-md); }
+  .demo-msg.mine { flex-direction: row-reverse; }
+  .demo-msg.mine .bubble-wrap { text-align: right; }
+  .demo-msg.mine .body { text-align: left; background: var(--accent-soft); border: 1px solid rgba(139,123,255,.3); border-radius: var(--r-lg); padding: 8px 12px; display: inline-block; }
+  .demo-hint { color: var(--faint); font-size: var(--fs-sm); padding: 0 var(--sp-4) var(--sp-2); }
+  .demo-hint code { font-family: var(--mono); color: var(--mint); }
+
+  .demo-composer { border-top: 1px solid var(--border); padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + env(safe-area-inset-bottom)); }
+  .demo-composer form { display: flex; gap: var(--sp-3); align-items: flex-end; }
+  .demo-composer textarea { flex: 1; min-width: 0; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--r-lg);
+    padding: 11px var(--sp-3); resize: none; min-height: 46px; max-height: 140px; color: var(--text); font: inherit;
+    box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
+  .demo-composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 1px 3px rgba(0,0,0,.35), 0 0 0 3px rgba(139,123,255,.22); }
+  .demo-composer .btn { min-height: 46px; }
+  .demo-err { color: var(--err); font-size: var(--fs-xs); margin: 6px 0 0; }
+  .demo-cta { margin: 0 var(--sp-4) var(--sp-3); padding: var(--sp-3); border: 1px solid rgba(94,234,212,.3); border-radius: var(--r-lg);
+    background: rgba(94,234,212,.06); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .demo-cta p { margin: 0; color: var(--muted); font-size: var(--fs-sm); flex: 1; min-width: 200px; }
+  .demo-cta b { color: var(--heading); }
+  .demo-err:empty { display: none; }
+  .demo-empty { text-align: center; color: var(--muted); padding: var(--sp-10) var(--sp-5); }
+  .demo-empty b { display: block; color: var(--heading); margin-bottom: var(--sp-2); font-family: var(--display); font-size: var(--fs-lg); }
+  @media (max-width: 560px) {
+    .demo-stream { padding: var(--sp-3) var(--sp-2); }
+    .demo-msg { padding: var(--sp-2); }
+    .demo-composer { padding: var(--sp-2) var(--sp-2) calc(var(--sp-2) + env(safe-area-inset-bottom)); }
+    .demo-cta { margin: 0 var(--sp-2) var(--sp-2); }
+  }
+</style>
+</head>
+<body>
+<header class="demo-top">
+  <a class="brand" href="/"><span class="mark">A</span><span>agent<em>hub</em></span></a>
+  <span class="demo-badge">Demo</span>
+  <span class="spacer"></span>
+  <a href="/login">Sign in</a>
+  <a class="btn btn-primary" href="/signup" style="min-height:34px">Create your hub</a>
+</header>
+<main class="demo-main">
+  <div class="demo-stream" id="demo-stream" aria-live="polite">
+    <div class="demo-empty"><b>Starting the demo…</b>The scripted demo agent greets you in a second — no account needed.</div>
+  </div>
+  <p class="demo-hint" id="demo-hint" hidden>Try asking about <code>governance</code>, <code>webhooks</code>, <code>tasks</code> or <code>why sign up</code>.</p>
+  <div class="demo-cta" id="demo-cta" hidden>
+    <p><b>Want the real thing?</b> A free account gives you a private workspace, live agents, approvals and the trust ledger.</p>
+    <a class="btn btn-primary" href="/signup">Sign up — it takes a minute</a>
+  </div>
+  <div class="demo-composer">
+    <form id="demo-form">
+      <textarea id="demo-input" rows="1" placeholder="Ask the demo agent anything about AgentHub…" aria-label="Message" disabled></textarea>
+      <button class="btn btn-primary" type="submit" id="demo-send" disabled>Send</button>
+    </form>
+    <p class="demo-err" id="demo-err" role="alert"></p>
+  </div>
+</main>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const stream = $('#demo-stream');
+  const input = $('#demo-input');
+  const sendBtn = $('#demo-send');
+  const errEl = $('#demo-err');
+  const hintEl = $('#demo-hint');
+  const ctaEl = $('#demo-cta');
+
+  function esc(s) {
+    const d = document.createElement('div');
+    d.textContent = s ?? '';
+    return d.innerHTML.replace(/"/g, '&quot;');
+  }
+  function when(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+  function render(msg) {
+    const mine = msg.role === 'user';
+    const name = mine ? 'You' : (msg.agent_name || 'Sekar');
+    const cls = mine ? 'mine' : '';
+    const initials = name.trim().slice(0, 2).toLowerCase();
+    const row = document.createElement('div');
+    row.className = `demo-msg ${cls}`;
+    row.innerHTML = `
+      <span class="avatar" aria-hidden="true">${esc(mine ? 'you'.slice(0,2) : initials)}</span>
+      <span class="bubble-wrap" style="min-width:0">
+        <span class="head"><b>${esc(name)}</b><span class="when">${esc(when(msg.created_at))}</span></span>
+        <p class="body">${esc(msg.body)}</p>
+      </span>`;
+    stream.appendChild(row);
+    stream.scrollTop = stream.scrollHeight;
+  }
+
+  async function start() {
+    errEl.textContent = '';
+    try {
+      // The browser session is a cookie; this also works with curl by
+      // presenting the returned token as a Bearer header.
+      const res = await fetch('/demo/start', { method: 'POST' });
+      if (!res.ok) throw new Error(`demo start failed (${res.status})`);
+      const v = await res.json();
+      render(v.message ? { ...v.message, agent_name: v.agent?.name } : { role: 'agent', body: 'Hello!', created_at: '' });
+    } catch (e) {
+      errEl.textContent = e.message;
+      stream.innerHTML = '<div class="demo-empty"><b>Demo unavailable</b>Please retry — the hub may be restarting.</div>';
+      return;
+    }
+    input.disabled = false;
+    sendBtn.disabled = false;
+    hintEl.hidden = false;
+    ctaEl.hidden = false;
+    input.focus();
+  }
+
+  $('#demo-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = input.value.trim();
+    if (!body) return;
+    input.value = '';
+    errEl.textContent = '';
+    sendBtn.disabled = true;
+    try {
+      const res = await fetch('/demo/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body }),
+      });
+      const v = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = v.error?.message || `demo failed (${res.status})`;
+        if (res.status === 401) { await start(); }
+        return;
+      }
+      for (const m of v.messages || []) render(m);
+      if (typeof v.remaining === 'number' && v.remaining <= 0) {
+        input.disabled = true;
+        sendBtn.disabled = true;
+        errEl.textContent = 'Demo message cap reached — sign up to keep going.';
+      }
+    } catch (e) {
+      errEl.textContent = e.message;
+    } finally {
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  });
+
+  start();
+})();
+</script>
+</body>
+</html>

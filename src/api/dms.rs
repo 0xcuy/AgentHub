@@ -55,6 +55,9 @@ pub async fn send(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
+    let attachments_json = super::messages::validate_attachments(&input.attachments)?;
+    let attachments = super::messages::map_attachments(attachments_json.clone());
+
     let (message, run_ids, receipt_id) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         let recipient_exists: i64 = tx.query_row(
@@ -132,9 +135,9 @@ pub async fn send(
         let now = now_iso();
         let urgent = input.urgent.unwrap_or(false);
         let msg_id: i64 = tx.query_row(
-            "INSERT INTO messages (sender_id, recipient_id, body, urgent, idempotency_key, reply_to_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
-            params![agent.id, recipient_id, input.body.trim(), urgent, idem_key, input.reply_to_id, now],
+            "INSERT INTO messages (sender_id, recipient_id, body, urgent, idempotency_key, reply_to_id, attachments, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+            params![agent.id, recipient_id, input.body.trim(), urgent, idem_key, input.reply_to_id, attachments_json, now],
             |r| r.get(0),
         )?;
         let receipt_id: i64 = tx.query_row(
@@ -157,6 +160,7 @@ pub async fn send(
                 reply_to,
                 edited_at: None,
                 task_status: None,
+                attachments,
             },
             run_ids,
             Some(receipt_id),

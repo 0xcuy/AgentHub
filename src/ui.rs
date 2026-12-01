@@ -10,6 +10,7 @@ const LOGIN: &str = include_str!("../static/login.html");
 const SIGNUP: &str = include_str!("../static/signup.html");
 const CONNECT: &str = include_str!("../static/connect.html");
 const APP: &str = include_str!("../static/app.html");
+const DEMO: &str = include_str!("../static/demo.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
 const TRIAGE_JS: &str = include_str!("../static/triage.js");
@@ -22,6 +23,9 @@ const HANDOFF_ITEMS_JS: &str = include_str!("../static/handoff_items.js");
 const BRIEFS_JS: &str = include_str!("../static/briefs.js");
 const RUN_STEPS_JS: &str = include_str!("../static/run_steps.js");
 const CORRECTIONS_JS: &str = include_str!("../static/corrections.js");
+const CONVERSATIONS_JS: &str = include_str!("../static/conversations.js");
+const DELEGATIONS_JS: &str = include_str!("../static/delegations.js");
+const REVIEWS_JS: &str = include_str!("../static/reviews.js");
 const CHANGELOG: &str = include_str!("../static/changelog.html");
 const CHANGELOG_JS: &str = include_str!("../static/changelog.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
@@ -109,6 +113,21 @@ fn corrections_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(CORRECTIONS_JS.as_bytes()))
 }
 
+fn conversations_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(CONVERSATIONS_JS.as_bytes()))
+}
+
+fn delegations_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(DELEGATIONS_JS.as_bytes()))
+}
+
+fn reviews_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(REVIEWS_JS.as_bytes()))
+}
+
 fn changelog_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(CHANGELOG_JS.as_bytes()))
@@ -169,6 +188,18 @@ fn app_html() -> &'static str {
         .replace(
             "/corrections.js\"",
             &format!("/corrections.js?v={}\"", corrections_asset().version),
+        )
+        .replace(
+            "/conversations.js\"",
+            &format!("/conversations.js?v={}\"", conversations_asset().version),
+        )
+        .replace(
+            "/delegations.js\"",
+            &format!("/delegations.js?v={}\"", delegations_asset().version),
+        )
+        .replace(
+            "/reviews.js\"",
+            &format!("/reviews.js?v={}\"", reviews_asset().version),
         )
     })
 }
@@ -249,6 +280,13 @@ fn login_html() -> &'static str {
     HTML.get_or_init(|| pin_css(LOGIN))
 }
 
+/// The free demo page: phone-first chat with the scripted demo agent.
+/// Signed-in visitors skip it — they already have the real workspace.
+fn demo_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(DEMO))
+}
+
 fn signup_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
     HTML.get_or_init(|| {
@@ -280,6 +318,11 @@ pub async fn signup_page(headers: HeaderMap) -> Response {
 
 pub async fn connect_page(headers: HeaderMap) -> Response {
     page(CONNECT, &headers)
+}
+
+/// GET /demo — the no-signup demo playground.
+pub async fn demo_page(headers: HeaderMap) -> Response {
+    page(demo_html(), &headers)
 }
 
 fn docs_html() -> &'static str {
@@ -472,6 +515,36 @@ pub async fn corrections_script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         corrections_asset(),
         CORRECTIONS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn conversations_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        conversations_asset(),
+        CONVERSATIONS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn delegations_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        delegations_asset(),
+        DELEGATIONS_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn reviews_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        reviews_asset(),
+        REVIEWS_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,
