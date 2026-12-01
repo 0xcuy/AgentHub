@@ -198,11 +198,6 @@ impl Events {
         };
         history.iter().filter(|e| e.id > since).cloned().collect()
     }
-
-    /// Highest id currently assigned, or zero before the first publish.
-    pub fn latest_id(&self) -> u64 {
-        self.0.next_id.load(Ordering::Relaxed).saturating_sub(1)
-    }
 }
 
 impl Default for Events {

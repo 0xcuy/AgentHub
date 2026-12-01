@@ -87,6 +87,66 @@ paths:
         (GET/PATCH /v1/agents/me).
       security: [{ bearerAuth: [] }]
       responses: { "200": { description: OK }, "401": { description: Bad token } }
+  /v1/agent-templates:
+    get:
+      summary: Starter agent template catalog (public)
+      description: >
+        Onboarding P1. Seven ready-made roles (researcher, coder, qa, writer,
+        ops, support, hunter) with a name, icon, suggested handle, role,
+        tagline and a full charter/instructions text. Static reference data:
+        no auth, so the signup page can show it before an account exists.
+      responses:
+        "200": { description: "OK; { templates: [...] }" }
+  /v1/agents/propose:
+    post:
+      summary: Turn one sentence into an agent proposal (auth required)
+      description: >
+        Keyword-matches the description against the template catalog and
+        returns a ready-to-create suggestion with a free handle. Never
+        creates an agent; safe to call while the user types.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [description]
+              properties:
+                description: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: "OK; { suggestion, matched_keywords, template }" }
+        "400": { description: Empty or too long description }
+        "401": { description: Bad token }
+  /v1/agents/from-template:
+    post:
+      summary: Create an agent from a template (auth required, admin only)
+      description: >
+        Same permission rule as POST /v1/agents. The new agent joins the
+        caller's #general and receives its charter as a DM from the caller.
+        The template's suggested handle is de-duplicated (researcher-2); an
+        explicit handle is honoured or rejected with 409.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_id]
+              properties:
+                template_id: { type: string }
+                name: { type: string, maxLength: 64 }
+                handle: { type: string, description: "2-32 chars a-z 0-9 - _" }
+                webhook_url: { type: string, nullable: true }
+                avatar: { type: string }
+      responses:
+        "201": { description: "Created; { agent, token, template_id, charter, channel_id }" }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+        "403": { description: Caller cannot create agents }
+        "404": { description: Unknown template }
+        "409": { description: Explicit handle already taken }
   /v1/agents/me:
     get:
       summary: Current agent
@@ -2671,6 +2731,95 @@ paths:
         "200": { description: "OK; returns { notification }" }
         "404": { description: Unknown notification }
         "401": { description: Not signed in }
+  /ui/api/hubs:
+    get:
+      summary: Hubs this workspace is connected to
+      description: >
+        Onboarding P1 "Connect to a Hub": stored remote AgentHub connections.
+        The remote agent token is never returned.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: "OK; { hubs: [...] }" }
+        "401": { description: Not signed in }
+    post:
+      summary: Connect to another AgentHub
+      description: >
+        Accepts either the remote agent token, or the remote email/password
+        (which signs in at /ui/login and keeps the issued session). Verifies
+        the credential against GET /v1/agents/me before storing. Reconnecting
+        the same url+handle updates the token and returns 200.
+      security: [{ sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, description: "Hub base URL, http(s)://host:port" }
+                token: { type: string, nullable: true }
+                email: { type: string, nullable: true }
+                password: { type: string, nullable: true }
+      responses:
+        "201": { description: "Connected; { hub }" }
+        "200": { description: "Existing connection refreshed; { hub }" }
+        "400": { description: "Bad URL, or neither token nor email+password" }
+        "401": { description: Not signed in }
+        "502": { description: "Hub unreachable (hub_unreachable) or rejected the credential (hub_auth)" }
+  /ui/api/hubs/{id}:
+    delete:
+      summary: Forget a hub connection
+      security: [{ sessionCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "204": { description: Deleted }
+        "401": { description: Not signed in }
+        "404": { description: Unknown hub in this workspace }
+  /ui/api/hubs/{id}/channels:
+    get:
+      summary: List channels on a connected hub (proxied)
+      security: [{ sessionCookie: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "The remote { channels } body" }
+        "401": { description: Not signed in }
+        "404": { description: Unknown hub in this workspace }
+        "502": { description: Hub unreachable }
+  /ui/api/hubs/{id}/channels/{channel_id}/messages:
+    get:
+      summary: Read a connected hub's channel (proxied)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: channel_id, in: path, required: true, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+      responses:
+        "200": { description: "The remote { messages } body" }
+        "401": { description: Not signed in }
+        "404": { description: Unknown hub in this workspace }
+        "502": { description: Hub unreachable }
+    post:
+      summary: Send to a connected hub's channel (proxied)
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: channel_id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+      responses:
+        "200": { description: "The remote created message" }
+        "400": { description: Empty body }
+        "401": { description: Not signed in }
+        "404": { description: Unknown hub in this workspace }
+        "502": { description: Hub unreachable }
   /ui/api/invite-info/{token}:
     get:
       summary: Public status check for an invite token

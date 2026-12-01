@@ -6,6 +6,5 @@ target/
 *.db-shm
 backup/
 tests/
-PLAN.md
 README.md
 DEPLOY.md

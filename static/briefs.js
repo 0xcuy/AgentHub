@@ -13,7 +13,8 @@
   function esc(value) {
     const d = document.createElement('div');
     d.textContent = value ?? '';
-    return d.innerHTML;
+    // Attribute-safe: also escape double quotes (see app.js esc).
+    return d.innerHTML.replace(/"/g, '&quot;');
   }
 
   async function api(path, opts = {}) {

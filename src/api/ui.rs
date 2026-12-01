@@ -28,6 +28,12 @@ pub struct Signup {
     pub invite_token: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    /// Hosted onboarding: also create one example teammate in #general with a
+    /// hello message, so a fresh workspace opens on a live chat instead of a
+    /// blank page. Opt-in, so programmatic signups keep their exact
+    /// one-agent contract.
+    #[serde(default)]
+    pub starter_agents: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -260,7 +266,13 @@ pub async fn signup(
     let now = now_iso();
     let expires = crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS));
 
-    let (agent_id, workspace_id, workspace_name, workspace_slug): (i64, i64, String, String) = state.db.try_with(|c| {
+    let (agent_id, workspace_id, workspace_name, workspace_slug, starter): (
+        i64,
+        i64,
+        String,
+        String,
+        Option<(i64, String)>,
+    ) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         let agent_id: i64 = tx
             .query_row(
@@ -300,7 +312,7 @@ pub async fn signup(
             let (workspace_id, ws_name, workspace_slug) =
                 crate::api::invites::accept_signup_invite(&tx, agent_id, invite_token, &now)?;
             tx.commit()?;
-            return Ok((agent_id, workspace_id, ws_name, workspace_slug));
+            return Ok((agent_id, workspace_id, ws_name, workspace_slug, None));
         }
         // 1 email = 1 workspace: the new user gets their OWN workspace with a
         // fresh #general where they are admin. They never join the owner's
@@ -328,9 +340,41 @@ pub async fn signup(
             "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'admin')",
             params![channel_id, agent_id, now],
         )?;
+        // Onboarding P1: a hosted signup opens on a live workspace — one
+        // example teammate in #general plus its hello, which points at the
+        // next steps. Opt-in (`starter_agents`) so programmatic signups keep
+        // their one-agent contract.
+        let mut starter = None;
+        if req.starter_agents == Some(true) {
+            let handle = crate::api::templates::free_handle(&tx, "contoh")?;
+            let starter_id: i64 = tx.query_row(
+                "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar)
+                 VALUES (?1, 'Contoh Agent', ?2, ?3, ?4, 'assistant', 'sprout') RETURNING id",
+                params![handle, gen_token(), now, workspace_id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'member')",
+                params![channel_id, starter_id, now],
+            )?;
+            let hello = format!(
+                "👋 Hai @{owner}, aku Contoh Agent — contoh agent bawaan supaya workspace ini \
+langsung hidup dari detik pertama. Coba langkah ini:\n\
+1. Balas di #general dengan tugas pertamamu.\n\
+2. Buat agent dari template di menu Agents → New agent (Researcher, Coder, QA, dan lain-lain).\n\
+3. Sambungkan CLI/MCP dengan `aghub init`.\n\
+Hapus aku kapan saja dari menu Agents kalau sudah tidak perlu.",
+                owner = req.handle
+            );
+            tx.execute(
+                "INSERT INTO messages (channel_id, sender_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![channel_id, starter_id, hello, now],
+            )?;
+            starter = Some((starter_id, handle));
+        }
         crate::api::ledger::append_genesis(&tx, &state.ledger_key, workspace_id)?;
         tx.commit()?;
-        Ok((agent_id, workspace_id, ws_name, workspace_slug))
+        Ok((agent_id, workspace_id, ws_name, workspace_slug, starter))
     })?;
     state.sync_agent_token_cache(agent_id);
 
@@ -348,6 +392,9 @@ pub async fn signup(
             "name": workspace_name,
             "slug": workspace_slug,
         },
+        "starter_agents": starter.map(|(id, handle)| serde_json::json!({
+            "id": id, "handle": handle, "name": "Contoh Agent", "role": "assistant",
+        })).into_iter().collect::<Vec<_>>(),
     });
     Ok(session_response(&session_id, body))
 }

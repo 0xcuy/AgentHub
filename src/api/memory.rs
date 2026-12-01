@@ -191,6 +191,26 @@ pub async fn create(
             if in_workspace == 0 {
                 return Err(ApiError::not_found("source_message_id not found"));
             }
+            // Channel visibility: a channel message can only be cited as a
+            // source by a member of that channel, matching the read path
+            // (load_visible) so a non-member cannot link memories to ids of
+            // messages it is not allowed to read.
+            let visible_source: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages m
+                 WHERE m.id = ?1
+                   AND (m.channel_id IS NULL
+                        OR EXISTS (
+                           SELECT 1 FROM channel_members cm
+                           WHERE cm.channel_id = m.channel_id
+                             AND cm.agent_id = ?2))",
+                rusqlite::params![mid, agent.id],
+                |r| r.get(0),
+            )?;
+            if visible_source == 0 {
+                return Err(ApiError::forbidden_msg(
+                    "you are not a member of the source channel",
+                ));
+            }
         }
         if let Some(cid) = input.source_channel_id {
             let exists: i64 = tx

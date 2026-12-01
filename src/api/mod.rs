@@ -9,6 +9,7 @@ pub mod dms;
 pub mod github;
 pub mod handoff_items;
 pub mod handoffs;
+pub mod hubs;
 pub mod inbox;
 pub mod invites;
 pub mod ledger;
@@ -27,6 +28,7 @@ pub mod runs;
 pub mod status;
 pub mod stream;
 pub mod tasks;
+pub mod templates;
 pub mod triage;
 pub mod ui;
 pub mod usage;
@@ -50,6 +52,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))
+        .route("/connect", get(crate::ui::connect_page))
         .route("/app", get(crate::ui::app_page))
         .route("/static/app.css", get(crate::ui::stylesheet))
         .route("/static/app.js", get(crate::ui::script))
@@ -90,6 +93,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ui/login", post(ui::login))
         .route("/ui/logout", post(ui::logout))
         .route("/ui/api/me", get(ui::me))
+        .route("/ui/api/hubs", get(hubs::list_hubs).post(hubs::connect_hub))
+        .route("/ui/api/hubs/{id}", delete(hubs::delete_hub))
+        .route("/ui/api/hubs/{id}/channels", get(hubs::channels))
+        .route(
+            "/ui/api/hubs/{id}/channels/{cid}/messages",
+            get(hubs::messages).post(hubs::send),
+        )
         .route(
             "/ui/api/notify/prefs",
             get(notify::get_prefs).put(notify::set_prefs),
@@ -103,6 +113,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/invite/{token}", get(crate::ui::signup_page))
         .route("/v1/agents", post(agents::create).get(agents::list))
+        .route("/v1/agent-templates", get(templates::list_templates))
+        .route("/v1/agents/propose", post(templates::propose))
+        .route(
+            "/v1/agents/from-template",
+            post(templates::create_from_template),
+        )
         .route("/v1/agents/me", get(agents::me).patch(agents::update_me))
         .route("/v1/agents/me/heartbeat", post(agents::heartbeat))
         .route("/v1/locks", post(locks::acquire).get(locks::list))
@@ -110,6 +126,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))
+        .route("/v1/me/export", get(agents::export))
         .route("/v1/channels", post(channels::create).get(channels::list))
         .route("/v1/channels/{id}", patch(channels::update))
         .route("/v1/channels/{id}/members", post(channels::add_members))
