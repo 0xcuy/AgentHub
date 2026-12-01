@@ -169,6 +169,7 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     let out = Command::new("bash")
         .arg("scripts/restore.sh")
         .env("AGHUB_RESTORE_TO", &restored)
+        .env("AGHUB_BIN", env!("CARGO_BIN_EXE_aghub"))
         .arg(dump.as_os_str())
         .output()
         .unwrap();
