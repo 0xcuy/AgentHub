@@ -21,15 +21,21 @@
  *                       worker logs alerts instead of forwarding.
  *   TELEGRAM_CHAT_ID    Chat/group id the notifications go to. While unset,
  *                       alerts are only logged.
+ *   AGHUB_STATE_FILE    Where to persist seen ids (default:
+ *                       scripts/urgent-forwarder.state.json next to this
+ *                       script, gitignored). Set it to a path outside the
+ *                       checkout to keep worker state entirely out of the
+ *                       repository.
  *
  * Usage:
  *   AGHUB_TOKEN=... node scripts/urgent-forwarder.mjs
  *
  * Notes:
  *   - Node.js >= 18 (uses the built-in fetch). Zero npm dependencies.
- *   - Seen message/item ids are persisted to scripts/urgent-forwarder.state.json
- *     (next to this script) so restarts do not re-forward old alerts. Legacy
- *     array-only state files remain valid.
+ *   - Seen message/item ids are persisted to the state file so restarts do
+ *     not re-forward old alerts. The default file is NOT tracked in git; use
+ *     AGHUB_STATE_FILE to move it outside the checkout. Legacy array-only
+ *     state files remain valid.
  *   - Never crashes: poll errors and missing Telegram credentials are
  *     logged and the loop continues.
  */
@@ -39,7 +45,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const STATE_FILE = join(HERE, 'urgent-forwarder.state.json');
+const STATE_FILE = process.env.AGHUB_STATE_FILE
+  || join(HERE, 'urgent-forwarder.state.json');
 
 const HUB_URL = (process.env.AGHUB_URL || 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const AGHUB_TOKEN = process.env.AGHUB_TOKEN || '';

@@ -8,3 +8,9 @@
 .vibe/
 vibe-run-*/
 vibe-redeploy*/
+# scripts/backup.sh writes SQL dumps (agents, tokens, password hashes) plus a
+# ledger-key sidecar into backup/ by default — never let those land in git.
+backup/
+*.ledger.key
+# Node workers persist their "already seen" state next to themselves.
+scripts/*.state.json

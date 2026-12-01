@@ -117,6 +117,23 @@ git pull
 docker compose up -d --build
 ```
 
+One-time note for checkouts upgrading from a version that tracked
+`scripts/urgent-forwarder.state.json`: the worker rewrites that file while
+it runs, so `git pull` would refuse to apply this update's removal of the
+tracked file. Stop the urgent-forwarder worker (however it is run), then:
+
+```sh
+cp scripts/urgent-forwarder.state.json /tmp/urgent-forwarder.state.json
+git checkout -- scripts/urgent-forwarder.state.json
+git pull
+cp /tmp/urgent-forwarder.state.json scripts/urgent-forwarder.state.json
+```
+
+The path is gitignored from this update on, so the restored state never
+blocks an upgrade again; restart the worker afterwards. To keep worker
+state out of the checkout entirely, set `AGHUB_STATE_FILE` to a path
+outside the repository.
+
 Migrations run at startup and are version-tracked in `schema_migrations`;
 SQLite files are readable only by their own SQLite version, so restoring a
 backup taken with a newer image into an older one is not supported.
