@@ -65,12 +65,18 @@ pub struct CreateApproval {
     pub risk_level: Option<String>,
     #[serde(default)]
     pub task_id: Option<i64>,
+    /// Replies the agent suggests so the human can answer in one tap.
+    #[serde(default)]
+    pub suggested_replies: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecideApproval {
     pub decision: String,
+    /// Why the human decided this way; stored and shown back to the agent.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,6 +85,35 @@ pub struct ApprovalsQuery {
     pub status: Option<String>,
     pub after_id: Option<i64>,
     pub limit: Option<i64>,
+}
+
+const MAX_SUGGESTED_REPLIES: usize = 5;
+const MAX_REPLY_CHARS: usize = 200;
+const MAX_NOTE_CHARS: usize = 500;
+
+/// Keep the agent's suggested replies short, unique and bounded.
+pub(crate) fn clean_replies(input: Option<Vec<String>>) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in input.unwrap_or_default() {
+        let reply = raw.trim();
+        if reply.is_empty() {
+            continue;
+        }
+        if reply.chars().count() > MAX_REPLY_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "each suggested reply must be at most {MAX_REPLY_CHARS} characters"
+            )));
+        }
+        if !out.iter().any(|existing| existing == reply) {
+            out.push(reply.to_string());
+        }
+        if out.len() > MAX_SUGGESTED_REPLIES {
+            return Err(ApiError::bad_request(format!(
+                "at most {MAX_SUGGESTED_REPLIES} suggested replies are allowed"
+            )));
+        }
+    }
+    Ok(out)
 }
 
 fn trim_bounded(v: &str, field: &str, max: usize) -> Result<String, ApiError> {
@@ -140,7 +175,8 @@ fn map_task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
 // approvals join: requester + decider handles
 const APPROVAL_COLS: &str =
     "v.id, v.workspace_id, v.agent_id, a1.handle, v.task_id, v.action, v.command_preview, \
-     v.risk_level, v.status, v.decided_by, a2.handle, v.decided_at, v.created_at";
+     v.risk_level, v.status, v.decided_by, a2.handle, v.decided_at, v.created_at, \
+     v.matched_policy, v.decision_note, v.suggested_replies";
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Approval {
@@ -157,9 +193,15 @@ pub struct Approval {
     pub decided_by_handle: Option<String>,
     pub decided_at: Option<String>,
     pub created_at: String,
+    /// The rule that put this action in front of a human, e.g. "rm -rf".
+    pub matched_policy: Option<String>,
+    /// The human's reason for approving or rejecting.
+    pub decision_note: Option<String>,
+    pub suggested_replies: Vec<String>,
 }
 
 fn map_approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
+    let replies: Option<String> = r.get(15)?;
     Ok(Approval {
         id: r.get(0)?,
         workspace_id: r.get(1)?,
@@ -174,6 +216,11 @@ fn map_approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
         decided_by_handle: r.get(10)?,
         decided_at: r.get(11)?,
         created_at: r.get(12)?,
+        matched_policy: r.get(13)?,
+        decision_note: r.get(14)?,
+        suggested_replies: replies
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -451,6 +498,8 @@ pub async fn create_approval(
         ));
     }
     let now = now_iso();
+    let replies = clean_replies(input.suggested_replies.clone())?;
+    let replies_json = serde_json::to_string(&replies).unwrap_or_else(|_| "[]".to_string());
     let approval = state.db.try_with(|c| {
         if let Some(task_id) = input.task_id {
             let in_ws: i64 = c.query_row(
@@ -462,13 +511,27 @@ pub async fn create_approval(
                 return Err(ApiError::bad_request("task_id not in your workspace"));
             }
         }
+        // Name the rule that put this action in front of a human, so the
+        // decision reads as "ditolak karena policy X" instead of a bare no.
+        let policy = super::triage::policy_for(c, agent.workspace_id, &command)?;
         // RETURNING cannot reference joined tables: insert plainly, then
         // re-read through the JOIN-backed projection in the same tx.
         let new_id: i64 = c.query_row(
             "INSERT INTO approvals
-               (workspace_id, agent_id, task_id, action, command_preview, risk_level, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7) RETURNING id",
-            params![agent.workspace_id, agent.id, input.task_id, action, command, risk, now],
+               (workspace_id, agent_id, task_id, action, command_preview, risk_level, status,
+                created_at, matched_policy, suggested_replies)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9) RETURNING id",
+            params![
+                agent.workspace_id,
+                agent.id,
+                input.task_id,
+                action,
+                command,
+                risk,
+                now,
+                policy,
+                replies_json
+            ],
             |r| r.get(0),
         )?;
         c.query_row(
@@ -585,12 +648,13 @@ pub async fn decide(
         ));
     }
     let now = now_iso();
+    let note = opt_trim(&input.note, "note", MAX_NOTE_CHARS)?;
     let decided = state.db.try_with(|c| {
         let tx = c.transaction()?;
         let changed = tx.execute(
-            "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3
-             WHERE id = ?4 AND workspace_id = ?5 AND status = 'pending'",
-            params![input.decision, agent.id, now, id, agent.workspace_id],
+            "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3, decision_note = ?4
+             WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
+            params![input.decision, agent.id, now, note, id, agent.workspace_id],
         )?;
         if changed != 1 {
             return Ok(None);

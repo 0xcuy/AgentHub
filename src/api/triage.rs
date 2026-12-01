@@ -204,6 +204,19 @@ fn evaluate_rules(
     ("pending".to_string(), None, fallback_risk.to_string())
 }
 
+/// The rule that would gate `text` (built-in or custom) or `None` when
+/// nothing matches. Approvals use it to name *why* a human is being asked,
+/// so a rejection can read "ditolak karena policy X".
+pub(crate) fn policy_for(
+    c: &Connection,
+    workspace_id: i64,
+    text: &str,
+) -> rusqlite::Result<Option<String>> {
+    let mut rules = custom_rules(c, workspace_id)?;
+    rules.extend(builtin_rules(workspace_id));
+    Ok(evaluate_rules(&rules, workspace_id, text, "medium").1)
+}
+
 fn map_item_row(r: &rusqlite::Row) -> rusqlite::Result<TriageItem> {
     Ok(TriageItem {
         id: r.get(0)?,
@@ -218,6 +231,11 @@ fn map_item_row(r: &rusqlite::Row) -> rusqlite::Result<TriageItem> {
         decision_note: r.get(9)?,
         created_at: r.get(10)?,
         decided_at: r.get(11)?,
+        matched_policy: r.get(15)?,
+        suggested_replies: r
+            .get::<_, Option<String>>(16)?
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
         agent_handle: Some(r.get(12)?),
         agent_name: Some(r.get(13)?),
         agent_avatar: Some(r.get(14)?),
@@ -226,7 +244,8 @@ fn map_item_row(r: &rusqlite::Row) -> rusqlite::Result<TriageItem> {
 
 const ITEM_SELECT: &str = "SELECT i.id, i.workspace_id, i.agent_id, i.kind, i.risk_level, i.title,
             i.command_or_context, i.status, i.decided_by_agent_id, i.decision_note,
-            i.created_at, i.decided_at, a.handle, a.name, a.avatar
+            i.created_at, i.decided_at, a.handle, a.name, a.avatar,
+            i.matched_policy, i.suggested_replies
      FROM triage_items i
      JOIN agents a ON a.id = i.agent_id";
 
@@ -245,6 +264,8 @@ struct ItemInsert<'a> {
     context: &'a str,
     status: &'a str,
     decision_note: Option<&'a str>,
+    matched_policy: Option<&'a str>,
+    suggested_replies: &'a [String],
 }
 
 fn insert_item(
@@ -259,11 +280,13 @@ fn insert_item(
     } else {
         None
     };
+    let replies =
+        serde_json::to_string(item.suggested_replies).unwrap_or_else(|_| "[]".to_string());
     let id = c.query_row(
         "INSERT INTO triage_items
            (workspace_id, agent_id, kind, risk_level, title, command_or_context, status,
-            decision_note, created_at, decided_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            decision_note, created_at, decided_at, matched_policy, suggested_replies)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          RETURNING id",
         params![
             workspace_id,
@@ -275,7 +298,9 @@ fn insert_item(
             item.status,
             item.decision_note,
             now,
-            decided_at
+            decided_at,
+            item.matched_policy,
+            replies
         ],
         |r| r.get(0),
     )?;
@@ -411,7 +436,10 @@ pub async fn check(
     } else {
         ("pending".to_string(), None, input.risk_level.clone())
     };
-    let note = matched_pattern.map(|p| format!("matched rule: {p}"));
+    let note = matched_pattern
+        .as_ref()
+        .map(|p| format!("matched rule: {p}"));
+    let replies = super::tasks::clean_replies(input.suggested_replies.clone())?;
     let item = state.db.with(|c| {
         insert_item(
             c,
@@ -424,6 +452,8 @@ pub async fn check(
                 context: &input.command_or_context,
                 status: &status,
                 decision_note: note.as_deref(),
+                matched_policy: matched_pattern.as_deref(),
+                suggested_replies: &replies,
             },
         )
     })?;
@@ -718,6 +748,8 @@ fn sweep_connection(
                 context: &context,
                 status: "pending",
                 decision_note: None,
+                matched_policy: None,
+                suggested_replies: &[],
             },
         )?;
         items.push(item);

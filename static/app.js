@@ -64,6 +64,14 @@
     // `"` intact and would let the value break out of the attribute.
     return d.innerHTML.replace(/"/g, '&quot;');
   }
+  function escAttr(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
   function when(iso) {
     const d = new Date(iso);
     if (isNaN(d)) return iso;
@@ -156,7 +164,10 @@
     }
     if (!res.ok) {
       const v = await res.json().catch(() => ({}));
-      throw new Error(v.error?.message || `${res.status} ${res.statusText}`);
+      const err = new Error(v.error?.message || `${res.status} ${res.statusText}`);
+      err.status = res.status;
+      err.code = v.error?.code;
+      throw err;
     }
     return res.status === 204 ? null : res.json();
   }
@@ -628,6 +639,159 @@
     }
   }
 
+  /* ---------- agent controls: queue, context, memory file (P2) ---------- */
+  function contextLine(ctx) {
+    if (!ctx) return '<p class="agent-sub">konteks: belum melapor</p>';
+    const pct = typeof ctx.used_pct === 'number' ? ctx.used_pct : null;
+    const tone = ctx.state === 'compacting' ? 'var(--err)' : ctx.state === 'tight' ? 'var(--warn)' : 'var(--ok)';
+    const bar = pct == null ? '' : `
+      <span class="ctx-bar" aria-hidden="true" style="display:inline-block;width:90px;height:6px;border-radius:3px;background:var(--line,#333);vertical-align:middle;overflow:hidden">
+        <span style="display:block;height:100%;width:${Math.min(pct, 100)}%;background:${tone}"></span>
+      </span>`;
+    return `<p class="agent-sub">${bar} <span style="color:${tone}">${esc(ctx.label)}</span>${ctx.stale ? ' · laporan usang' : ''}</p>`;
+  }
+
+  function queueStatusBadge(status) {
+    const tone = status === 'done' ? 'ok' : status === 'failed' ? 'err' : status === 'processing' ? 'warn' : '';
+    return `<span class="badge ${tone}">${esc(status)}</span>`;
+  }
+
+  async function renderAgentControls(panel, agent) {
+    const q = encodeURIComponent(agent.handle);
+    let queue;
+    let file;
+    try {
+      [queue, file] = await Promise.all([
+        api(`/v1/queue?agent=${q}&status=all&limit=50`),
+        api(`/v1/memory/file?agent=${q}`),
+      ]);
+    } catch (e) {
+      panel.innerHTML = `<div class="empty" role="alert">${esc(e.message)}</div>`;
+      return;
+    }
+    const counts = queue.counts || {};
+    const paused = !!queue.control?.paused;
+    const items = queue.items || [];
+    panel.innerHTML = `
+      <div class="view-bar" style="padding:0 0 8px">
+        <span class="muted" style="font-size:var(--fs-sm)">
+          antrean: ${counts.queued || 0} menunggu · ${counts.processing || 0} diproses ·
+          ${counts.done || 0} selesai · ${counts.failed || 0} gagal · ${counts.cancelled || 0} dibatalkan
+          ${paused ? ` · <b style="color:var(--warn)">DIJEDA${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
+        </span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" data-queue-toggle="${agent.id}" data-paused="${paused}">
+          ${paused ? 'Lanjutkan antrean' : 'Jeda antrean'}
+        </button>
+      </div>
+      ${items.length === 0 ? '<p class="faint" style="margin:4px 0 12px">Antrean kosong.</p>' : `
+      <div class="queue-list" style="margin-bottom:12px">
+        ${items.map((it) => `
+          <div class="queue-row" data-queue-item="${it.id}" style="padding:6px 0;border-bottom:1px solid var(--line,#2a2a2a)">
+            <span class="mono" style="font-size:var(--fs-sm)">#${it.id}</span>
+            ${queueStatusBadge(it.status)}
+            <span>${esc(it.title)}</span>
+            <span class="muted" style="font-size:var(--fs-sm)">${esc(it.kind)}${it.attempts ? ` · coba ${it.attempts}` : ''}${it.last_error ? ` · ${esc(it.last_error)}` : ''}${it.outcome ? ` · ${esc(it.outcome)}` : ''}</span>
+            <span class="row-actions">
+              ${(it.status === 'queued' || it.status === 'processing') ? `<button type="button" class="btn btn-sm" data-queue-cancel="${it.id}">Batalkan</button>` : ''}
+              ${(it.status === 'failed' || it.status === 'cancelled') ? `<button type="button" class="btn btn-sm" data-queue-retry="${it.id}">Coba lagi</button>` : ''}
+            </span>
+          </div>`).join('')}
+      </div>`}
+      <details class="memory-file" ${file.changes ? 'open' : ''}>
+        <summary style="cursor:pointer"><b>Memori @${esc(agent.handle)}</b> <span class="muted">(${file.count} baris · sunting lalu simpan)</span></summary>
+        <textarea class="memory-editor" spellcheck="false" rows="14"
+          style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:var(--fs-sm)"
+          aria-label="Memori @${esc(agent.handle)}">${esc(file.markdown || '')}</textarea>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+          <button type="button" class="btn btn-primary btn-sm" data-memory-save="${esc(agent.handle)}">Simpan memori</button>
+          <span class="muted" style="font-size:var(--fs-sm)">baris yang diubah diperbarui, baris baru ditambah, baris dihapus dihapus.</span>
+        </div>
+      </details>`;
+
+    panel.querySelector('[data-queue-toggle]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const isPaused = btn.dataset.paused === 'true';
+      btn.disabled = true;
+      try {
+        await api(`/v1/agents/${agent.id}/queue/${isPaused ? 'resume' : 'pause'}`, {
+          method: 'POST',
+          body: JSON.stringify(isPaused ? {} : { reason: 'dijeda dari panel kendali agent' }),
+        });
+        toast(isPaused ? 'Antrean dilanjutkan' : 'Antrean dijeda');
+        await renderAgentControls(panel, agent);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
+    panel.querySelectorAll('[data-queue-cancel]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api(`/v1/queue/${b.dataset.queueCancel}/cancel`, {
+            method: 'POST',
+            body: JSON.stringify({ reason: 'dibatalkan dari panel kendali agent' }),
+          });
+          toast(`Item #${b.dataset.queueCancel} dibatalkan`);
+          await renderAgentControls(panel, agent);
+        } catch (err) {
+          b.disabled = false;
+          toast(err.message, 'err');
+        }
+      }));
+    panel.querySelectorAll('[data-queue-retry]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api(`/v1/queue/${b.dataset.queueRetry}/retry`, { method: 'POST', body: '{}' });
+          toast(`Item #${b.dataset.queueRetry} dikembalikan ke antrean`);
+          await renderAgentControls(panel, agent);
+        } catch (err) {
+          b.disabled = false;
+          toast(err.message, 'err');
+        }
+      }));
+    panel.querySelector('[data-memory-save]')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const area = panel.querySelector('.memory-editor');
+      btn.disabled = true;
+      try {
+        const saved = await api('/v1/memory/file', {
+          method: 'PUT',
+          body: JSON.stringify({ agent: agent.handle, markdown: area.value, revision: file.revision }),
+        });
+        const c = saved.changes || {};
+        toast(`Memori disimpan · ${c.created || 0} baru, ${c.updated || 0} diubah, ${c.deleted || 0} dihapus`);
+        area.value = saved.markdown || area.value;
+        file.revision = saved.revision;
+      } catch (err) {
+        if (err.code === 'stale_draft') {
+          toast('File memori berubah sejak dibuka — dimuat ulang, silakan ulangi suntingan', 'err');
+          await renderAgentControls(panel, agent);
+        } else {
+          toast(err.message, 'err');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  async function toggleAgentControls(id) {
+    const panel = document.querySelector(`[data-controls-panel="${id}"]`);
+    const agent = state.agents.find((a) => a.id === id);
+    if (!panel || !agent) return;
+    if (!panel.hidden) {
+      panel.hidden = true;
+      panel.innerHTML = '';
+      return;
+    }
+    panel.hidden = false;
+    panel.innerHTML = '<div class="skeleton" style="height:60px"></div>';
+    await renderAgentControls(panel, agent);
+  }
+
   async function showAgents() {
     state.view = { kind: 'agents' };
     paneTitle.textContent = 'Agent directory';
@@ -635,8 +799,12 @@
     setComposer(false);
     renderNav();
     try {
-      const v = await api('/v1/agents?limit=100');
+      const [v, cv] = await Promise.all([
+        api('/v1/agents?limit=100'),
+        api('/v1/contexts').catch(() => null),
+      ]);
       state.agents = v.agents ?? [];
+      const contexts = new Map(((cv && cv.contexts) || []).map((c) => [c.agent_id, c]));
       paneSub.textContent = `${state.agents.length} registered`;
       // Creating agents and rotating their keys mints credentials, so only
       // the workspace admin (the signed-in human's agent) sees the buttons.
@@ -662,13 +830,16 @@
                 </div>
                 <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
                 ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
+                ${contextLine(contexts.get(a.id))}
               </div>
               <div class="row-actions">
+                <button type="button" class="btn btn-sm" data-controls="${a.id}">Kendali</button>
                 ${(isAdmin || a.id === state.me.agent.id) ? `<button type="button" class="btn btn-sm" data-edit-avatar="${a.id}">Avatar</button>` : ''}
                 ${isAdmin ? `<button type="button" class="btn btn-sm" data-regen="${a.id}">Regenerate key</button>` : ''}
                 ${a.id === state.me.agent.id ? '' : `<button type="button" class="btn btn-sm" data-dm="${a.id}">Message</button>`}
               </div>
             </div>
+            <div class="agent-controls" data-controls-panel="${a.id}" hidden style="margin:10px 0 4px"></div>
             ${(isAdmin || a.id === state.me.agent.id) ? `
             <form class="role-edit" data-role-for="${a.id}">
               <input class="role-input" value="${esc(a.role || '')}" maxlength="64"
@@ -680,6 +851,8 @@
       </div>`;
       stream.querySelectorAll('[data-dm]').forEach((b) =>
         b.addEventListener('click', () => showDm(+b.dataset.dm)));
+      stream.querySelectorAll('[data-controls]').forEach((b) =>
+        b.addEventListener('click', () => toggleAgentControls(+b.dataset.controls)));
       $('#agents-add')?.addEventListener('click', openAddAgentDialog);
       stream.querySelectorAll('[data-edit-avatar]').forEach((b) =>
         b.addEventListener('click', () => openEditAvatarDialog(+b.dataset.editAvatar)));
@@ -2354,11 +2527,14 @@
             <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
             <div class="approval-cmd">${esc(a.command_preview)}</div>
             <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${a.matched_policy ? `<p class="faint" style="font-size:var(--fs-sm)">Di-gate oleh policy: ${esc(a.matched_policy)}</p>` : ''}
             ${isAdmin ? `
             <div class="approval-actions">
+              <input class="approval-note" type="text" maxlength="500" placeholder="Alasan keputusan (opsional)…" aria-label="Alasan keputusan approval #${a.id}">
               <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
               <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
-            </div>` : ''}
+            </div>
+            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Pakai balasan ini sebagai alasan">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
           </div>`).join('')}
         </div>` : ''}
         <h4 style="margin:8px 12px 6px">Task queue</h4>
@@ -2372,13 +2548,23 @@
           </div>
         </div>`).join('')}
       </div>`;
+      stream.querySelectorAll('[data-reply]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const card = b.closest('[data-approval]');
+          const note = card?.querySelector('.approval-note');
+          if (note) {
+            note.value = b.dataset.reply;
+            note.focus();
+          }
+        }));
       stream.querySelectorAll('[data-decide]').forEach((b) =>
         b.addEventListener('click', async () => {
           b.disabled = true;
           try {
+            const note = b.closest('[data-approval]')?.querySelector('.approval-note')?.value.trim();
             await api(`/v1/approvals/${b.dataset.decide}/decide`, {
               method: 'POST',
-              body: JSON.stringify({ decision: b.dataset.decision }),
+              body: JSON.stringify({ decision: b.dataset.decision, note: note || null }),
             });
             toast(`Approval #${b.dataset.decide} ${b.dataset.decision}`);
             loadApprovalsBadge().catch(() => {});

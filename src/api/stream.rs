@@ -354,6 +354,42 @@ fn wire(envelope: &Envelope, agent: &Agent, admin: bool) -> Option<Value> {
                 "correction": correction,
             })
         }
+        LiveEvent::AgentQueue {
+            workspace_id: ws,
+            agent_id: target,
+            item,
+            action,
+        } if *ws == workspace_id => {
+            if *target != agent.id && !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "agent.queue",
+                "kind": "agent.queue",
+                "workspace_id": workspace_id,
+                "agent_id": target,
+                "action": action,
+                "item": item,
+            })
+        }
+        LiveEvent::AgentContext {
+            workspace_id: ws,
+            agent_id: target,
+            context,
+        } if *ws == workspace_id => {
+            if *target != agent.id && !admin {
+                return None;
+            }
+            json!({
+                "id": id,
+                "type": "agent.context",
+                "kind": "agent.context",
+                "workspace_id": workspace_id,
+                "agent_id": target,
+                "context": context,
+            })
+        }
         _ => return None,
     };
     Some(out)

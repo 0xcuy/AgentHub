@@ -89,6 +89,21 @@ pub enum LiveEvent {
         workspace_id: i64,
         correction: serde_json::Value,
     },
+    /// Per-agent queue movement or pause/resume (workspace-scoped).
+    #[serde(rename = "agent.queue")]
+    AgentQueue {
+        workspace_id: i64,
+        agent_id: i64,
+        item: serde_json::Value,
+        action: String,
+    },
+    /// An agent reported its context window usage (workspace-scoped).
+    #[serde(rename = "agent.context")]
+    AgentContext {
+        workspace_id: i64,
+        agent_id: i64,
+        context: serde_json::Value,
+    },
 }
 
 /// One bus message: a globally unique, monotonically increasing id plus the

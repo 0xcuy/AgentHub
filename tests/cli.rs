@@ -400,9 +400,10 @@ async fn mcp_lock_file_conflict_and_release() {
         serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let lock_id = payload["lock"]["id"].as_i64().unwrap();
     assert_eq!(payload["lock"]["path_pattern"], "src/main.rs");
-    assert_eq!(
-        payload["lock"]["remaining_secs"], 1800,
-        "default TTL is 30 min"
+    let remaining = payload["lock"]["remaining_secs"].as_i64().unwrap();
+    assert!(
+        (1799..=1800).contains(&remaining),
+        "default TTL is 30 min, got {remaining}"
     );
 
     // same path again by the same agent -> refreshed lease, no error

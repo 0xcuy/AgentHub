@@ -141,6 +141,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0038_hub_connections",
         include_str!("../migrations/0038_hub_connections.sql"),
     ),
+    (
+        "0038_transparency",
+        include_str!("../migrations/0038_transparency.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -561,23 +565,40 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
-            // The compacted ledger put the later migration in the slot the
-            // handoff migration claims by name. The handoff insert must pick a
-            // free version, and reconciliation must then restore both to their
-            // canonical order instead of leaving a duplicate slot behind.
+            // Two parallel branches legitimately claim the 0038 slot, so the
+            // handoff migration is not the newest one any more. Names are
+            // authoritative: reconciliation must put every applied migration
+            // in its canonical position, giving both 0038 entries distinct
+            // versions without colliding with the handoff slot.
             let handoff_slot = MIGRATIONS
                 .iter()
                 .position(|(name, _)| *name == "0037_handoff_items")
                 .unwrap() as i64
                 + 1;
             assert_eq!(handoff_version, handoff_slot);
-            let later_version: i64 = c.query_row(
+            let canonical = |migration: &str| {
+                MIGRATIONS
+                    .iter()
+                    .position(|(name, _)| *name == migration)
+                    .unwrap() as i64
+                    + 1
+            };
+            let hub_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0038_hub_connections'",
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(later_version, MIGRATIONS.len() as i64);
-            assert_ne!(handoff_version, later_version);
+            let transparency_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0038_transparency'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(hub_version, canonical("0038_hub_connections"));
+            assert_eq!(transparency_version, canonical("0038_transparency"));
+            assert_ne!(hub_version, transparency_version);
+            assert_ne!(handoff_version, hub_version);
+            assert_ne!(handoff_version, transparency_version);
+            assert_eq!(transparency_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],
