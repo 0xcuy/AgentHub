@@ -3,6 +3,7 @@ FROM rust:1.93-slim-bookworm AS build
 WORKDIR /build
 # Dependencies first for layer caching
 COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src ./src
 COPY migrations ./migrations
 COPY static ./static
