@@ -23,7 +23,13 @@ confidence-threshold = 0.8
 
 [bans]
 # Duplicate versions of the same crate are reported but do not fail the
-# check (the tree currently carries base64 0.22.1 + 0.23.1; Dependabot
-# cleans those up over time). Flip to "deny" once the tree is deduped.
+# check. The tree currently carries four duplicates (verified with
+# `cargo-deny list` on the lockfile): base64 0.22.1 + 0.23.1 (reqwest 0.12
+# vs hyper-util 0.1), getrandom 0.2.17 + 0.4.3 (ring 0.17 vs rand 0.10),
+# syn 2.0.x + 3.0.x (tracing-attributes/windows-* vs derive crates) and
+# windows-sys 0.52.0 + 0.61.2 (ring 0.17 vs tokio/mio/errno). The two
+# ring-pinned duplicates will not disappear through ordinary Dependabot
+# bumps while ring 0.17 holds them. Flip to "deny" once the tree is
+# deduped.
 multiple-versions = "warn"
 wildcards = "allow"

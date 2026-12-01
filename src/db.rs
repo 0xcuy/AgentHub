@@ -78,6 +78,9 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0022_wake_cursors",
         include_str!("../migrations/0022_wake_cursors.sql"),
     ),
+    // No 0023: that number was consumed by a migration that was reverted
+    // before release, so the next shipped migration kept its 0024 name.
+    // Names are authoritative in schema_migration_names, not the numbers.
     (
         "0024_task_briefs_traces",
         include_str!("../migrations/0024_task_briefs_traces.sql"),

@@ -59,7 +59,10 @@
   function esc(s) {
     const d = document.createElement('div');
     d.textContent = s ?? '';
-    return d.innerHTML;
+    // Also escape double quotes: esc() is used inside double-quoted
+    // attributes (value="..."), where textContent/innerHTML alone leaves
+    // `"` intact and would let the value break out of the attribute.
+    return d.innerHTML.replace(/"/g, '&quot;');
   }
   function when(iso) {
     const d = new Date(iso);

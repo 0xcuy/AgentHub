@@ -25,23 +25,33 @@ pub async fn run_dispatcher(state: crate::state::AppState) {
     }
 }
 
+/// Ids of queued runs that are due and have somewhere to be delivered.
+/// Runs whose agent has no `webhook_url` are filtered out here so they
+/// cannot occupy the dispatcher's batch slots forever; `deliver_once`
+/// still re-checks at delivery time in case the agent's webhook was
+/// removed between selection and delivery.
+fn due_run_ids(db: &Db) -> Vec<i64> {
+    db.with(|c| {
+        let mut stmt = c.prepare(
+            "SELECT r.id FROM agent_runs r
+             JOIN agents a ON a.id = r.agent_id
+             WHERE r.status = 'queued'
+               AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?1)
+               AND a.webhook_url IS NOT NULL
+             ORDER BY r.id LIMIT 100",
+        )?;
+        stmt.query_map(params![now_iso()], |r| r.get(0))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+    })
+    .unwrap_or_default()
+}
+
 /// Claim and deliver every due run; returns the ids that were attempted.
 async fn dispatch_due(
     state: &crate::state::AppState,
     inflight: &Arc<Mutex<HashSet<i64>>>,
 ) -> usize {
-    let due: Vec<i64> = state
-        .db
-        .with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id FROM agent_runs
-                 WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-                 ORDER BY id LIMIT 100",
-            )?;
-            stmt.query_map(params![now_iso()], |r| r.get(0))
-                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        })
-        .unwrap_or_default();
+    let due: Vec<i64> = due_run_ids(&state.db);
     let mut claimed = 0;
     for run_id in due {
         if !inflight.lock().unwrap().insert(run_id) {
@@ -61,17 +71,7 @@ async fn dispatch_due(
 
 /// Run due deliveries synchronously (used by tests): returns the ids attempted.
 pub async fn process_due(db: &Db, allow_private_webhooks: bool) -> Vec<i64> {
-    let due: Vec<i64> = db
-        .with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT id FROM agent_runs
-                 WHERE status = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-                 ORDER BY id LIMIT 100",
-            )?;
-            stmt.query_map(params![now_iso()], |r| r.get(0))
-                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        })
-        .unwrap_or_default();
+    let due: Vec<i64> = due_run_ids(db);
     for run_id in due.clone() {
         deliver_once(db, run_id, allow_private_webhooks).await;
     }

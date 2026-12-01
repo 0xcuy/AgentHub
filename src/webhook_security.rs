@@ -131,14 +131,6 @@ async fn validate_webhook_url_for_delivery(
     Ok((validated, addrs))
 }
 
-/// Full validation, including the host's current DNS answers. Delivery uses
-/// this immediately before pinning the resolved addresses.
-pub async fn validate_webhook_url(raw: &str, allow_private: bool) -> Result<String, String> {
-    validate_webhook_url_for_delivery(raw, allow_private, DEFAULT_WEBHOOK_TIMEOUT)
-        .await
-        .map(|(validated, _)| validated)
-}
-
 /// Build a redirect-disabled client pinned to the validated DNS answers for
 /// this exact webhook URL. A fresh client is intentionally per-target: DNS
 /// pinning is a property of the destination, not of a shared client.

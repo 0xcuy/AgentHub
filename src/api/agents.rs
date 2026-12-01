@@ -146,7 +146,7 @@ pub async fn list(
     let agent = require_agent(&state, &headers)?;
     // Explicit projection: directory listings are readable by every workspace
     // member, so they never carry webhook configuration. Only the owning
-    // agent itself (/v1/agents/me, /v1/agents/me PUT) may see its webhook_url.
+    // agent itself (/v1/agents/me, PATCH /v1/agents/me) may see its webhook_url.
     // `status` is the derived live heartbeat (stored value while fresh,
     // 'offline' once last_seen_at goes stale), powering the /app status board.
     let agents = state.db.with(|c| {

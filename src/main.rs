@@ -99,17 +99,10 @@ async fn main() {
     .expect("server error");
 }
 
-/// The full application: the library router plus the trust pages, the data
-/// export route and the session-cookie bridge. Kept as a function so tests
+/// The full application: the library router plus the trust pages and the
+/// session-cookie bridge. Kept as a function so tests
 /// exercise exactly what `main` serves.
 fn build_app(state: aghub::state::AppState) -> Router {
-    let export = Router::new()
-        .route("/v1/me/export", get(api::agents::export))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            aghub::ratelimit::middleware,
-        ))
-        .with_state(state.clone());
     let pages = Router::new()
         .route("/tos.html", get(tos_page))
         .route("/privacy.html", get(privacy_page))
@@ -122,7 +115,6 @@ fn build_app(state: aghub::state::AppState) -> Router {
         .route("/robots.txt", get(aghub::ui::robots_txt))
         .route("/sitemap.xml", get(aghub::ui::sitemap_xml));
     api::build_router(state.clone())
-        .merge(export)
         .merge(pages)
         // Everything unmatched: branded 404 for browsers, JSON for the API.
         .fallback(aghub::ui::not_found)
