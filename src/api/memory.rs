@@ -1,6 +1,7 @@
 use super::{extract_id, require_agent};
 use crate::embeddings::{blob_to_vec, cosine, vec_to_blob};
 use crate::error::ApiError;
+use crate::memory_file;
 use crate::models::{
     now_iso, valid_memory_kind, valid_memory_scope, CreateMemory, Memory, MemoryQuery,
 };
@@ -13,6 +14,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::OptionalExtension;
 
 const MAX_CONTENT_CHARS: usize = 100_000;
+const MAX_MEMORY_FILE_ENTRIES: usize = 1_000;
 const MAX_TAGS: usize = 32;
 const MAX_TAG_CHARS: usize = 128;
 const FTS_CANDIDATES: i64 = 200;
@@ -537,4 +539,245 @@ pub async fn delete(
         return Err(ApiError::not_found("memory not found"));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct FileQuery {
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileEdit {
+    #[serde(default)]
+    pub agent: Option<String>,
+    pub markdown: String,
+}
+
+fn entries_of(state: &AppState, agent_id: i64) -> Result<Vec<memory_file::FileEntry>, ApiError> {
+    let rows = state.db.with(|c| {
+        let mut stmt = c.prepare(
+            "SELECT id, kind, content, tags FROM memories \
+             WHERE agent_id = ?1 AND scope = 'private' ORDER BY id ASC",
+        )?;
+        let rows = stmt
+            .query_map([agent_id], |r| {
+                let tags_raw: String = r.get(3)?;
+                Ok(memory_file::FileEntry {
+                    id: Some(r.get(0)?),
+                    kind: r.get(1)?,
+                    content: r.get(2)?,
+                    tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<Vec<memory_file::FileEntry>, rusqlite::Error>(rows)
+    })?;
+    Ok(rows)
+}
+
+fn file_response(target_handle: &str, entries: Vec<memory_file::FileEntry>) -> serde_json::Value {
+    let markdown = memory_file::render(target_handle, &entries);
+    serde_json::json!({
+        "agent": target_handle,
+        "markdown": markdown,
+        "count": entries.len(),
+        "entries": entries,
+    })
+}
+
+/// GET /v1/memory/file — one agent's memory as a Markdown file.
+pub async fn get_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<FileQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let caller = require_agent(&state, &headers)?;
+    let target = match query
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        Some(handle) => super::agent_by_handle(&state, caller.workspace_id, handle)?,
+        None => caller.clone(),
+    };
+    if target.id != caller.id && !super::agents::is_workspace_admin(&state, &caller)? {
+        return Err(ApiError::forbidden_msg(
+            "only the agent itself or the workspace admin can read this memory file",
+        ));
+    }
+    Ok(Json(file_response(
+        &target.handle,
+        entries_of(&state, target.id)?,
+    )))
+}
+
+/// PUT /v1/memory/file — apply a human's edit of that Markdown file.
+///
+/// Unchanged lines are left alone, changed lines update in place, new lines
+/// become new memories and removed lines are deleted. The response is the
+/// canonical file after the edit.
+pub async fn put_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<FileEdit>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let caller = require_agent(&state, &headers)?;
+    let target = match input
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        Some(handle) => super::agent_by_handle(&state, caller.workspace_id, handle)?,
+        None => caller.clone(),
+    };
+    if target.id != caller.id && !super::agents::is_workspace_admin(&state, &caller)? {
+        return Err(ApiError::forbidden_msg(
+            "only the agent itself or the workspace admin can edit this memory file",
+        ));
+    }
+    let parsed = memory_file::parse(&input.markdown).map_err(ApiError::bad_request)?;
+    if parsed.len() > MAX_MEMORY_FILE_ENTRIES {
+        return Err(ApiError::bad_request(format!(
+            "memory file holds at most {MAX_MEMORY_FILE_ENTRIES} entries"
+        )));
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    for entry in &parsed {
+        if entry.content.chars().count() > MAX_CONTENT_CHARS {
+            return Err(ApiError::bad_request("a memory line is too long"));
+        }
+        if entry.tags.len() > MAX_TAGS
+            || entry.tags.iter().any(|t| t.chars().count() > MAX_TAG_CHARS)
+        {
+            return Err(ApiError::bad_request(
+                "too many tags, or a tag is too long (max 32 tags of 128 chars)",
+            ));
+        }
+        if let Some(id) = entry.id {
+            if !seen_ids.insert(id) {
+                return Err(ApiError::bad_request(format!(
+                    "memory id {id} appears twice in the file"
+                )));
+            }
+        }
+    }
+
+    let cap = state.memory_cap as i64;
+    let counts = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let existing: Vec<(i64, String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, kind, content, tags FROM memories \
+                 WHERE agent_id = ?1 AND scope = 'private' ORDER BY id ASC",
+            )?;
+            let rows = stmt
+                .query_map([target.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let existing_ids: std::collections::HashSet<i64> =
+            existing.iter().map(|(id, _, _, _)| *id).collect();
+        for entry in &parsed {
+            if let Some(id) = entry.id {
+                if !existing_ids.contains(&id) {
+                    return Err(ApiError::bad_request(format!(
+                        "memory id {id} does not belong to @{}",
+                        target.handle
+                    )));
+                }
+            }
+        }
+        let kept: std::collections::HashSet<i64> =
+            parsed.iter().filter_map(|entry| entry.id).collect();
+        let deleted: Vec<i64> = existing_ids.difference(&kept).copied().collect();
+        let created = parsed.iter().filter(|entry| entry.id.is_none()).count();
+        if existing_ids.len() as i64 - deleted.len() as i64 + created as i64 > cap {
+            return Err(ApiError::with_code(
+                StatusCode::FORBIDDEN,
+                "memory_cap_reached",
+                format!("memory cap reached ({cap} memories per agent)"),
+            ));
+        }
+
+        let mut created_count = 0usize;
+        let mut updated_count = 0usize;
+        for entry in &parsed {
+            let tags_json = serde_json::to_string(&entry.tags).unwrap_or_else(|_| "[]".into());
+            match entry.id {
+                Some(id) => {
+                    let current = existing
+                        .iter()
+                        .find(|(row_id, _, _, _)| *row_id == id)
+                        .expect("id validated above");
+                    if current.1 == entry.kind
+                        && current.2 == entry.content
+                        && serde_json::from_str::<Vec<String>>(&current.3).unwrap_or_default()
+                            == entry.tags
+                    {
+                        continue;
+                    }
+                    tx.execute(
+                        "UPDATE memories SET kind = ?2, content = ?3, tags = ?4 WHERE id = ?1",
+                        rusqlite::params![id, entry.kind, entry.content, tags_json],
+                    )?;
+                    tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", [id])?;
+                    tx.execute(
+                        "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
+                        rusqlite::params![entry.content, id],
+                    )?;
+                    tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", [id])?;
+                    updated_count += 1;
+                }
+                None => {
+                    let now = now_iso();
+                    let new_id: i64 = tx.query_row(
+                        "INSERT INTO memories
+                           (agent_id, scope, channel_id, kind, content, tags, created_at)
+                         VALUES (?1, 'private', NULL, ?2, ?3, ?4, ?5) RETURNING id",
+                        rusqlite::params![target.id, entry.kind, entry.content, tags_json, now],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute(
+                        "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
+                        rusqlite::params![entry.content, new_id],
+                    )?;
+                    created_count += 1;
+                }
+            }
+        }
+        for id in &deleted {
+            tx.execute("DELETE FROM memories_fts WHERE memory_id = ?1", [id])?;
+            tx.execute("DELETE FROM memories WHERE id = ?1", [id])?;
+        }
+        super::ledger::append_ledger_event_conn(
+            &tx,
+            &state.ledger_key,
+            caller.workspace_id,
+            "memory.file_edited",
+            Some(caller.id),
+            Some("agent"),
+            Some(&target.handle),
+            serde_json::json!({
+                "created": created_count,
+                "updated": updated_count,
+                "deleted": deleted.len(),
+            }),
+        )?;
+        tx.commit()?;
+        Ok(serde_json::json!({
+            "created": created_count,
+            "updated": updated_count,
+            "deleted": deleted.len(),
+        }))
+    })?;
+    let entries = entries_of(&state, target.id)?;
+    let mut body = file_response(&target.handle, entries);
+    body["changes"] = counts;
+    Ok(Json(body))
 }

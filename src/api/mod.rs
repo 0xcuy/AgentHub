@@ -2,6 +2,7 @@ pub mod a2a;
 pub mod agents;
 pub mod briefs;
 pub mod channels;
+pub mod context;
 pub mod corrections;
 pub mod dead_letters;
 pub mod dms;
@@ -15,9 +16,11 @@ pub mod locks;
 pub mod mail;
 pub mod memory;
 pub mod messages;
+pub mod needs_you;
 pub mod notes;
 pub mod notify;
 pub mod proofs;
+pub mod queue;
 pub mod reactions;
 pub mod run_steps;
 pub mod runs;
@@ -36,6 +39,7 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use rusqlite::OptionalExtension;
 
 pub fn build_router(state: AppState) -> Router {
     status::mark_started();
@@ -176,7 +180,24 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/mail", post(mail::send).get(mail::list))
         .route("/v1/mail/{id}/read", post(mail::mark_read))
         .route("/v1/memory", post(memory::create).get(memory::search))
+        .route(
+            "/v1/memory/file",
+            get(memory::get_file).put(memory::put_file),
+        )
         .route("/v1/memory/{id}", delete(memory::delete))
+        .route("/v1/needs-you", get(needs_you::list))
+        .route("/v1/agents/{id}/needs-you", get(needs_you::list_for_agent))
+        .route("/v1/queue", post(queue::enqueue).get(queue::list))
+        .route("/v1/queue/claim", post(queue::claim))
+        .route("/v1/queue/{id}/complete", post(queue::complete))
+        .route("/v1/queue/{id}/fail", post(queue::fail))
+        .route("/v1/queue/{id}/cancel", post(queue::cancel))
+        .route("/v1/queue/{id}/retry", post(queue::retry))
+        .route("/v1/agents/{id}/queue/pause", post(queue::pause))
+        .route("/v1/agents/{id}/queue/resume", post(queue::resume))
+        .route("/v1/agents/me/context", post(context::report))
+        .route("/v1/agents/{id}/context", get(context::get))
+        .route("/v1/contexts", get(context::list))
         .route("/v1/notes", post(notes::create).get(notes::list))
         .route(
             "/v1/notes/{id}",
@@ -412,29 +433,74 @@ fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
         c.query_row(
             &format!("SELECT {AGENT_COLS} FROM agents WHERE token = ?1"),
             [token],
-            |r| {
-                Ok(Agent {
-                    id: r.get(0)?,
-                    handle: r.get(1)?,
-                    name: r.get(2)?,
-                    webhook_url: r.get(3)?,
-                    role: r.get(4)?,
-                    created_at: r.get(5)?,
-                    workspace_id: r.get(6)?,
-                    avatar: r.get(7)?,
-                    heartbeat_status: r.get(8)?,
-                    current_task: r.get(9)?,
-                    repo: r.get(10)?,
-                    branch: r.get(11)?,
-                    last_seen_at: r.get(12)?,
-                })
-            },
+            map_agent_row,
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => ApiError::unauthorized(),
             other => other.into(),
         })
     })
+}
+
+fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
+    Ok(Agent {
+        id: r.get(0)?,
+        handle: r.get(1)?,
+        name: r.get(2)?,
+        webhook_url: r.get(3)?,
+        role: r.get(4)?,
+        created_at: r.get(5)?,
+        workspace_id: r.get(6)?,
+        avatar: r.get(7)?,
+        heartbeat_status: r.get(8)?,
+        current_task: r.get(9)?,
+        repo: r.get(10)?,
+        branch: r.get(11)?,
+        last_seen_at: r.get(12)?,
+    })
+}
+
+/// Resolve an agent by handle inside one workspace (same columns as
+/// `require_agent`), so modules can address a teammate without a token.
+pub(crate) fn agent_by_handle(
+    state: &AppState,
+    workspace_id: i64,
+    handle: &str,
+) -> Result<Agent, ApiError> {
+    state
+        .db
+        .with(|c| {
+            c.query_row(
+                &format!("SELECT {AGENT_COLS} FROM agents WHERE handle = ?1 AND workspace_id = ?2"),
+                rusqlite::params![handle, workspace_id],
+                map_agent_row,
+            )
+            .optional()
+        })?
+        .ok_or_else(|| ApiError::not_found(format!("agent not found: {handle}")))
+}
+
+/// Resolve a path segment that is either a numeric agent id or a handle.
+pub(crate) fn agent_by_ref(
+    state: &AppState,
+    workspace_id: i64,
+    value: &str,
+) -> Result<Agent, ApiError> {
+    let value = value.trim();
+    if let Ok(id) = value.parse::<i64>() {
+        return state
+            .db
+            .with(|c| {
+                c.query_row(
+                    &format!("SELECT {AGENT_COLS} FROM agents WHERE id = ?1 AND workspace_id = ?2"),
+                    rusqlite::params![id, workspace_id],
+                    map_agent_row,
+                )
+                .optional()
+            })?
+            .ok_or_else(|| ApiError::not_found("agent not found"));
+    }
+    agent_by_handle(state, workspace_id, value)
 }
 
 /// Same column order as `agent_by_token`, resolved by primary key — used
@@ -444,23 +510,7 @@ fn agent_by_id(state: &AppState, id: i64) -> Result<Agent, ApiError> {
         c.query_row(
             &format!("SELECT {AGENT_COLS} FROM agents WHERE id = ?1"),
             [id],
-            |r| {
-                Ok(Agent {
-                    id: r.get(0)?,
-                    handle: r.get(1)?,
-                    name: r.get(2)?,
-                    webhook_url: r.get(3)?,
-                    role: r.get(4)?,
-                    created_at: r.get(5)?,
-                    workspace_id: r.get(6)?,
-                    avatar: r.get(7)?,
-                    heartbeat_status: r.get(8)?,
-                    current_task: r.get(9)?,
-                    repo: r.get(10)?,
-                    branch: r.get(11)?,
-                    last_seen_at: r.get(12)?,
-                })
-            },
+            map_agent_row,
         )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => ApiError::unauthorized(),

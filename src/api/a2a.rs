@@ -703,6 +703,11 @@ fn map_triage_item_row(r: &rusqlite::Row) -> rusqlite::Result<TriageItem> {
         decision_note: r.get(9)?,
         created_at: r.get(10)?,
         decided_at: r.get(11)?,
+        matched_policy: r.get(15)?,
+        suggested_replies: r
+            .get::<_, Option<String>>(16)?
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
         agent_handle: Some(r.get(12)?),
         agent_name: Some(r.get(13)?),
         agent_avatar: Some(r.get(14)?),
@@ -713,7 +718,8 @@ fn triage_item_by_id(c: &Connection, workspace_id: i64, id: i64) -> rusqlite::Re
     c.query_row(
         "SELECT i.id, i.workspace_id, i.agent_id, i.kind, i.risk_level, i.title,
                 i.command_or_context, i.status, i.decided_by_agent_id, i.decision_note,
-                i.created_at, i.decided_at, a.handle, a.name, a.avatar
+                i.created_at, i.decided_at, a.handle, a.name, a.avatar,
+                i.matched_policy, i.suggested_replies
          FROM triage_items i JOIN agents a ON a.id = i.agent_id
          WHERE i.id = ?1 AND i.workspace_id = ?2",
         params![id, workspace_id],

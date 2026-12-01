@@ -409,6 +409,10 @@ pub struct TriageItem {
     pub decision_note: Option<String>,
     pub created_at: String,
     pub decided_at: Option<String>,
+    /// The rule that matched (built-in or custom), e.g. "rm -rf".
+    pub matched_policy: Option<String>,
+    /// Replies the agent suggests so the human can answer in one tap.
+    pub suggested_replies: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_handle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,6 +433,9 @@ pub struct TriageCheck {
     pub title: String,
     pub command_or_context: String,
     pub risk_level: String,
+    /// Replies the agent suggests so the human can answer in one tap.
+    #[serde(default)]
+    pub suggested_replies: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]

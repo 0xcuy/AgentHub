@@ -244,18 +244,20 @@
     refreshInFlight = (async () => {
       try {
         const identity = await ensureMe();
-        const [queue, watchdog, rules] = await Promise.all([
+        const [queue, watchdog, rules, needs] = await Promise.all([
           fetchQueue('all'),
           api('/v1/watchdog/agents'),
           api('/v1/triage/rules'),
+          api('/v1/needs-you?limit=50').catch(() => null),
         ]);
-        updateBadge(queue.pending_count ?? 0);
+        updateBadge(needs ? needs.total ?? 0 : queue.pending_count ?? 0);
         if (!viewOpen) return;
         render({
           admin: !!identity.is_workspace_admin,
           items: queue.items || [],
           watchdog: watchdog.agents || [],
           rules: rules.rules || [],
+          needs: needs || { total: queue.pending_count ?? 0, items: [], counts: {} },
         });
       } catch (err) {
         if (showErrors && viewOpen) {
@@ -365,6 +367,136 @@
     } else {
       const list = el('div', 'triage-list');
       pending.forEach((item, i) => list.appendChild(pendingCard(item, admin, i)));
+      sec.appendChild(list);
+    }
+    root.appendChild(sec);
+  }
+
+  const SOURCE_LABELS = {
+    approval: 'Persetujuan',
+    triage: 'Triage',
+    queue_stuck: 'Antrean macet',
+  };
+
+  function sourceLabel(source) {
+    return SOURCE_LABELS[source] || source;
+  }
+
+  /// Fill the decision body from the shared note field: approvals take
+  /// `note`, triage takes `decision_note`, queue actions take `reason`.
+  function withNote(action, note) {
+    const body = Object.assign({}, action.body || {});
+    if (!note) return body;
+    if ('decision' in body) body.note = note;
+    else if ('status' in body) body.decision_note = note;
+    else body.reason = note;
+    return body;
+  }
+
+  async function runNeedsAction(item, action, note, btn) {
+    btn.disabled = true;
+    try {
+      await api(action.path, {
+        method: action.method || 'POST',
+        body: JSON.stringify(withNote(action, note)),
+      });
+      toast(`${action.label} · ${sourceLabel(item.source)} #${item.id}`);
+      await refreshBadge();
+      await refreshAll(false);
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message, 'err');
+    }
+  }
+
+  function needsCard(item, admin, index) {
+    const card = el('article', `triage-card risk-${item.risk || 'low'} enter`);
+    card.style.setProperty('--d', `${Math.min(index, 6) * 24}ms`);
+    card.dataset.needs = `${item.source}-${item.id}`;
+
+    const top = el('div', 'triage-card-top');
+    const agentBox = el('div', 'triage-agent');
+    agentBox.appendChild(avatarNode(item.agent || 'agent'));
+    const who = el('div', 'triage-who');
+    who.append(el('b', null, sourceLabel(item.source)));
+    who.append(el('span', null, `@${item.agent || 'unknown'} · ${when(item.created_at)}`));
+    agentBox.appendChild(who);
+    const badges = el('div', 'triage-badges');
+    badges.appendChild(badge(item.source === 'queue_stuck' ? 'STUCK' : (item.source || '').toUpperCase(),
+      item.source === 'queue_stuck' ? 'stale' : 'pending'));
+    badges.appendChild(riskBadge({ risk_level: item.risk }));
+    top.append(agentBox, badges);
+    card.appendChild(top);
+
+    card.appendChild(el('h4', null, item.title || 'Needs a decision'));
+    const cmd = el('pre', 'triage-cmd');
+    cmd.textContent = item.summary || '(no command or context supplied)'; // XSS-safe by construction
+    card.appendChild(cmd);
+
+    if (item.policy) {
+      const why = el('p', 'faint');
+      why.textContent = `Di-gate oleh policy: ${item.policy}`;
+      card.appendChild(why);
+    }
+
+    if (!admin) {
+      card.appendChild(el('p', 'faint', 'Only the workspace owner can approve, reject, or nudge this item.'));
+      return card;
+    }
+
+    const input = el('input', 'triage-note-input');
+    input.type = 'text';
+    input.maxLength = 1000;
+    input.placeholder = 'Short note for the agent (optional)…';
+    input.setAttribute('aria-label', 'Decision note');
+    card.appendChild(input);
+
+    const replies = item.suggested_replies || [];
+    if (replies.length) {
+      const chips = el('div', 'triage-actions');
+      replies.forEach((reply) => {
+        const chip = el('button', 'btn btn-sm', reply);
+        chip.type = 'button';
+        chip.title = 'Use this suggested reply as your note';
+        chip.addEventListener('click', () => {
+          input.value = reply;
+          input.focus();
+        });
+        chips.appendChild(chip);
+      });
+      card.appendChild(chips);
+    }
+
+    const actions = el('div', 'triage-actions');
+    (item.actions || []).forEach((action) => {
+      const positive = action.body?.decision === 'approved' || action.body?.status === 'approved'
+        || action.body?.status === 'nudged';
+      const btn = el('button', `btn ${positive ? 'btn-primary ' : ''}btn-sm`, action.label);
+      btn.type = 'button';
+      btn.addEventListener('click', () => runNeedsAction(item, action, input.value.trim(), btn));
+      actions.appendChild(btn);
+    });
+    if (actions.children.length) card.appendChild(actions);
+    return card;
+  }
+
+  function renderNeedsYou(root, needs, admin) {
+    const items = needs?.items || [];
+    const counts = needs?.counts || {};
+    const total = needs?.total ?? items.length;
+    const parts = [];
+    if (counts.approvals) parts.push(`${counts.approvals} persetujuan`);
+    if (counts.triage) parts.push(`${counts.triage} triage`);
+    if (counts.stuck) parts.push(`${counts.stuck} antrean macet`);
+    const sec = section('Semua yang menunggu kamu', `${total} menunggu${parts.length ? ` · ${parts.join(' · ')}` : ''}`);
+    if (!items.length) {
+      const empty = el('div', 'triage-empty');
+      empty.append(el('b', null, 'Nothing needs you right now'));
+      empty.append(el('span', null, 'Approvals, triage items and stuck agent work appear here as they happen.'));
+      sec.appendChild(empty);
+    } else {
+      const list = el('div', 'triage-list');
+      items.forEach((item, i) => list.appendChild(needsCard(item, admin, i)));
       sec.appendChild(list);
     }
     root.appendChild(sec);
@@ -543,14 +675,14 @@
     const hero = el('div', 'triage-hero');
     const copy = el('div');
     copy.append(el('h2', null, 'Needs You'));
-    copy.append(el('p', null, 'Only high-risk decisions and stuck agents interrupt you. Safe commands are auto-approved and audited.'));
+    copy.append(el('p', null, 'One queue for everything waiting on you: approvals, triage items and stuck agent work — each with the policy that raised it and the replies the agent suggests. Safe commands are auto-approved and audited.'));
     const refresh = el('button', 'btn', 'Refresh');
     refresh.type = 'button';
     refresh.addEventListener('click', () => refreshAll(true));
     hero.append(copy, refresh);
     root.appendChild(hero);
 
-    renderPending(root, data.items, data.admin);
+    renderNeedsYou(root, data.needs, data.admin);
     renderWatchdog(root, data.watchdog);
     renderRulesAndAudit(root, data.rules, data.items, data.admin);
     stream.appendChild(root);

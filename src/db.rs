@@ -134,6 +134,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0037_handoff_items",
         include_str!("../migrations/0037_handoff_items.sql"),
     ),
+    (
+        "0038_transparency",
+        include_str!("../migrations/0038_transparency.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -554,7 +558,16 @@ mod tests {
                 [],
                 |r| r.get(0),
             )?;
-            assert_eq!(handoff_version, MIGRATIONS.len() as i64);
+            // 0037 is not the newest migration any more: it is replayed into
+            // its canonical slot (len - 1) and the migration after it (0038)
+            // shifts one slot down.
+            assert_eq!(handoff_version, MIGRATIONS.len() as i64 - 1);
+            let follower_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0038_transparency'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(follower_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],

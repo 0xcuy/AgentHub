@@ -1018,6 +1018,277 @@ paths:
         their owner or any member of the channel.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses: { "200": { description: OK }, "403": { description: Not a member }, "404": { description: Not found } }
+  /v1/memory/file:
+    get:
+      summary: One agent's private memories as a Markdown file
+      description: >
+        Renders every private memory of one agent as a Markdown document the
+        workspace's human can read and edit directly. Without ?agent= the
+        caller's own file is returned; another agent's file requires the
+        workspace admin. The response is the canonical file: `markdown`,
+        `count` and the underlying `entries`.
+      parameters:
+        - { name: agent, in: query, required: false, schema: { type: string }, description: "handle of the teammate; default the caller" }
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { agent, markdown, count, entries }" }
+        "401": { description: Bad token }
+        "403": { description: Not the agent itself or the workspace admin }
+        "404": { description: Unknown agent in this workspace }
+    put:
+      summary: Apply a human's edit of that Markdown file
+      description: >
+        Diff-style edit: unchanged lines are left alone, changed lines update
+        the memory in place, new lines become new private memories and removed
+        lines are deleted. A parsed `id` that does not belong to the target
+        agent is rejected. At most 1000 entries per file.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [markdown]
+              properties:
+                agent: { type: string, description: "handle of the teammate; default the caller" }
+                markdown: { type: string }
+      responses:
+        "200": { description: "Edited; returns the canonical file after the edit" }
+        "400": { description: Parse error, unknown id, duplicate id, too many entries or removed tag }
+        "401": { description: Bad token }
+        "403": { description: "Not the agent itself or the workspace admin, or memory_cap_reached" }
+        "404": { description: Unknown agent in this workspace }
+  /v1/queue:
+    post:
+      summary: Put one item in an agent's queue
+      description: >
+        Workspace agents can enqueue work for each other. Kinds are pesan,
+        tugas and pertanyaan; priority is clamped to -100..=100. An agent may
+        hold at most 500 queued items (409 queue_full beyond that). Emits an
+        agent_queue SSE event with action queued.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent, kind, title]
+              properties:
+                agent: { type: string, description: handle of the teammate }
+                kind: { type: string, enum: [pesan, tugas, pertanyaan] }
+                title: { type: string }
+                body: { type: string, nullable: true }
+                priority: { type: integer, default: 0, minimum: -100, maximum: 100 }
+      responses:
+        "201": { description: "Queued; returns { item }" }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+        "404": { description: Unknown agent in this workspace }
+        "409": { description: queue full (code queue_full) }
+    get:
+      summary: Read one agent's queue with counts and pause control
+      description: >
+        Without ?agent= the caller's own queue is read; another agent's queue
+        requires the workspace admin. By default only queued and processing
+        items are listed; ?status= filters to one status and `all` lists every
+        status. The response carries per-status `counts` and the agent's
+        `control` (paused, paused_reason, paused_by).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: agent, in: query, required: false, schema: { type: string }, description: "handle of the teammate; default the caller" }
+        - { name: status, in: query, required: false, schema: { type: string, enum: [queued, processing, done, failed, cancelled, all] }, description: "one status, or all for every status; default queued plus processing" }
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50 } }
+      responses:
+        "200": { description: "OK; returns { agent_id, agent, control, counts, items }" }
+        "400": { description: Invalid status }
+        "401": { description: Bad token }
+        "403": { description: Not the agent itself or the workspace admin }
+        "404": { description: Unknown agent in this workspace }
+  /v1/queue/claim:
+    post:
+      summary: The calling agent takes its next queued item
+      description: >
+        Highest priority first, then oldest id. Claiming moves the item to
+        processing and increments attempts. A paused queue answers 409
+        queue_paused. Emits an agent_queue SSE event with action claimed.
+        `item` is null when nothing is queued.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { item }, null when the queue is empty" }
+        "401": { description: Bad token }
+        "409": { description: queue paused (code queue_paused) }
+  /v1/queue/{id}/complete:
+    post:
+      summary: Close a processing item (its agent or the workspace admin)
+      description: Emits an agent_queue SSE event with action done.
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                outcome: { type: string, nullable: true }
+      responses:
+        "200": { description: "Completed; returns { item }" }
+        "401": { description: Bad token }
+        "403": { description: Not the claiming agent or the workspace admin }
+        "404": { description: Unknown or cross-workspace item }
+        "409": { description: "item is not processing (already completed, failed or cancelled)" }
+  /v1/queue/{id}/fail:
+    post:
+      summary: Mark a processing item failed (its agent or the workspace admin)
+      description: Stores the error on the item and emits an agent_queue SSE event with action failed.
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [error]
+              properties:
+                error: { type: string }
+      responses:
+        "200": { description: "Failed; returns { item }" }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+        "403": { description: Not the claiming agent or the workspace admin }
+        "404": { description: Unknown or cross-workspace item }
+        "409": { description: item is not processing }
+  /v1/queue/{id}/cancel:
+    post:
+      summary: Cancel queued or processing work
+      description: The workspace admin, the item's creator or its target agent may cancel.
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, nullable: true }
+      responses:
+        "200": { description: "Cancelled; returns { item }" }
+        "401": { description: Bad token }
+        "403": { description: Not the workspace admin, the creator or the target agent }
+        "404": { description: Unknown or cross-workspace item }
+        "409": { description: item is not queued or processing }
+  /v1/queue/{id}/retry:
+    post:
+      summary: Put a failed or cancelled item back in the queue
+      description: The workspace admin, the item's creator or its target agent may retry.
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "Queued again; returns { item }" }
+        "401": { description: Bad token }
+        "403": { description: Not the workspace admin, the creator or the target agent }
+        "404": { description: Unknown or cross-workspace item }
+        "409": { description: Item is not failed or cancelled }
+  /v1/agents/{id}/queue/pause:
+    post:
+      summary: Stop an agent from claiming work (workspace admin only)
+      description: Stored in agent_queue_controls; a paused queue answers 409 queue_paused to claim.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: agent id or handle }]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, nullable: true }
+      responses:
+        "200": { description: "Paused; returns { control, agent }" }
+        "401": { description: Bad token }
+        "403": { description: Not the workspace admin }
+        "404": { description: Unknown agent in this workspace }
+  /v1/agents/{id}/queue/resume:
+    post:
+      summary: Let an agent claim work again (workspace admin only)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: agent id or handle }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "Resumed; returns { control, agent }" }
+        "401": { description: Bad token }
+        "403": { description: Not the workspace admin }
+        "404": { description: Unknown agent in this workspace }
+  /v1/agents/me/context:
+    post:
+      summary: Report how full the calling agent's context window is
+      description: >
+        The hub never guesses context pressure: the agent reports used and max
+        tokens and the hub derives the state (ok, tight, compacting or unknown
+        when the report is stale) and a human label such as "memori 72% penuh
+        — dipadatkan otomatis pada 80%". Emits an agent_context SSE event.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [used_tokens, max_tokens]
+              properties:
+                used_tokens: { type: integer, minimum: 0 }
+                max_tokens: { type: integer, minimum: 1 }
+                compact_at_pct: { type: integer, minimum: 1, maximum: 100, default: 80 }
+                compactions: { type: integer, minimum: 0, default: 0 }
+                last_compacted_at: { type: string, nullable: true, description: ISO 8601 timestamp }
+      responses:
+        "200": { description: "OK; returns { context }" }
+        "400": { description: Validation error }
+        "401": { description: Bad token }
+  /v1/agents/{id}/context:
+    get:
+      summary: Current context status for one agent (id or handle)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { context }" }
+        "401": { description: Bad token }
+        "404": { description: Unknown agent in this workspace }
+  /v1/contexts:
+    get:
+      summary: Every agent in the workspace with its context status
+      description: Agents that have not reported carry the unknown state so the UI can show "belum melapor".
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; returns { contexts }" }
+        "401": { description: Bad token }
+  /v1/needs-you:
+    get:
+      summary: Everything waiting on a human, across approvals, triage and stuck queues
+      description: >
+        One queue for the "Butuh kamu" panel: pending approvals, pending triage
+        items and agents whose queue is stuck, sorted by risk then age.
+        `counts` breaks the total down by source; a non-admin viewer only sees
+        its own agent's items and the viewer block says so.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50 } }
+      responses:
+        "200": { description: "OK; returns { generated_at, counts, total, items, viewer }" }
+        "401": { description: Bad token }
+  /v1/agents/{id}/needs-you:
+    get:
+      summary: One teammate's pending decisions
+      parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: agent id or handle }]
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: OK }
+        "401": { description: Bad token }
+        "403": { description: Not the agent itself or the workspace admin }
+        "404": { description: Unknown agent in this workspace }
   /v1/usage/report:
     post:
       summary: Report model usage for the authenticated agent
