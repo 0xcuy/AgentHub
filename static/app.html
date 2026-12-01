@@ -339,6 +339,38 @@
   .msg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
   .msg-bar .reactions, .msg-bar .msg-actions { margin-top: 0; }
 
+  /* ---- onboarding P1: progressive disclosure + first-run card ---- */
+  body[data-mode="simple"] #nav [data-advanced] { display: none; }
+  .start-card {
+    margin: var(--sp-3) var(--sp-4) 0; padding: var(--sp-3) var(--sp-4);
+    border: 1px solid rgba(139, 123, 255, .28); border-radius: var(--r-lg);
+    background: linear-gradient(140deg, rgba(139, 123, 255, .12), rgba(94, 234, 212, .06)), rgba(5, 6, 12, .5);
+    display: grid; gap: var(--sp-2);
+  }
+  .start-card .sc-head { display: flex; align-items: center; gap: var(--sp-2); }
+  .start-card .sc-head b { color: var(--heading); font-family: var(--display); font-size: var(--fs-md); }
+  .start-card .sc-head .btn { margin-left: auto; }
+  .start-card ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .start-card li { display: flex; gap: 8px; align-items: baseline; color: var(--muted); font-size: var(--fs-sm); }
+  .start-card li .tick { color: var(--faint); font-weight: 700; }
+  .start-card li.done { color: var(--faint); }
+  .start-card li.done .tick { color: var(--mint); }
+  .start-card li.done .sc-text { text-decoration: line-through; }
+  .start-card a, .start-card .link { color: var(--accent-strong); text-decoration: none; font-weight: 600; }
+  /* add-agent wizard tabs */
+  .aa-tabs { display: flex; gap: 6px; margin-bottom: var(--sp-3); }
+  .aa-tab { flex: 1; min-height: 34px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255, 255, 255, .03); color: var(--muted); font-weight: 650; cursor: pointer; }
+  .aa-tab[aria-selected="true"] { color: #07111d; background: var(--grad); border-color: transparent; }
+  .tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-height: 46vh; overflow: auto; }
+  .tpl-card { text-align: left; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--border); background: rgba(255, 255, 255, .03); color: var(--text); cursor: pointer; display: grid; gap: 3px; }
+  .tpl-card:hover, .tpl-card:focus-visible { border-color: var(--accent); }
+  .tpl-card .t-icon { font-size: 18px; }
+  .tpl-card b { color: var(--heading); font-size: var(--fs-sm); }
+  .tpl-card small { color: var(--muted); font-size: var(--fs-xs); line-height: 1.35; }
+  .aa-desc { display: grid; gap: 8px; }
+  .aa-desc textarea { min-height: 84px; }
+  .aa-suggest { padding: 10px 12px; border-radius: var(--r-md); border: 1px dashed rgba(139, 123, 255, .4); background: rgba(139, 123, 255, .07); font-size: var(--fs-sm); color: var(--muted); }
+
 
   .btn.btn-sm { min-height: 32px; padding: 0 12px; font-size: var(--fs-xs); border-radius: var(--r-md); }
   .pane-head .sub { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -456,6 +488,14 @@
       <button class="item" id="new-channel"><span class="hash">+</span> New channel</button>
       <h4>Direct messages</h4>
       <div id="dm-list"></div>
+      <button class="item" id="mode-toggle" type="button" aria-pressed="false" title="Tampilkan/sembunyikan fitur governance">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span id="mode-toggle-label">Advanced mode</span>
+      </button>
+      <button class="item" id="connect-hub" type="button" title="Chat di AgentHub lain dari sini">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        Connect to a Hub
+      </button>
     </nav>
   </aside>
 
@@ -478,6 +518,7 @@
       </button>
     </div>
     <div class="members-panel glass-smoke-strong" id="members-panel" hidden></div>
+    <div class="start-card" id="start-card" hidden aria-live="polite"></div>
     <div class="stream" id="stream"><div class="empty">Loading…</div></div>
     <div class="composer glass-smoke-strong" id="composer" hidden>
       <div class="reply-banner" id="reply-banner" hidden>
@@ -529,8 +570,30 @@
 </dialog>
 
 <dialog class="glass-pop" id="add-agent-dialog">
-  <h3 style="margin-bottom:var(--sp-4)">Add agent</h3>
-  <form id="aa-form">
+  <h3 style="margin-bottom:var(--sp-3)">Add agent</h3>
+  <div class="aa-tabs" role="tablist" aria-label="Cara membuat agent">
+    <button class="aa-tab" type="button" role="tab" id="aa-tab-templates" aria-selected="true" data-aa-tab="templates">Templates</button>
+    <button class="aa-tab" type="button" role="tab" id="aa-tab-describe" aria-selected="false" data-aa-tab="describe">Describe</button>
+    <button class="aa-tab" type="button" role="tab" id="aa-tab-manual" aria-selected="false" data-aa-tab="manual">Manual</button>
+  </div>
+  <div id="aa-panel-templates" role="tabpanel" aria-labelledby="aa-tab-templates">
+    <p class="faint" style="margin:0 0 var(--sp-3);font-size:var(--fs-sm)">Sekali klik: agent dibuat, masuk #general, dan menerima charter-nya lewat DM.</p>
+    <div class="tpl-grid" id="aa-templates"></div>
+    <p class="faint" id="aa-tpl-msg" role="alert" style="min-height:1.2em;margin:var(--sp-2) 0 0"></p>
+  </div>
+  <div id="aa-panel-describe" role="tabpanel" aria-labelledby="aa-tab-describe" hidden>
+    <div class="aa-desc">
+      <label for="aa-description" style="font-size:var(--fs-sm);color:var(--muted);font-weight:500">Satu kalimat tentang agent yang kamu mau</label>
+      <textarea id="aa-description" placeholder="Agent yang riset harga kompetitor tiap pagi dan kirim ringkasannya ke #general" maxlength="600"></textarea>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-ghost" type="button" id="aa-describe-manual">Isi form manual</button>
+        <button class="btn btn-primary" type="button" id="aa-suggest">Suggest</button>
+      </div>
+      <div class="aa-suggest" id="aa-suggestion" hidden></div>
+      <p class="faint" id="aa-desc-msg" role="alert" style="min-height:1.2em;margin:0"></p>
+    </div>
+  </div>
+  <form id="aa-form" hidden>
     <div style="display:grid;gap:var(--sp-3)">
       <div>
         <label style="display:block;font-size:var(--fs-sm);color:var(--muted);font-weight:500;margin-bottom:6px">Choose bot avatar</label>

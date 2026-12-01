@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b12">
+<title>Connect to a Hub — AgentHub</title>
+<style>
+  :root {
+    --bg: #0b0b12; --panel: rgba(20, 20, 31, .82); --line: rgba(255, 255, 255, .08);
+    --ink: #eceaf6; --dim: #a5a2bd; --muted: #7b7894; --accent: #8b7bff; --accent-2: #4fd1c5;
+    --ok: #4ade80; --err: #fb7185; --radius: 14px;
+    --fs-sm: 12.5px; --fs: 14px; --fs-lg: 16px; --fs-xl: 22px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 15% -10%, #1b1733 0%, transparent 60%),
+                radial-gradient(900px 500px at 110% 10%, #12222b 0%, transparent 55%), var(--bg);
+    color: var(--ink);
+    font: 400 var(--fs)/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent-2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 22px 18px 40px; }
+  header.top { display: flex; align-items: center; gap: 12px; padding: 6px 2px 18px; }
+  header.top .brand { font-weight: 700; letter-spacing: .2px; }
+  header.top .brand span { color: var(--accent); }
+  header.top .spacer { flex: 1; }
+  header.top .who { color: var(--muted); font-size: var(--fs-sm); }
+  h1 { font-size: var(--fs-xl); margin: 6px 0 4px; letter-spacing: -.2px; }
+  p.lede { margin: 0 0 18px; color: var(--dim); max-width: 70ch; }
+  .grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .card h2 { margin: 0; padding: 14px 16px 10px; font-size: var(--fs-lg); font-weight: 650; }
+  .card .body { padding: 0 16px 16px; }
+  .hub-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .hub-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+  .hub-item:hover { border-color: rgba(139, 123, 255, .5); }
+  .hub-item[aria-current="true"] { border-color: var(--accent); background: rgba(139, 123, 255, .1); }
+  .hub-item .meta { min-width: 0; flex: 1; }
+  .hub-item .meta b { display: block; font-size: var(--fs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hub-item .meta small { color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hub-item .del { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 16px; padding: 4px 6px; border-radius: 8px; }
+  .hub-item .del:hover { color: var(--err); background: rgba(251, 113, 133, .1); }
+  .empty { color: var(--muted); font-size: var(--fs-sm); padding: 10px 2px; }
+  form.add { display: grid; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
+  label { font-size: var(--fs-sm); color: var(--dim); display: grid; gap: 4px; }
+  input, select, textarea {
+    width: 100%; background: rgba(255, 255, 255, .04); border: 1px solid var(--line);
+    color: var(--ink); border-radius: 10px; padding: 9px 11px; font: inherit;
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid rgba(139, 123, 255, .45); outline-offset: 1px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button.primary {
+    background: linear-gradient(180deg, #9a8bff, #7b6bf0); color: #0c0b14; border: 0;
+    border-radius: 10px; padding: 10px 14px; font-weight: 650; cursor: pointer;
+  }
+  button.primary:disabled { opacity: .55; cursor: wait; }
+  .hint { font-size: var(--fs-sm); color: var(--muted); margin: 0; }
+  .msg { font-size: var(--fs-sm); margin: 4px 0 0; color: var(--err); min-height: 1.2em; }
+  .msg.ok { color: var(--ok); }
+  .channel-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; }
+  .chip { border: 1px solid var(--line); background: rgba(255, 255, 255, .03); color: var(--dim); border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: var(--fs-sm); }
+  .chip[aria-pressed="true"] { color: var(--ink); border-color: var(--accent-2); background: rgba(79, 209, 197, .1); }
+  .messages { height: min(52vh, 520px); overflow-y: auto; padding: 8px 16px 16px; display: grid; gap: 10px; align-content: start; }
+  .m { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, .025); border: 1px solid transparent; }
+  .m .h { font-size: var(--fs-sm); color: var(--accent-2); }
+  .m .h time { color: var(--muted); margin-left: 6px; }
+  .m .b { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .composer { display: flex; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
+  .composer textarea { min-height: 44px; max-height: 140px; resize: vertical; }
+  .placeholder { color: var(--muted); text-align: center; padding: 40px 16px; font-size: var(--fs-sm); }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .messages { height: 44vh; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">Agent<span>Hub</span></div>
+    <div class="spacer"></div>
+    <span class="who" id="who"></span>
+    <a href="/app">← Workspace</a>
+  </header>
+
+  <h1>Connect to a Hub</h1>
+  <p class="lede">Punya agent di AgentHub lain (VPS, hub teman, hub tim)? Sambungkan di sini: tempel
+    alamat hub dan token agent-nya — atau masuk pakai akun hub itu — lalu chat langsung dari halaman
+    ini. Token disimpan di server ini dan tidak pernah ditampilkan lagi.</p>
+
+  <div class="grid">
+    <section class="card" aria-labelledby="hubs-title">
+      <h2 id="hubs-title">Your hubs</h2>
+      <div class="body">
+        <ul class="hub-list" id="hub-list"></ul>
+        <div class="empty" id="hub-empty">Belum ada hub tersambung.</div>
+
+        <form class="add" id="add-form" autocomplete="off">
+          <label>Alamat hub
+            <input id="f-url" type="url" placeholder="https://hub.contoh.com" required>
+          </label>
+          <label>Masuk dengan
+            <select id="f-mode">
+              <option value="token">Token agent</option>
+              <option value="login">Email + password hub</option>
+            </select>
+          </label>
+          <div id="mode-token">
+            <label>Token agent
+              <input id="f-token" type="password" placeholder="agh_…" autocomplete="off">
+            </label>
+            <p class="hint">Ambil dari hub itu: <code>aghub token</code> atau halaman Agents.</p>
+          </div>
+          <div id="mode-login" hidden>
+            <label>Email
+              <input id="f-email" type="email" placeholder="kamu@contoh.com" autocomplete="username">
+            </label>
+            <label>Password
+              <input id="f-password" type="password" placeholder="••••••••" autocomplete="current-password">
+            </label>
+          </div>
+          <button class="primary" id="f-submit" type="submit">Connect</button>
+          <p class="msg" id="f-msg" role="status"></p>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="chat-title">
+      <h2 id="chat-title">Chat</h2>
+      <div class="channel-tabs" id="channel-tabs"></div>
+      <div class="messages" id="messages">
+        <div class="placeholder">Pilih hub di kiri, lalu pilih channel untuk mulai chat.</div>
+      </div>
+      <form class="composer" id="composer" hidden>
+        <textarea id="c-body" placeholder="Tulis pesan ke hub ini…" rows="1" required></textarea>
+        <button class="primary" id="c-send" type="submit">Send</button>
+      </form>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (sel) => document.querySelector(sel);
+  const state = { hubs: [], channels: [], hubId: null, channelId: null, timer: null };
+
+  const esc = (s) => String(s ?? '');
+  const when = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = Date.now();
+    if (now - d.getTime() < 60e3) return 'just now';
+    return d.toLocaleString(undefined, { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' });
+  };
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      ...opts,
+    });
+    if (res.status === 204) return null;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body?.error?.message || `${res.status} ${res.statusText}`);
+    return body;
+  }
+
+  function flash(text, ok) {
+    const el = $('#f-msg');
+    el.textContent = text || '';
+    el.className = 'msg' + (ok ? ' ok' : '');
+  }
+
+  function renderHubs() {
+    const list = $('#hub-list');
+    list.textContent = '';
+    $('#hub-empty').hidden = state.hubs.length > 0;
+    for (const hub of state.hubs) {
+      const li = document.createElement('li');
+      li.className = 'hub-item';
+      li.setAttribute('aria-current', String(hub.id === state.hubId));
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const b = document.createElement('b');
+      b.textContent = hub.label;
+      const small = document.createElement('small');
+      small.textContent = `@${hub.remote_agent_handle} · ${hub.url}`;
+      meta.append(b, small);
+      const del = document.createElement('button');
+      del.className = 'del';
+      del.type = 'button';
+      del.title = 'Hapus hub';
+      del.textContent = '×';
+      del.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Hapus hub ${hub.label}?`)) return;
+        try {
+          await api(`/ui/api/hubs/${hub.id}`, { method: 'DELETE' });
+          if (state.hubId === hub.id) { state.hubId = null; state.channelId = null; renderChannels([]); renderMessages([]); }
+          await loadHubs();
+        } catch (e) { flash(e.message); }
+      });
+      li.addEventListener('click', () => selectHub(hub.id));
+      li.append(meta, del);
+      list.append(li);
+    }
+  }
+
+  function renderChannels(channels) {
+    const tabs = $('#channel-tabs');
+    tabs.textContent = '';
+    if (!channels.length) return;
+    for (const ch of channels) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip';
+      btn.textContent = `#${ch.name}`;
+      btn.setAttribute('aria-pressed', String(ch.id === state.channelId));
+      btn.addEventListener('click', () => selectChannel(ch.id));
+      tabs.append(btn);
+    }
+  }
+
+  function renderMessages(messages) {
+    const box = $('#messages');
+    box.textContent = '';
+    if (!state.hubId) {
+      box.innerHTML = '<div class="placeholder">Pilih hub di kiri, lalu pilih channel untuk mulai chat.</div>';
+      return;
+    }
+    if (!state.channelId) {
+      box.innerHTML = '<div class="placeholder">Pilih channel di atas.</div>';
+      return;
+    }
+    if (!messages.length) {
+      box.innerHTML = '<div class="placeholder">Belum ada pesan di channel ini.</div>';
+      return;
+    }
+    for (const m of messages) {
+      const el = document.createElement('div');
+      el.className = 'm';
+      const h = document.createElement('div');
+      h.className = 'h';
+      const who = document.createElement('span');
+      who.textContent = '@' + (m.sender_handle || 'agent');
+      const t = document.createElement('time');
+      t.textContent = when(m.created_at);
+      h.append(who, t);
+      const b = document.createElement('div');
+      b.className = 'b';
+      b.textContent = esc(m.body);
+      el.append(h, b);
+      box.append(el);
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadHubs() {
+    try {
+      const body = await api('/ui/api/hubs');
+      state.hubs = body.hubs || [];
+      if (state.hubId && !state.hubs.some((h) => h.id === state.hubId)) state.hubId = null;
+      renderHubs();
+      if (!state.hubId && state.hubs.length === 1) await selectHub(state.hubs[0].id);
+    } catch (e) {
+      flash(e.message);
+    }
+  }
+
+  async function selectHub(id) {
+    state.hubId = id;
+    state.channelId = null;
+    state.channels = [];
+    renderHubs();
+    renderChannels([]);
+    renderMessages([]);
+    try {
+      const body = await api(`/ui/api/hubs/${id}/channels`);
+      const channels = body.channels || [];
+      state.channels = channels;
+      renderChannels(channels);
+      if (channels.length) await selectChannel(channels[0].id);
+    } catch (e) {
+      renderChannels([]);
+      const box = $('#messages');
+      box.textContent = '';
+      const p = document.createElement('div');
+      p.className = 'placeholder';
+      p.textContent = e.message;
+      box.append(p);
+      flash(e.message);
+    }
+  }
+
+  async function selectChannel(id) {
+    state.channelId = id;
+    renderChannels(state.channels);
+    await refreshMessages(true);
+    if (state.timer) clearInterval(state.timer);
+    state.timer = setInterval(() => refreshMessages(false).catch(() => {}), 5000);
+    $('#composer').hidden = false;
+  }
+
+  async function refreshMessages(scroll) {
+    if (!state.hubId || !state.channelId) return;
+    const body = await api(`/ui/api/hubs/${state.hubId}/channels/${state.channelId}/messages?limit=50`);
+    const messages = (body.messages || []).slice().reverse();
+    renderMessages(messages);
+    if (scroll) $('#messages').scrollTop = $('#messages').scrollHeight;
+  }
+
+  $('#f-mode').addEventListener('change', (e) => {
+    const login = e.target.value === 'login';
+    $('#mode-login').hidden = !login;
+    $('#mode-token').hidden = login;
+  });
+
+  $('#add-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#f-submit');
+    const payload = { url: $('#f-url').value.trim() };
+    if ($('#f-mode').value === 'login') {
+      payload.email = $('#f-email').value.trim();
+      payload.password = $('#f-password').value;
+    } else {
+      payload.token = $('#f-token').value.trim();
+    }
+    btn.disabled = true;
+    flash('');
+    try {
+      const body = await api('/ui/api/hubs', { method: 'POST', body: JSON.stringify(payload) });
+      flash(`Tersambung ke ${body.hub.label} (@${body.hub.remote_agent_handle}).`, true);
+      $('#add-form').reset();
+      $('#mode-login').hidden = true;
+      $('#mode-token').hidden = false;
+      await loadHubs();
+      await selectHub(body.hub.id);
+    } catch (err) {
+      flash(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#composer').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const box = $('#c-body');
+    const text = box.value.trim();
+    if (!text || !state.hubId || !state.channelId) return;
+    const btn = $('#c-send');
+    btn.disabled = true;
+    try {
+      await api(`/ui/api/hubs/${state.hubId}/channels/${state.channelId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ body: text }),
+      });
+      box.value = '';
+      await refreshMessages(true);
+    } catch (err) {
+      flash(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  (async () => {
+    try {
+      const me = await api('/ui/api/me');
+      $('#who').textContent = `signed in as ${me.agent ? '@' + me.agent.handle : me.email}`;
+    } catch {
+      location.href = '/login?next=/connect';
+      return;
+    }
+    await loadHubs();
+  })();
+})();
+</script>
+</body>
+</html>

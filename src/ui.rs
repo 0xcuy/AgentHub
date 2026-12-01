@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 const LANDING: &str = include_str!("../static/index.html");
 const LOGIN: &str = include_str!("../static/login.html");
 const SIGNUP: &str = include_str!("../static/signup.html");
+const CONNECT: &str = include_str!("../static/connect.html");
 const APP: &str = include_str!("../static/app.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
@@ -275,6 +276,10 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
 
 pub async fn signup_page(headers: HeaderMap) -> Response {
     page(signup_html(), &headers)
+}
+
+pub async fn connect_page(headers: HeaderMap) -> Response {
+    page(CONNECT, &headers)
 }
 
 fn docs_html() -> &'static str {

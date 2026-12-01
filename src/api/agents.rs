@@ -12,7 +12,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use rusqlite::params;
 
-fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
+pub(super) fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
     Ok(Agent {
         id: r.get(0)?,
         handle: r.get(1)?,
@@ -30,7 +30,7 @@ fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
     })
 }
 
-const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, heartbeat_status, current_task, repo, branch, last_seen_at";
+pub(super) const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, heartbeat_status, current_task, repo, branch, last_seen_at";
 
 /// The workspace admin is the agent tied to the workspace's human user
 /// account (the signup that created the workspace). Shared by everything

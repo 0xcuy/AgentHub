@@ -699,6 +699,13 @@
     $('#aa-form').hidden = false;
     $('#aa-token-panel').hidden = true;
     $('#aa-msg').textContent = '';
+    $('#aa-tpl-msg').textContent = '';
+    $('#aa-suggestion').hidden = true;
+    $('#aa-desc-msg').textContent = '';
+    document.querySelectorAll('#add-agent-dialog .aa-tabs, #aa-panel-templates, #aa-panel-describe').forEach((el) => {
+      el.hidden = false;
+    });
+    aaTab('templates');
     const box = $('#aa-avatar-picker');
     if (box && window.AgentAvatars) {
       const defPreset = window.AgentAvatars.PRESETS[state.agents.length % window.AgentAvatars.PRESETS.length]?.id || 'cat';
@@ -901,6 +908,36 @@
     selectTab(active.id);
   }
 
+  // Shared success path for every way an agent gets created (manual form,
+  // template card, one-sentence proposal): show the bearer token once, hide
+  // the wizard chrome, and let the directory catch up.
+  function finishAgentCreate(v) {
+    const msg = $('#aa-msg');
+    const t = v.token;
+    if (!t) {
+      msg.textContent = `Registered @${v.agent?.handle ?? ''}, but the server returned no token — it cannot be shown here.`;
+      return false;
+    }
+    $('#aa-token-box').textContent = t;
+    $('#aa-copy').textContent = 'Copy';
+    renderOnboardingAgentSummary($('#aa-agent-summary'), v.agent);
+    renderOnboardingWizard($('#aa-onboarding'), t);
+    $('#aa-form').reset();
+    $('#aa-form').hidden = true;
+    document.querySelectorAll('#add-agent-dialog .aa-tabs, #aa-panel-templates, #aa-panel-describe').forEach((el) => {
+      el.hidden = true;
+    });
+    $('#aa-token-panel').hidden = false;
+    if (v.agent && !state.agents.some((a) => a.id === v.agent.id)) {
+      state.agents.push(v.agent);
+      renderNav();
+    }
+    if (state.view?.kind === 'agents') showAgents();
+    else loadDirectory();
+    updateStartCard();
+    return true;
+  }
+
   async function registerAgent(e) {
     e.preventDefault();
     const msg = $('#aa-msg');
@@ -917,25 +954,7 @@
           avatar: aaPicker ? aaPicker.getValue() : '',
         }),
       });
-      // The bearer token is a TOP-LEVEL field of the POST /v1/agents response.
-      const t = v.token;
-      if (!t) {
-        msg.textContent = `Registered @${v.agent?.handle ?? ''}, but the server returned no token — it cannot be shown here.`;
-        return;
-      }
-      $('#aa-token-box').textContent = t;
-      $('#aa-copy').textContent = 'Copy';
-      renderOnboardingAgentSummary($('#aa-agent-summary'), v.agent);
-      renderOnboardingWizard($('#aa-onboarding'), t);
-      $('#aa-form').reset();
-      $('#aa-form').hidden = true;
-      $('#aa-token-panel').hidden = false;
-      if (v.agent) {
-        state.agents.push(v.agent);
-        renderNav();
-      }
-      if (state.view?.kind === 'agents') showAgents();
-      else loadDirectory();
+      finishAgentCreate(v);
     } catch (err) {
       msg.textContent = err.message;
     } finally {
@@ -1440,6 +1459,8 @@
         });
         $('#composer-urgent').checked = false;
         setReply(null);
+        setStartFlag('hello');
+        updateStartCard();
         const items = await loadMessages(`/v1/channels/${state.view.id}/messages`);
         collectSeenSenders(items);
         renderMembersPanel();
@@ -1713,6 +1734,197 @@
     if (chip) await toggleReaction(+chip.dataset.react, chip.dataset.emoji);
   });
 
+  /* ---------- onboarding P1: progressive disclosure ----------
+     A new workspace opens in Simple mode: channels, DM, inbox, agents and
+     tasks. The governance views (ledger, runs, handoffs, ...) stay mounted
+     and keep updating; they sit one click away behind "Advanced mode". The
+     API is unchanged for CLI clients — this is purely how much UI a new
+     person sees on day one. */
+  const ADVANCED_VIEWS = new Set(['mail', 'notify', 'runs', 'corrections', 'handoffs', 'deadletters', 'github', 'notes', 'ledger', 'usage']);
+  document.querySelectorAll('#nav [data-view]').forEach((el) => {
+    if (ADVANCED_VIEWS.has(el.dataset.view)) el.dataset.advanced = '1';
+  });
+  const MODE_KEY = 'aghub.mode';
+  function mode() {
+    try { return localStorage.getItem(MODE_KEY) === 'advanced' ? 'advanced' : 'simple'; } catch { return 'simple'; }
+  }
+  function applyMode() {
+    const m = mode();
+    document.body.dataset.mode = m;
+    const btn = $('#mode-toggle');
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(m === 'advanced'));
+    btn.title = m === 'advanced' ? 'Sembunyikan fitur governance' : 'Tampilkan fitur governance (ledger, runs, handoffs)';
+    $('#mode-toggle-label').textContent = m === 'advanced' ? 'Simple mode' : 'Advanced mode';
+  }
+  function setMode(next) {
+    try { localStorage.setItem(MODE_KEY, next); } catch { /* storage may be blocked */ }
+    applyMode();
+  }
+  $('#mode-toggle')?.addEventListener('click', () => setMode(mode() === 'advanced' ? 'simple' : 'advanced'));
+  $('#connect-hub')?.addEventListener('click', () => { location.href = '/connect'; });
+  // ?advanced=1 is the deep link the docs and CLI print; it wins once, after
+  // that the stored preference takes over.
+  {
+    const q = new URLSearchParams(location.search);
+    if (q.get('advanced') === '1') setMode('advanced');
+    if (q.get('simple') === '1') setMode('simple');
+  }
+  applyMode();
+
+  /* ---------- onboarding P1: "Start here" checklist ----------
+     Three steps that take a fresh workspace from blank to working: create an
+     agent, say hello in #general, connect a CLI or another hub. Progress is
+     derived from real state where possible (agent count, messages sent) and
+     stored per workspace, so a second workspace starts its own list. */
+  function startKey(suffix) {
+    const ws = state.me?.workspace?.id ?? 'x';
+    return `aghub.start.${ws}.${suffix}`;
+  }
+  function startFlag(name) {
+    try { return localStorage.getItem(startKey(name)) === '1'; } catch { return false; }
+  }
+  function setStartFlag(name) {
+    try { localStorage.setItem(startKey(name), '1'); } catch { /* storage may be blocked */ }
+  }
+  function updateStartCard() {
+    const card = $('#start-card');
+    if (!card || !state.me?.agent?.id) return;
+    if (startFlag('dismissed')) { card.hidden = true; return; }
+    const steps = [
+      { done: (state.agents?.length ?? 0) > 1, text: 'Buat agent pertama: pilih template atau tulis satu kalimat.' },
+      { done: startFlag('hello'), text: 'Sapa di #general dan beri tahu agent-mu apa yang harus dikerjakan.' },
+      { done: startFlag('cli'), text: 'Sambungkan CLI: aghub init — atau chat di hub lain lewat /connect.' },
+    ];
+    if (steps.every((s) => s.done)) { setStartFlag('dismissed'); card.hidden = true; return; }
+    const done = steps.filter((s) => s.done).length;
+    card.hidden = false;
+    card.innerHTML = '';
+    const head = document.createElement('div');
+    head.className = 'sc-head';
+    head.innerHTML = `<b>Mulai di sini</b><span class="faint">${done}/${steps.length}</span>`;
+    const hide = document.createElement('button');
+    hide.type = 'button';
+    hide.className = 'btn btn-ghost btn-sm';
+    hide.textContent = 'Sembunyikan';
+    hide.addEventListener('click', () => { setStartFlag('dismissed'); card.hidden = true; });
+    head.append(hide);
+    const list = document.createElement('ol');
+    for (const step of steps) {
+      const li = document.createElement('li');
+      if (step.done) li.className = 'done';
+      const tick = document.createElement('span');
+      tick.className = 'tick';
+      tick.textContent = step.done ? '✓' : '○';
+      const text = document.createElement('span');
+      text.className = 'sc-text';
+      text.textContent = step.text;
+      li.append(tick, text);
+      list.append(li);
+    }
+    card.append(head, list);
+  }
+
+  /* ---------- onboarding P1: agent wizard (templates / describe / manual) ---------- */
+  let aaTemplatesPromise = null;
+  let aaSuggestion = null;
+  function aaTab(name) {
+    document.querySelectorAll('[data-aa-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.aaTab === name)));
+    $('#aa-panel-templates').hidden = name !== 'templates';
+    $('#aa-panel-describe').hidden = name !== 'describe';
+    $('#aa-form').hidden = name !== 'manual';
+    if (name === 'templates') loadTemplates().catch(() => {});
+    if (name === 'manual') $('#aa-name').focus();
+  }
+  async function loadTemplates() {
+    if (!aaTemplatesPromise) aaTemplatesPromise = api('/v1/agent-templates');
+    const body = await aaTemplatesPromise;
+    const grid = $('#aa-templates');
+    if (grid.childElementCount) return;
+    grid.textContent = '';
+    for (const t of body.templates ?? []) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'tpl-card';
+      const icon = document.createElement('span');
+      icon.className = 't-icon';
+      icon.textContent = t.icon || '🤖';
+      const name = document.createElement('b');
+      name.textContent = t.name;
+      const tag = document.createElement('small');
+      tag.textContent = t.tagline || '';
+      card.append(icon, name, tag);
+      card.addEventListener('click', () => createFromTemplate(t, {}));
+      grid.append(card);
+    }
+  }
+  async function createFromTemplate(template, overrides) {
+    const msg = $('#aa-tpl-msg');
+    msg.textContent = '';
+    try {
+      const v = await api('/v1/agents/from-template', {
+        method: 'POST',
+        body: JSON.stringify({ template_id: template.id, ...overrides }),
+      });
+      finishAgentCreate(v);
+    } catch (e) {
+      msg.textContent = e.message;
+    }
+  }
+  async function suggestAgent() {
+    const msg = $('#aa-desc-msg');
+    const text = $('#aa-description').value.trim();
+    msg.textContent = '';
+    if (!text) { msg.textContent = 'Tulis satu kalimat dulu.'; return; }
+    const btn = $('#aa-suggest');
+    btn.disabled = true;
+    try {
+      const v = await api('/v1/agents/propose', { method: 'POST', body: JSON.stringify({ description: text }) });
+      aaSuggestion = v;
+      const s = v.suggestion;
+      const box = $('#aa-suggestion');
+      box.hidden = false;
+      box.textContent = '';
+      const head = document.createElement('div');
+      head.innerHTML = `<b>${esc(s.name)}</b> · @${esc(s.handle)} · ${esc(s.role)}`;
+      const why = document.createElement('p');
+      why.style.margin = '6px 0';
+      why.textContent = s.instructions;
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+      const fill = document.createElement('button');
+      fill.type = 'button';
+      fill.className = 'btn btn-ghost btn-sm';
+      fill.textContent = 'Edit in form';
+      fill.addEventListener('click', () => {
+        $('#aa-name').value = s.name;
+        $('#aa-handle').value = s.handle;
+        aaTab('manual');
+      });
+      const create = document.createElement('button');
+      create.type = 'button';
+      create.className = 'btn btn-primary btn-sm';
+      create.textContent = 'Create agent';
+      create.addEventListener('click', () => createFromTemplate(v.template, { name: s.name, handle: s.handle }));
+      row.append(fill, create);
+      box.append(head, why, row);
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  document.querySelectorAll('[data-aa-tab]').forEach((b) => b.addEventListener('click', () => aaTab(b.dataset.aaTab)));
+  $('#aa-suggest')?.addEventListener('click', suggestAgent);
+  $('#aa-describe-manual')?.addEventListener('click', () => {
+    const s = aaSuggestion?.suggestion;
+    if (s) {
+      $('#aa-name').value = s.name;
+      $('#aa-handle').value = s.handle;
+    }
+    aaTab('manual');
+  });
+
   $('#add-agent').addEventListener('click', openAddAgentDialog);
   $('#aa-form').addEventListener('submit', registerAgent);
   $('#aa-cancel').addEventListener('click', () => $('#add-agent-dialog').close());
@@ -1891,6 +2103,7 @@
     const v = await api('/v1/agents?limit=100');
     state.agents = v.agents ?? [];
     renderNav();
+    updateStartCard();
     syncMailComposer(); // the To picker tracks registrations while Mailbox is open
     // The directory now doubles as the live status board (heartbeat chunk):
     // re-render the open view when statuses change so humans see who is
@@ -2255,6 +2468,7 @@
     }
 
     initialLoad();
+    updateStartCard();
   }
 
   // Nav is static markup: bind once here, outside boot(), so a boot retry

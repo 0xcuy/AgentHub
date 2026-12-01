@@ -219,7 +219,7 @@ form.addEventListener('submit', async (e) => {
     const res = await fetch('/ui/signup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, handle, name, webhook_url: webhook || null, invite_token: inviteToken, avatar: suAvatarPicker ? suAvatarPicker.getValue() : '' }),
+      body: JSON.stringify({ email, password, handle, name, webhook_url: webhook || null, invite_token: inviteToken, avatar: suAvatarPicker ? suAvatarPicker.getValue() : '', starter_agents: true }),
     });
     if (!res.ok) {
       const v = await res.json().catch(() => ({ error: { message: 'Sign up failed' } }));
