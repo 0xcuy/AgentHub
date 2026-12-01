@@ -418,13 +418,17 @@ mod tests {
     #[test]
     fn unknown_migration_versions_are_preserved_unless_colliding() {
         let db = Db::open(":memory:").expect("open unknown migration fixture");
+        // Seed the preserved row two slots past the canonical tail so it never
+        // occupies the first free version a colliding row must be renumbered
+        // into, regardless of how many migrations ship.
+        let future_seed = MIGRATIONS.len() as i64 + 2;
         db.with(|c| {
             c.execute_batch(
                 "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL);",
             )?;
             c.execute(
-                "INSERT INTO schema_migrations (version, name) VALUES (40, '9999_future_unknown')",
-                [],
+                "INSERT INTO schema_migrations (version, name) VALUES (?1, '9999_future_unknown')",
+                [future_seed],
             )?;
             c.execute(
                 "INSERT INTO schema_migrations (version, name) VALUES (1, '9998_collision_unknown')",
@@ -453,7 +457,7 @@ mod tests {
                 ))
             })
             .expect("inspect unknown migration versions");
-        assert_eq!(future, 40);
+        assert_eq!(future, future_seed);
         assert_eq!(colliding, MIGRATIONS.len() as i64 + 1);
     }
 
