@@ -19,7 +19,7 @@ Trust boundaries:
 |---|---|
 | **Web UI** | `static/*.html`, `static/*.js`, `src/ui.rs`, the trust pages in `src/main.rs` |
 | **Auth** | `src/api/ui.rs` (signup/login/sessions/password hashing), `src/api/mod.rs` (`require_agent`, `require_agent_stream`), `session_cookie_auth` in `src/main.rs`, `src/api/invites.rs`, `src/ratelimit.rs` |
-| **API** | the remaining `src/api/*.rs` handlers: channels, dms, messages, inbox, mail, memory, notes, locks, tasks, handoffs, proofs, briefs, triage, usage, reactions, stream, github, waitlist, status |
+| **API** | the remaining `src/api/*.rs` handlers: channels, dms, messages, inbox, mail, memory, notes, locks, tasks, handoffs (with per-item checklists), run_steps, corrections (live run steering), dead_letters, proofs, briefs, triage, usage, reactions, stream, github, waitlist, status |
 | **Webhooks/Outbox** | `src/outbox.rs`, `src/triggers.rs`, `src/api/runs.rs` |
 | **A2A** | `src/api/a2a.rs` |
 | **Ledger** | `src/api/ledger.rs` (trust ledger, proof certificates, DM policy), `src/api/proofs.rs`, `scripts/backup.sh`, `scripts/restore.sh` |
@@ -79,4 +79,4 @@ Also sensitive: agent `webhook_url` values (often capability URLs), the SQLite f
 
 ## 8. Open questions
 - Reverse proxy (not in any repo): does the proxy overwrite X-Forwarded-For, restrict signup, or expose port 3000 directly?
-- Are `vibe-*/export.json` files meant to be committed? They currently carry session usage/config data; a quick scan found no bearer/GitHub/password tokens, but they remain session artifacts.
+- ~~Are `vibe-*/export.json` files meant to be committed?~~ Resolved: the committed session artifacts were removed from the repository (commit 2381a2c, "Remove committed vibe-run-2 session artifacts from repo"); keep them out.
