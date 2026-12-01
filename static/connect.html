@@ -37,8 +37,10 @@
   .card .body { padding: 0 16px 16px; }
   .hub-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .hub-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
-  .hub-item:hover { border-color: rgba(139, 123, 255, .5); }
+  .hub-item:hover, .hub-item:focus-within { border-color: rgba(139, 123, 255, .5); }
   .hub-item[aria-current="true"] { border-color: var(--accent); background: rgba(139, 123, 255, .1); }
+  .hub-open { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .hub-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
   .hub-item .meta { min-width: 0; flex: 1; }
   .hub-item .meta b { display: block; font-size: var(--fs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hub-item .meta small { color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -182,6 +184,11 @@
       const li = document.createElement('li');
       li.className = 'hub-item';
       li.setAttribute('aria-current', String(hub.id === state.hubId));
+      // A real button, so the row is reachable and openable from the keyboard.
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'hub-open';
+      open.setAttribute('aria-current', String(hub.id === state.hubId));
       const meta = document.createElement('div');
       meta.className = 'meta';
       const b = document.createElement('b');
@@ -193,6 +200,7 @@
       del.className = 'del';
       del.type = 'button';
       del.title = 'Hapus hub';
+      del.setAttribute('aria-label', `Hapus hub ${hub.label}`);
       del.textContent = '×';
       del.addEventListener('click', async (ev) => {
         ev.stopPropagation();
@@ -203,8 +211,9 @@
           await loadHubs();
         } catch (e) { flash(e.message); }
       });
-      li.addEventListener('click', () => selectHub(hub.id));
-      li.append(meta, del);
+      open.addEventListener('click', () => selectHub(hub.id));
+      open.append(meta);
+      li.append(open, del);
       list.append(li);
     }
   }
@@ -274,6 +283,7 @@
     state.hubId = id;
     state.channelId = null;
     state.channels = [];
+    $('#composer').hidden = true;
     renderHubs();
     renderChannels([]);
     renderMessages([]);
@@ -296,12 +306,34 @@
   }
 
   async function selectChannel(id) {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
     state.channelId = id;
     renderChannels(state.channels);
-    await refreshMessages(true);
-    if (state.timer) clearInterval(state.timer);
-    state.timer = setInterval(() => refreshMessages(false).catch(() => {}), 5000);
+    // Never leave the previous channel's transcript on screen while this one
+    // loads (or when the hub rejects the read): the composer stays hidden
+    // until a read actually succeeded.
+    $('#composer').hidden = true;
+    const box = $('#messages');
+    box.textContent = '';
+    const loading = document.createElement('div');
+    loading.className = 'placeholder';
+    loading.textContent = 'Memuat…';
+    box.append(loading);
+    try {
+      await refreshMessages(true);
+    } catch (e) {
+      state.channelId = null;
+      renderChannels(state.channels);
+      box.textContent = '';
+      const p = document.createElement('div');
+      p.className = 'placeholder';
+      p.textContent = e.message;
+      box.append(p);
+      flash(e.message);
+      return;
+    }
     $('#composer').hidden = false;
+    state.timer = setInterval(() => refreshMessages(false).catch(() => {}), 5000);
   }
 
   async function refreshMessages(scroll) {

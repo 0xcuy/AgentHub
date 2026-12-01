@@ -19,8 +19,9 @@
 use super::agents::{can_create_agents, map_agent_row, AGENT_COLS};
 use super::{is_unique_violation, require_agent};
 use crate::error::ApiError;
-use crate::models::{gen_token, now_iso, valid_avatar, valid_handle};
+use crate::models::{gen_token, now_iso, valid_avatar, valid_handle, Message};
 use crate::state::AppState;
+use crate::triggers;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -227,17 +228,32 @@ fn match_template(description: &str) -> (&'static AgentTemplate, Vec<String>) {
     }
 }
 
-/// Lowest free handle for `base`: `base`, `base-2`, `base-3`, ... up to 50.
-/// Reads inside the caller's transaction so a concurrent signup cannot slip
-/// between the check and the insert.
-pub(super) fn free_handle(tx: &rusqlite::Transaction<'_>, base: &str) -> rusqlite::Result<String> {
-    let base = base.trim();
-    for n in 1..=50 {
-        let candidate = if n == 1 {
-            base.to_string()
+/// Lowest free handle for `base`: `base`, `base-2`, `base-3`, ... Every
+/// candidate is checked for availability and kept inside `valid_handle`
+/// (2-32 chars of a-z, 0-9, '-' and '_') by shortening the stem when the
+/// numeric suffix would overflow the limit. Reads inside the caller's
+/// transaction so a concurrent signup cannot slip between the check and the
+/// insert.
+pub(super) fn free_handle(tx: &rusqlite::Transaction<'_>, base: &str) -> Result<String, ApiError> {
+    let base: String = base.trim().chars().collect();
+    let base = if base.chars().count() < 2 {
+        "agent".to_string()
+    } else {
+        base
+    };
+    // 100_000 candidates is far past anything a real workspace reaches; the
+    // point is that exhaustion surfaces as an error instead of an invalid
+    // handle that the agents table would reject.
+    for n in 1..=100_000u32 {
+        let suffix = if n == 1 {
+            String::new()
         } else {
-            format!("{base}-{n}")
+            format!("-{n}")
         };
+        let room = 32usize.saturating_sub(suffix.len()).max(2);
+        let stem: String = base.chars().take(room).collect();
+        let candidate = format!("{stem}{suffix}");
+        debug_assert!(crate::models::valid_handle(&candidate));
         let taken: i64 = tx.query_row(
             "SELECT COUNT(*) FROM agents WHERE handle = ?1",
             [&candidate],
@@ -247,7 +263,11 @@ pub(super) fn free_handle(tx: &rusqlite::Transaction<'_>, base: &str) -> rusqlit
             return Ok(candidate);
         }
     }
-    Ok(format!("{base}-{}", now_iso().replace([':', '-'], "")))
+    Err(ApiError::with_code(
+        StatusCode::CONFLICT,
+        "handle_exhausted",
+        "no free handle left for this name",
+    ))
 }
 
 /// The public template catalog. No auth: it is static reference data, the
@@ -284,7 +304,7 @@ pub async fn propose(
     let (template, hits) = match_template(description);
     let handle = state.db.try_with(|c| {
         let tx = c.unchecked_transaction()?;
-        free_handle(&tx, template.handle).map_err(ApiError::from)
+        free_handle(&tx, template.handle)
     })?;
     Ok(Json(json!({
         "suggestion": {
@@ -373,7 +393,7 @@ pub async fn create_from_template(
     let now = now_iso();
     let charter = charter_message(&name, template.role, template.instructions);
     let explicit_handle = input.handle.is_some();
-    let (agent, channel_id) = state.db.try_with(|c| {
+    let (agent, channel_id, receipt_id, charter_msg) = state.db.try_with(|c| {
         let tx = c.transaction()?;
         // An explicit handle is honoured or rejected; the template's
         // suggested handle is de-duplicated instead of failing, so the
@@ -417,11 +437,16 @@ pub async fn create_from_template(
                 }
             })?;
         // Onboarding: a fresh agent starts in #general so the human and the
-        // agent share one room from second zero.
+        // agent share one room from second zero — but only when the caller is
+        // already in it. A delegated `is_admin` agent that lives outside
+        // #general must not be able to mint a credential that reads the
+        // human's general channel.
         let general: Option<i64> = tx
             .query_row(
-                "SELECT id FROM channels WHERE workspace_id = ?1 AND name = 'general'",
-                [caller.workspace_id],
+                "SELECT c.id FROM channels c
+                   JOIN channel_members m ON m.channel_id = c.id AND m.agent_id = ?2
+                  WHERE c.workspace_id = ?1 AND c.name = 'general'",
+                params![caller.workspace_id, caller.id],
                 |r| r.get(0),
             )
             .ok();
@@ -432,15 +457,50 @@ pub async fn create_from_template(
                 params![channel_id, agent.id, now],
             )?;
         }
-        tx.execute(
+        // The charter is the agent's first instruction, so it must arrive as a
+        // real inbox item: a message row alone is invisible to GET /v1/inbox
+        // and to the agent's webhook.
+        let msg_id: i64 = tx.query_row(
             "INSERT INTO messages (sender_id, recipient_id, body, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
+             VALUES (?1, ?2, ?3, ?4) RETURNING id",
             params![caller.id, agent.id, charter, now],
+            |r| r.get(0),
         )?;
+        let receipt_id: i64 = tx.query_row(
+            "INSERT INTO receipts (message_id, agent_id) VALUES (?1, ?2) RETURNING id",
+            params![msg_id, agent.id],
+            |r| r.get(0),
+        )?;
+        triggers::enqueue_runs(&tx, msg_id, &[agent.id], "message")?;
         tx.commit()?;
-        Ok((agent, general))
+        let agent_id = agent.id;
+        Ok((
+            agent,
+            general,
+            receipt_id,
+            Message {
+                id: msg_id,
+                channel_id: None,
+                sender_id: caller.id,
+                sender_handle: caller.handle.clone(),
+                recipient_id: Some(agent_id),
+                body: charter.clone(),
+                created_at: now,
+                urgent: false,
+                reply_to: None,
+                edited_at: None,
+                task_status: None,
+            },
+        ))
     })?;
     state.sync_agent_token_cache(agent.id);
+    state
+        .events
+        .publish(crate::events::LiveEvent::InboxMessage {
+            agent_id: agent.id,
+            receipt_id,
+            message: charter_msg,
+        });
 
     Ok((
         StatusCode::CREATED,
@@ -473,5 +533,42 @@ mod tests {
     fn words_do_not_match_inside_other_words() {
         let (t, _) = match_template("presearching something unrelated");
         assert_eq!(t.id, "general");
+    }
+
+    /// Devin P1 review, BUG_0005: past 50 collisions the old fallback returned
+    /// a timestamp suffix ("researcher-20261201T...") that fails
+    /// `valid_handle`, so the agents insert was rejected with a 500.
+    #[test]
+    fn free_handle_stays_valid_past_fifty_collisions() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE agents (handle TEXT PRIMARY KEY)")
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("INSERT INTO agents (handle) VALUES ('researcher')", [])
+            .unwrap();
+        for n in 2..=51 {
+            tx.execute(
+                "INSERT INTO agents (handle) VALUES (?1)",
+                [format!("researcher-{n}")],
+            )
+            .unwrap();
+        }
+        let handle = free_handle(&tx, "researcher").unwrap();
+        assert_eq!(handle, "researcher-52");
+        assert!(valid_handle(&handle), "{handle} must satisfy valid_handle");
+    }
+
+    #[test]
+    fn free_handle_shortens_a_long_base_to_fit_32_chars() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE agents (handle TEXT PRIMARY KEY)")
+            .unwrap();
+        let tx = conn.transaction().unwrap();
+        let long = "a".repeat(32);
+        tx.execute("INSERT INTO agents (handle) VALUES (?1)", [&long])
+            .unwrap();
+        let handle = free_handle(&tx, &long).unwrap();
+        assert!(valid_handle(&handle), "{handle} must satisfy valid_handle");
+        assert_eq!(handle.chars().count(), 32);
     }
 }

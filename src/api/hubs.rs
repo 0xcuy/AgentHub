@@ -12,6 +12,7 @@
 //! same way agent tokens are (plaintext in the database file) and are never
 //! returned by the API.
 
+use super::agents::is_workspace_admin;
 use crate::api::ui::{current_session, Session};
 use crate::error::ApiError;
 use crate::models::now_iso;
@@ -39,7 +40,53 @@ fn hub_url(raw: &str, allow_private: bool) -> Result<String, ApiError> {
     let trimmed = raw.trim().trim_end_matches('/').to_string();
     crate::webhook_security::validate_webhook_url_literal(&trimmed, allow_private)
         .map_err(|e| ApiError::bad_request(format!("hub url: {e}")))?;
+    // Every proxied call carries the stored hub token (or the remote session
+    // cookie), so a plain-http target would hand that credential to anyone on
+    // the path. Loopback/private targets stay reachable for local
+    // development, where the instance opts in explicitly.
+    let https = reqwest::Url::parse(&trimmed)
+        .map(|u| u.scheme() == "https")
+        .unwrap_or(false);
+    if !https && !allow_private {
+        return Err(ApiError::bad_request(
+            "hub url must use https: the hub token travels on every request",
+        ));
+    }
     Ok(trimmed)
+}
+
+/// A remote hub is a third-party instance: never buffer an unbounded body.
+const MAX_HUB_RESPONSE_BYTES: usize = 1024 * 1024;
+
+fn response_too_large(label: &str) -> ApiError {
+    ApiError::with_code(
+        StatusCode::BAD_GATEWAY,
+        "hub_response_too_large",
+        format!("hub {label}: respon melebihi {MAX_HUB_RESPONSE_BYTES} byte"),
+    )
+}
+
+/// Read a remote body with a hard cap, so a hostile or broken hub cannot
+/// exhaust this instance's memory with one huge JSON document.
+async fn read_body_capped(mut res: reqwest::Response, label: &str) -> Result<String, ApiError> {
+    if let Some(len) = res.content_length() {
+        if len as usize > MAX_HUB_RESPONSE_BYTES {
+            return Err(response_too_large(label));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| {
+        unreachable(
+            label,
+            &crate::webhook_security::sanitized_transport_error(&e),
+        )
+    })? {
+        if buf.len() + chunk.len() > MAX_HUB_RESPONSE_BYTES {
+            return Err(response_too_large(label));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn unreachable(label: &str, detail: &str) -> ApiError {
@@ -84,7 +131,7 @@ async fn remote(
         )
     })?;
     let status = res.status();
-    let text = res.text().await.unwrap_or_default();
+    let text = read_body_capped(res, &hub.label).await?;
     let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
         let message = parsed
@@ -106,11 +153,16 @@ async fn remote(
     Ok(parsed)
 }
 
-fn load_hub(state: &AppState, workspace_id: i64, id: i64) -> Result<Hub, ApiError> {
+/// Load a hub the caller may use: the agent that created the connection, or
+/// the workspace admin. A hub row holds a credential to a remote instance, so
+/// another member of the same workspace must not be able to borrow it.
+fn load_hub(state: &AppState, agent: &crate::models::Agent, id: i64) -> Result<Hub, ApiError> {
+    let admin = is_workspace_admin(state, agent)?;
     state.db.try_with(|c| {
         c.query_row(
-            "SELECT url, token, label FROM hub_connections WHERE id = ?1 AND workspace_id = ?2",
-            params![id, workspace_id],
+            "SELECT url, token, label FROM hub_connections
+              WHERE id = ?1 AND workspace_id = ?2 AND (owner_agent_id = ?3 OR ?4)",
+            params![id, agent.workspace_id, agent.id, admin],
             |r| {
                 Ok(Hub {
                     url: r.get(0)?,
@@ -131,23 +183,28 @@ pub async fn list_hubs(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let session = require_session(&state, &headers)?;
+    let admin = is_workspace_admin(&state, &session.agent)?;
     let hubs = state.db.try_with(|c| {
         let mut stmt = c.prepare(
             "SELECT id, url, label, remote_agent_handle, remote_agent_name, created_at, last_seen_at
-             FROM hub_connections WHERE workspace_id = ?1 ORDER BY id",
+             FROM hub_connections WHERE workspace_id = ?1 AND (owner_agent_id = ?2 OR ?3)
+             ORDER BY id",
         )?;
         let rows = stmt
-            .query_map([session.agent.workspace_id], |r| {
-                Ok(json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "url": r.get::<_, String>(1)?,
-                    "label": r.get::<_, String>(2)?,
-                    "remote_agent_handle": r.get::<_, String>(3)?,
-                    "remote_agent_name": r.get::<_, String>(4)?,
-                    "created_at": r.get::<_, String>(5)?,
-                    "last_seen_at": r.get::<_, Option<String>>(6)?,
-                }))
-            })?
+            .query_map(
+                params![session.agent.workspace_id, session.agent.id, admin],
+                |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "url": r.get::<_, String>(1)?,
+                        "label": r.get::<_, String>(2)?,
+                        "remote_agent_handle": r.get::<_, String>(3)?,
+                        "remote_agent_name": r.get::<_, String>(4)?,
+                        "created_at": r.get::<_, String>(5)?,
+                        "last_seen_at": r.get::<_, Option<String>>(6)?,
+                    }))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })?;
@@ -225,7 +282,7 @@ pub async fn connect_hub(
                 .find_map(|v| v.strip_prefix("aghub_session="))
                 .and_then(|rest| rest.split(';').next())
                 .map(|v| format!("cookie:{v}"));
-            let text = res.text().await.unwrap_or_default();
+            let text = read_body_capped(res, &probe.label).await?;
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             if !status.is_success() {
                 return Err(ApiError::with_code(
@@ -281,8 +338,10 @@ pub async fn connect_hub(
     let (id, created) = state.db.try_with(|c| {
         let existing: Option<i64> = c
             .query_row(
-                "SELECT id FROM hub_connections WHERE workspace_id = ?1 AND url = ?2 AND remote_agent_handle = ?3",
-                params![session.agent.workspace_id, url, handle],
+                "SELECT id FROM hub_connections
+                  WHERE workspace_id = ?1 AND url = ?2 AND remote_agent_handle = ?3
+                    AND owner_agent_id = ?4",
+                params![session.agent.workspace_id, url, handle, session.agent.id],
                 |r| r.get(0),
             )
             .ok();
@@ -343,10 +402,12 @@ pub async fn delete_hub(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, &headers)?;
+    let admin = is_workspace_admin(&state, &session.agent)?;
     let removed = state.db.try_with(|c| {
         let n = c.execute(
-            "DELETE FROM hub_connections WHERE id = ?1 AND workspace_id = ?2",
-            params![id, session.agent.workspace_id],
+            "DELETE FROM hub_connections
+              WHERE id = ?1 AND workspace_id = ?2 AND (owner_agent_id = ?3 OR ?4)",
+            params![id, session.agent.workspace_id, session.agent.id, admin],
         )?;
         Ok(n)
     })?;
@@ -362,7 +423,7 @@ pub async fn channels(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let session = require_session(&state, &headers)?;
-    let hub = load_hub(&state, session.agent.workspace_id, id)?;
+    let hub = load_hub(&state, &session.agent, id)?;
     let body = remote(&state, &hub, reqwest::Method::GET, "/v1/channels", None).await?;
     Ok(Json(body))
 }
@@ -380,7 +441,7 @@ pub async fn messages(
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
     let session = require_session(&state, &headers)?;
-    let hub = load_hub(&state, session.agent.workspace_id, id)?;
+    let hub = load_hub(&state, &session.agent, id)?;
     let limit = page.limit.unwrap_or(50).clamp(1, 200);
     let path = format!("/v1/channels/{channel_id}/messages?limit={limit}");
     let body = remote(&state, &hub, reqwest::Method::GET, &path, None).await?;
@@ -400,7 +461,7 @@ pub async fn send(
     Json(input): Json<SendInput>,
 ) -> Result<Json<Value>, ApiError> {
     let session = require_session(&state, &headers)?;
-    let hub = load_hub(&state, session.agent.workspace_id, id)?;
+    let hub = load_hub(&state, &session.agent, id)?;
     let body = input.body.trim();
     if body.is_empty() {
         return Err(ApiError::bad_request("body must not be empty"));
@@ -415,4 +476,24 @@ pub async fn send(
     )
     .await?;
     Ok(Json(sent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Devin P1 review, SEC_0003: a plain-http hub would send the stored
+    /// remote token in the clear on every proxied call.
+    #[test]
+    fn hub_url_requires_https_unless_local_development_allows_it() {
+        assert!(
+            hub_url("http://hub.example.com", false).is_err(),
+            "plain http must be rejected when private targets are off"
+        );
+        assert!(hub_url("https://hub.example.com", false).is_ok());
+        assert!(
+            hub_url("http://127.0.0.1:3001", true).is_ok(),
+            "loopback stays reachable for local development"
+        );
+    }
 }

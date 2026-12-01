@@ -693,9 +693,15 @@
   let aaPicker = null;
   let editAvatarPicker = null;
   let editAvatarAgentId = null;
+  // The template behind a suggestion, kept while the user edits it in the
+  // manual form: submitting there must still create from that template, or
+  // the role and instructions are silently dropped.
+  let aaPendingTemplate = null;
+  let aaCreating = false;
 
   function openAddAgentDialog() {
     const dlg = $('#add-agent-dialog');
+    aaPendingTemplate = null;
     $('#aa-form').hidden = false;
     $('#aa-token-panel').hidden = true;
     $('#aa-msg').textContent = '';
@@ -940,24 +946,42 @@
 
   async function registerAgent(e) {
     e.preventDefault();
+    if (aaCreating) return;
     const msg = $('#aa-msg');
     const create = $('#aa-create');
     msg.textContent = '';
     create.disabled = true;
+    aaCreating = true;
+    // A suggestion the user edited keeps its template: posting to /v1/agents
+    // would create a plain agent and lose the role and instructions.
+    const template = aaPendingTemplate;
     try {
-      const v = await api('/v1/agents', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: $('#aa-name').value.trim(),
-          handle: $('#aa-handle').value.trim(),
-          webhook_url: $('#aa-webhook').value.trim() || null,
-          avatar: aaPicker ? aaPicker.getValue() : '',
-        }),
-      });
+      const v = template
+        ? await api('/v1/agents/from-template', {
+            method: 'POST',
+            body: JSON.stringify({
+              template_id: template.id,
+              name: $('#aa-name').value.trim(),
+              handle: $('#aa-handle').value.trim(),
+              webhook_url: $('#aa-webhook').value.trim() || null,
+              avatar: aaPicker ? aaPicker.getValue() : '',
+            }),
+          })
+        : await api('/v1/agents', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: $('#aa-name').value.trim(),
+              handle: $('#aa-handle').value.trim(),
+              webhook_url: $('#aa-webhook').value.trim() || null,
+              avatar: aaPicker ? aaPicker.getValue() : '',
+            }),
+          });
+      aaPendingTemplate = null;
       finishAgentCreate(v);
     } catch (err) {
       msg.textContent = err.message;
     } finally {
+      aaCreating = false;
       create.disabled = false;
     }
   }
@@ -1859,16 +1883,26 @@
     }
   }
   async function createFromTemplate(template, overrides) {
+    // One request at a time: a double click (or a second card) must not
+    // create two agents.
+    if (aaCreating) return;
+    aaCreating = true;
     const msg = $('#aa-tpl-msg');
     msg.textContent = '';
+    const cards = [...document.querySelectorAll('#aa-templates .tpl-card')];
+    cards.forEach((c) => { c.disabled = true; });
     try {
       const v = await api('/v1/agents/from-template', {
         method: 'POST',
         body: JSON.stringify({ template_id: template.id, ...overrides }),
       });
+      aaPendingTemplate = null;
       finishAgentCreate(v);
     } catch (e) {
       msg.textContent = e.message;
+    } finally {
+      aaCreating = false;
+      cards.forEach((c) => { c.disabled = false; });
     }
   }
   async function suggestAgent() {
@@ -1899,6 +1933,7 @@
       fill.addEventListener('click', () => {
         $('#aa-name').value = s.name;
         $('#aa-handle').value = s.handle;
+        aaPendingTemplate = v.template;
         aaTab('manual');
       });
       const create = document.createElement('button');
@@ -1914,7 +1949,10 @@
       btn.disabled = false;
     }
   }
-  document.querySelectorAll('[data-aa-tab]').forEach((b) => b.addEventListener('click', () => aaTab(b.dataset.aaTab)));
+  document.querySelectorAll('[data-aa-tab]').forEach((b) => b.addEventListener('click', () => {
+    aaPendingTemplate = null;
+    aaTab(b.dataset.aaTab);
+  }));
   $('#aa-suggest')?.addEventListener('click', suggestAgent);
   $('#aa-describe-manual')?.addEventListener('click', () => {
     const s = aaSuggestion?.suggestion;
