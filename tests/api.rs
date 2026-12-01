@@ -2099,7 +2099,7 @@ async fn security_headers_on_all_responses() {
             "style-src 'self' 'unsafe-inline'",
             "img-src 'self' data:",
             "font-src 'self'",
-            "connect-src 'self'",
+            "connect-src 'self' https://api.github.com",
             "frame-ancestors 'none'",
         ] {
             assert!(
