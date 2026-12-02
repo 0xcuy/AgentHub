@@ -261,6 +261,13 @@ impl LedgerKey {
             format!("aghub-ledger-v2|workspace|{workspace_id}").as_bytes(),
         )
     }
+
+    /// Domain-separated subkey for non-ledger secrets kept in SQLite. The
+    /// master remains outside the database; every consumer uses its own
+    /// label so ciphertext keys are never reuse of a signing key.
+    pub(crate) fn scoped_key(&self, label: &str) -> Vec<u8> {
+        hmac_raw(&self.master, format!("aghub-scoped-v1|{label}").as_bytes())
+    }
 }
 
 /// Canonical signing input is the JSON encoding of this exact array:

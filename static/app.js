@@ -2758,6 +2758,7 @@
     $('#pop-cmdk')?.addEventListener('click', () => { closePopovers(null); $('#cmdk-open')?.click(); });
     $('#pop-token')?.addEventListener('click', () => { closePopovers(null); $('#token-btn')?.click(); });
     $('#pop-mode')?.addEventListener('click', () => { closePopovers(null); $('#mode-toggle')?.click(); });
+    $('#pop-mobile-alerts')?.addEventListener('click', () => { closePopovers(null); triggerView('notify'); });
     $('#pop-quickstart')?.addEventListener('click', () => {
       closePopovers(null);
       try { localStorage.removeItem(startKey('dismissed')); } catch {}
@@ -3041,6 +3042,7 @@
             ${toggle('completions', 'Task completed', 'separate toggle — can be turned off on its own')}
           </div>
         </div>
+        <div id="mobile-bridges"></div>
         <h4 style="margin:8px 12px 6px">History</h4>
         ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">No notifications yet. Turn on the preferences above to be notified when an approval is waiting.</p>` : ''}
         ${items.map((n) => `
@@ -3079,6 +3081,14 @@
           }
           openDeepLink(n.deep_link);
         }));
+      window.AgentBridges?.render({
+        root: $('#mobile-bridges'),
+        api,
+        esc,
+        toast,
+        isAdmin: !!state.me?.is_workspace_admin,
+        workspaceSlug: state.me?.workspace?.slug,
+      }).catch(() => {});
       loadNotifyBadge().catch(() => {});
     } catch (e) {
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load notifications</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;

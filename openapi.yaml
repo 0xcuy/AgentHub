@@ -2716,6 +2716,118 @@ paths:
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace human owner/admin }
         "404": { description: No such proof card in the caller's workspace }
+  /v1/bridges/telegram:
+    get:
+      summary: Get the workspace Telegram bridge status (workspace admin only)
+      description: >
+        Returns bot username, a short masked bot-token hint, allowed chat ids,
+        event toggles and timestamps. The raw bot token, encrypted token box,
+        webhook secret and webhook-secret hash are never exposed.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Bridge object or null }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+    post:
+      summary: Create or replace the workspace Telegram bridge
+      description: >
+        Stores the bot token encrypted at rest, rotates the webhook secret and
+        returns that secret once. allowed_chat_ids is a 1-20 item array of
+        Telegram chat ids; for group control also include administrator user
+        ids. Optional public_base_url must be HTTPS and pass anti-SSRF checks;
+        with register_webhook=true the hub calls Telegram setWebhook.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bot_token, allowed_chat_ids]
+              properties:
+                bot_token: { type: string }
+                bot_username: { type: string, nullable: true }
+                allowed_chat_ids: { type: array, items: { type: integer } }
+                notify_needs_you: { type: boolean }
+                notify_urgent: { type: boolean }
+                notify_circuit_open: { type: boolean }
+                enabled: { type: boolean }
+                register_webhook: { type: boolean }
+                public_base_url: { type: string, nullable: true }
+      responses:
+        "200": { description: Saved bridge plus one-time webhook_secret }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "502": { description: Telegram getMe validation failed }
+    delete:
+      summary: Remove the workspace Telegram bridge
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Deleted }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: No bridge exists in this workspace }
+  /v1/bridges/telegram/test:
+    post:
+      summary: Send a Telegram test ping to every allowed chat
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Per-chat delivery outcomes }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: No bridge exists in this workspace }
+  /webhooks/telegram/{workspace_slug}:
+    post:
+      summary: Telegram callback webhook for inline approve/reject buttons
+      description: >
+        Telegram must send X-Telegram-Bot-Api-Secret-Token. The hub compares
+        its SHA-256 digest in constant time with the stored hash, requires the
+        callback chat and sender ids to be allow-listed, and supports
+        triage:<id>:approve/reject, approval:<id>:approve/reject plus the
+        legacy approve:<id>/reject:<id> forms when unambiguous. Decisions use
+        the same atomic pending-only updates as the REST endpoints, so double
+        taps are idempotent. Successful decisions are ledgered, publish the
+        normal live event, answer the callback query and edit the message.
+      parameters:
+        - name: workspace_slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Telegram-Bot-Api-Secret-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Callback accepted or gracefully ignored }
+        "400": { description: Malformed or unsupported callback payload }
+        "401": { description: Missing or incorrect webhook secret }
+        "403": { description: Bridge disabled or chat/sender not allow-listed }
+        "404": { description: Workspace bridge not found }
+  /ui/api/push/vapid-key:
+    get:
+      summary: Browser push VAPID public key for the signed-in human
+      responses:
+        "200": { description: public_key }
+        "401": { description: Not signed in }
+  /ui/api/push/subscribe:
+    post:
+      summary: Subscribe the signed-in human's browser to mobile push alerts
+      description: >
+        endpoint must be HTTPS, at most 2048 characters, and pass anti-SSRF
+        literal validation. p256dh/auth may be top-level or nested under keys,
+        matching the browser PushSubscription JSON shape; they are never
+        returned by later API responses.
+      responses:
+        "201": { description: Subscription upserted }
+        "400": { description: Invalid endpoint or keys }
+        "401": { description: Not signed in }
+  /ui/api/push/unsubscribe:
+    post:
+      summary: Remove one browser push subscription for the signed-in human
+      responses:
+        "200": { description: deleted boolean }
+        "401": { description: Not signed in }
   /v1/triage/rules:
     get:
       summary: List triage risk rules for the caller's workspace

@@ -78,6 +78,9 @@ pub struct AppState {
     /// Last manual run-now trigger per schedule; memory-only because this is
     /// anti-spam protection, not durable audit state.
     pub schedule_run_now: Arc<Mutex<HashMap<i64, std::time::Instant>>>,
+    /// Telegram Bot API base URL. Tests point this at a local mock; production
+    /// uses the default public API origin.
+    pub telegram_api_base: String,
 }
 
 /// OAuth 2.0 (Google / GitHub) & transactional email configuration for
@@ -413,6 +416,10 @@ impl AppState {
             sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
             auth_providers: AuthProvidersConfig::from_env(),
             schedule_run_now: Arc::new(Mutex::new(HashMap::new())),
+            telegram_api_base: std::env::var("AGHUB_TELEGRAM_API_BASE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "https://api.telegram.org".to_string()),
         }
     }
 }

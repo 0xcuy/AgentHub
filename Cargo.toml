@@ -24,6 +24,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures-util = "0.3"
 tokio-stream = { version = "0.1", features = ["sync"] }
+atomic_web_push = { path = "vendor/atomic_web_push", default-features = false, features = ["reqwest-client"] }
+aes-gcm = "0.10.3"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

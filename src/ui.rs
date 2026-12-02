@@ -28,6 +28,8 @@ const CORRECTIONS_JS: &str = include_str!("../static/corrections.js");
 const CONVERSATIONS_JS: &str = include_str!("../static/conversations.js");
 const DELEGATIONS_JS: &str = include_str!("../static/delegations.js");
 const REVIEWS_JS: &str = include_str!("../static/reviews.js");
+const BRIDGES_JS: &str = include_str!("../static/bridges.js");
+const SERVICE_WORKER: &str = include_str!("../static/sw.js");
 const CHANGELOG: &str = include_str!("../static/changelog.html");
 const CHANGELOG_JS: &str = include_str!("../static/changelog.js");
 const FONT_INTER: &[u8] = include_bytes!("../static/fonts/inter.woff2");
@@ -135,6 +137,11 @@ fn reviews_asset() -> &'static Asset {
     ASSET.get_or_init(|| identify(REVIEWS_JS.as_bytes()))
 }
 
+fn bridges_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(BRIDGES_JS.as_bytes()))
+}
+
 fn changelog_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(CHANGELOG_JS.as_bytes()))
@@ -211,6 +218,10 @@ fn app_html() -> &'static str {
         .replace(
             "/reviews.js\"",
             &format!("/reviews.js?v={}\"", reviews_asset().version),
+        )
+        .replace(
+            "/bridges.js\"",
+            &format!("/bridges.js?v={}\"", bridges_asset().version),
         )
     })
 }
@@ -399,6 +410,32 @@ pub async fn schedules_script(uri: Uri, headers: HeaderMap) -> Response {
         &uri,
         &headers,
     )
+}
+
+pub async fn bridges_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        bridges_asset(),
+        BRIDGES_JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+/// Root-scoped service worker. It revalidates every load and declares an
+/// explicitly broad scope; push notifications otherwise keep an old worker.
+pub async fn service_worker() -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/javascript; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::HeaderName::from_static("service-worker-allowed"),
+        HeaderValue::from_static("/"),
+    );
+    (StatusCode::OK, headers, SERVICE_WORKER).into_response()
 }
 
 pub async fn triage_script(uri: Uri, headers: HeaderMap) -> Response {

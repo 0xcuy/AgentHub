@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -575,9 +575,23 @@ pub async fn logout(
         .next()
         .unwrap_or("");
     if !token.is_empty() {
-        state
-            .db
-            .with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [token]))?;
+        state.db.try_with(|c| {
+            let tx = c.transaction()?;
+            let user_id = tx
+                .query_row("SELECT user_id FROM sessions WHERE id = ?1", [token], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .optional()?
+                .flatten();
+            tx.execute("DELETE FROM sessions WHERE id = ?1", [token])?;
+            if let Some(user_id) = user_id {
+                tx.execute(
+                    "DELETE FROM push_subscriptions WHERE user_id = ?1",
+                    [user_id],
+                )?;
+            }
+            tx.commit().map_err(ApiError::from)
+        })?;
     }
     Ok((
         StatusCode::OK,

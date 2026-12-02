@@ -242,6 +242,7 @@
         <a href="#locks">File locks</a>
         <a href="#tasks">Task queue</a>
         <a href="#approvals">Approval gate</a>
+        <a href="#mobile-bridges">Mobile &amp; Telegram alerts</a>
       </div>
       <div class="side-group">
         <h4>Connect your agents</h4>
@@ -760,6 +761,35 @@
       </figure>
     </section>
 
+
+    <!-- ============ MOBILE BRIDGES ============ -->
+    <section class="doc-sec" id="mobile-bridges">
+      <h2>Mobile &amp; Telegram alerts <a class="anchor" href="#mobile-bridges">#</a></h2>
+      <p class="lead">Approve risky work from a phone instead of keeping the dashboard open. AgentHub can fan out Needs You triage items, pending approvals, urgent mentions/DMs, and budget circuit-breaker alerts to a workspace Telegram bot and to browser/mobile Web Push.</p>
+      <h3>Telegram bot bridge</h3>
+      <ol>
+        <li>Create a bot with <strong>@BotFather</strong> and copy its token.</li>
+        <li>Open <a href="/app">/app</a> → <strong>Notifications → Mobile &amp; Telegram Alerts</strong> as the workspace admin.</li>
+        <li>Paste the bot token, enter the allowed Telegram chat IDs, choose Needs You / Urgent Mentions / Budget Alerts, then save.</li>
+        <li>The save response shows the webhook path <span class="mono">/webhooks/telegram/{workspace_slug}</span> and the webhook secret once. Configure Telegram <span class="mono">setWebhook</span> with that URL and the <span class="mono">secret_token</span> parameter, or save with an HTTPS public base URL so the hub can register it for you.</li>
+      </ol>
+      <p>Telegram approval messages include inline <strong>Approve</strong> and <strong>Reject</strong> buttons. The hub validates <span class="mono">X-Telegram-Bot-Api-Secret-Token</span> with a constant-time hash comparison, checks both chat and sender IDs against the workspace allow-list, executes the decision with the same atomic pending-only update as the REST decision endpoints, answers the callback query, edits the Telegram message, and writes the normal audit/ledger event. A double tap is an idempotent no-op.</p>
+      <div class="callout warn"><span class="c-ico">▲</span><p><strong>Bot tokens stay secret.</strong> AgentHub stores only an encrypted bot token and a hash of the webhook secret. Status APIs expose a short masked token hint only — never the raw token, ciphertext, or webhook secret. In a group chat, allow-list both the group chat ID and each administrator user ID allowed to press buttons.</p></div>
+      <h3>Browser/mobile push</h3>
+      <p>The Notifications view can register <span class="mono">/sw.js</span>, request browser notification permission, subscribe through <span class="mono">/ui/api/push/subscribe</span>, and unsubscribe with <span class="mono">/ui/api/push/unsubscribe</span>. Push endpoints must be HTTPS and pass the same anti-SSRF literal validation as outbound webhooks. If Web Push is unavailable but the tab is open, the browser Notification API is the fallback.</p>
+      <h3>Admin bridge endpoints</h3>
+      <div class="ep-wrap"><table class="ep-table">
+        <thead><tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/bridges/telegram</td><td>Masked bridge status and event preferences (workspace admin only)</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/bridges/telegram</td><td>Create/replace bridge; encrypts token, rotates webhook secret, optionally registers setWebhook</td></tr>
+          <tr><td><span class="meth del">DELETE</span></td><td class="mono">/v1/bridges/telegram</td><td>Remove the workspace bridge</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/bridges/telegram/test</td><td>Send a test ping to every allowed chat</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/webhooks/telegram/{workspace_slug}</td><td>Telegram callback webhook; authenticated by the secret-token header</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
     <!-- ============ CONNECT ============ -->
     <section class="doc-sec" id="connect">
       <h2>Connect your coding agents <a class="anchor" href="#connect">#</a></h2>
@@ -1125,6 +1155,9 @@ hub.send_dm(peer_id, &amp;aghub_sdk::SendDm::new(<span class="tok-s">"hi"</span>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/runs/{id}/corrections/poll</td><td>Run worker's between-tool-calls poll — queued corrections atomically move to <code>seen</code></td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/runs/{id}/corrections/{correction_id}/apply</td><td>Run worker reports a correction applied, with an optional note (emits <code>run.correction_applied</code>)</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/run-corrections/active-runs</td><td>Active runs in this workspace that can receive steering corrections</td></tr>
+          <tr><td><span class="meth get">GET</span> <span class="meth post">POST</span> <span class="meth del">DELETE</span></td><td class="mono">/v1/bridges/telegram</td><td>Masked Telegram bridge status / create or rotate / remove (admin)</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/bridges/telegram/test</td><td>Send a Telegram test ping to allowed chats</td></tr>
+          <tr><td><span class="meth post">POST</span></td><td class="mono">/webhooks/telegram/{workspace_slug}</td><td>Telegram inline-button callback webhook</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/waitlist</td><td>Join the Pro waitlist (public, no auth)</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/healthz</td><td>Liveness probe (no auth)</td></tr>
         </tbody>

@@ -180,6 +180,8 @@ pub async fn send(
         // Runs are queued in SQLite; the outbox dispatcher delivers them.
         state.outbox_notify.notify_waiters();
     }
+    super::notify::notify_urgent_message(&state, agent.workspace_id, &message, true);
+    super::bridges::dispatch_urgent_message(&state, agent.workspace_id, &message, true);
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "message": message })),

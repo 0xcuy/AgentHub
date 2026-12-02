@@ -1329,6 +1329,7 @@ fn message_send_inner(
             Ok(v) => v,
             Err(e) => return rpc_internal(id, "create gated A2A task", &e),
         };
+        super::bridges::dispatch_triage_needs_you(state, &item);
         state.events.publish(LiveEvent::TriagePending {
             workspace_id: caller.workspace_id,
             item,
@@ -1445,6 +1446,7 @@ fn load_task_or_error(
 
 fn publish_sync_events(state: &AppState, workspace_id: i64, events: SyncEvents) {
     if let Some(item) = events.triage_pending {
+        super::bridges::dispatch_triage_needs_you(state, &item);
         state
             .events
             .publish(LiveEvent::TriagePending { workspace_id, item });
