@@ -80,6 +80,12 @@ impl LedgerKey {
         self.source
     }
 
+    /// Internal key material for deriving separate installation-local keys.
+    /// Never serialized, logged, or exposed through an API.
+    pub(crate) fn master_bytes(&self) -> &[u8] {
+        &self.master
+    }
+
     fn env_key() -> Result<Option<Vec<u8>>, String> {
         match std::env::var("AGHUB_LEDGER_KEY") {
             Ok(raw) if !raw.trim().is_empty() => {

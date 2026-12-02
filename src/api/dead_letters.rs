@@ -107,21 +107,21 @@ impl Failure {
 }
 
 #[derive(Clone, Copy)]
-enum ResolvedTarget {
+pub(crate) enum ResolvedTarget {
     Dm(i64),
     Channel(i64),
 }
 
-struct SenderRef {
-    id: i64,
-    handle: String,
-    workspace_id: i64,
+pub(crate) struct SenderRef {
+    pub(crate) id: i64,
+    pub(crate) handle: String,
+    pub(crate) workspace_id: i64,
 }
 
-struct InsertedMessage {
-    message: Message,
-    run_ids: Vec<i64>,
-    receipts: Vec<(i64, i64)>,
+pub(crate) struct InsertedMessage {
+    pub(crate) message: Message,
+    pub(crate) run_ids: Vec<i64>,
+    pub(crate) receipts: Vec<(i64, i64)>,
 }
 
 enum DeliverWrite {
@@ -617,7 +617,7 @@ fn insert_channel_message_tx(
     })
 }
 
-fn publish_inserted(state: &AppState, inserted: &InsertedMessage) {
+pub(crate) fn publish_inserted(state: &AppState, inserted: &InsertedMessage) {
     for (agent_id, receipt_id) in &inserted.receipts {
         state.events.publish(LiveEvent::InboxMessage {
             agent_id: *agent_id,
@@ -630,7 +630,7 @@ fn publish_inserted(state: &AppState, inserted: &InsertedMessage) {
     }
 }
 
-fn publish_dead_letter(state: &AppState, workspace_id: i64, dead_letter: Value) {
+pub(crate) fn publish_dead_letter(state: &AppState, workspace_id: i64, dead_letter: Value) {
     state.events.publish(LiveEvent::ReplyDeliveryFailed {
         workspace_id,
         dead_letter,
@@ -649,7 +649,7 @@ fn target_failure_error(failure: &Failure) -> ApiError {
     }
 }
 
-fn sender_ref(agent: &crate::models::Agent) -> SenderRef {
+pub(crate) fn sender_ref(agent: &crate::models::Agent) -> SenderRef {
     SenderRef {
         id: agent.id,
         handle: agent.handle.clone(),
@@ -717,6 +717,174 @@ fn enforce_dead_letter_quota_tx(
         ));
     }
     Ok(())
+}
+
+pub(crate) enum GeneratedReplyWrite {
+    Delivered(Box<InsertedMessage>),
+    DeadLettered {
+        failure_code: String,
+        failure_reason: String,
+        dead_letter: Value,
+    },
+}
+
+/// Internal variant of POST /v1/replies/deliver used by the built-in cloud
+/// runner. The target is already a numeric conversation id, but all channel
+/// membership/post-policy and DM policy checks are enforced exactly as they
+/// are for externally generated replies. Failed delivery still preserves the
+/// generated body as a dead letter so paid model output is not lost.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver_generated_reply_tx(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    run_id: Option<i64>,
+    target_type: &str,
+    target_id: i64,
+    body: &str,
+    reply_to_id: Option<i64>,
+    metadata: &Value,
+) -> Result<GeneratedReplyWrite, ApiError> {
+    let raw = target_id.to_string();
+    let target = match target_type {
+        "dm" => {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1 AND workspace_id = ?2)",
+                params![target_id, sender.workspace_id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return dead_letter_write(
+                    tx,
+                    sender,
+                    run_id,
+                    target_type,
+                    &raw,
+                    Failure::new(
+                        "recipient_not_found",
+                        "recipient not found in this workspace",
+                    ),
+                    body,
+                    reply_to_id,
+                    metadata,
+                );
+            }
+            if !super::ledger::dm_allowed_conn(tx, sender.workspace_id, sender.id, target_id)? {
+                return dead_letter_write(
+                    tx,
+                    sender,
+                    run_id,
+                    target_type,
+                    &raw,
+                    Failure::new(
+                        "dm_policy_blocked",
+                        "direct messages to this agent are restricted by policy",
+                    ),
+                    body,
+                    reply_to_id,
+                    metadata,
+                );
+            }
+            ResolvedTarget::Dm(target_id)
+        }
+        "channel" => match channel_access_tx(tx, sender, target_id)? {
+            Ok(_) => ResolvedTarget::Channel(target_id),
+            Err(failure) => {
+                return dead_letter_write(
+                    tx,
+                    sender,
+                    run_id,
+                    target_type,
+                    &raw,
+                    failure,
+                    body,
+                    reply_to_id,
+                    metadata,
+                )
+            }
+        },
+        _ => {
+            return dead_letter_write(
+                tx,
+                sender,
+                run_id,
+                target_type,
+                &raw,
+                Failure::new(
+                    "target_type_invalid",
+                    "target_type must be 'dm' or 'channel'",
+                ),
+                body,
+                reply_to_id,
+                metadata,
+            )
+        }
+    };
+    let reply_valid = match target {
+        ResolvedTarget::Dm(recipient_id) => {
+            validate_dm_reply_tx(tx, sender.id, recipient_id, reply_to_id)?
+        }
+        ResolvedTarget::Channel(channel_id) => {
+            validate_channel_reply_tx(tx, channel_id, reply_to_id)?
+        }
+    };
+    if let Err(failure) = reply_valid {
+        return dead_letter_write(
+            tx,
+            sender,
+            run_id,
+            target_type,
+            &raw,
+            failure,
+            body,
+            reply_to_id,
+            metadata,
+        );
+    }
+    let inserted = match target {
+        ResolvedTarget::Dm(recipient_id) => {
+            insert_dm_message_tx(tx, sender, recipient_id, body, reply_to_id, true)?
+        }
+        ResolvedTarget::Channel(channel_id) => {
+            insert_channel_message_tx(tx, sender, channel_id, body, reply_to_id, true)?
+        }
+    };
+    Ok(GeneratedReplyWrite::Delivered(Box::new(inserted)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dead_letter_write(
+    tx: &rusqlite::Transaction,
+    sender: &SenderRef,
+    run_id: Option<i64>,
+    target_type: &str,
+    raw: &str,
+    failure: Failure,
+    body: &str,
+    reply_to_id: Option<i64>,
+    metadata: &Value,
+) -> Result<GeneratedReplyWrite, ApiError> {
+    enforce_dead_letter_body_limit(body)?;
+    enforce_dead_letter_quota_tx(tx, sender.workspace_id)?;
+    let id = insert_dead_letter_tx(
+        tx,
+        sender,
+        &DeadLetterDraft {
+            run_id,
+            target_type,
+            target_raw: raw,
+            failure: &failure,
+            reply_body: body,
+            reply_to_id,
+            metadata,
+        },
+    )?;
+    let dead_letter =
+        load_dead_letter_tx(tx, sender.workspace_id, id)?.expect("dead letter inserted");
+    Ok(GeneratedReplyWrite::DeadLettered {
+        failure_code: failure.code,
+        failure_reason: failure.reason,
+        dead_letter,
+    })
 }
 
 /// POST /v1/replies/deliver — deliver a generated reply, or preserve it as a

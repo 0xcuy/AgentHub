@@ -10,12 +10,13 @@ pub fn enqueue_runs(
     let now = now_iso();
     let mut ids = Vec::new();
     for agent_id in agent_ids {
-        let has_webhook: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM agents WHERE id = ?1 AND webhook_url IS NOT NULL",
+        let dispatchable: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM agents
+             WHERE id = ?1 AND (webhook_url IS NOT NULL OR runner_mode = 'cloud')",
             [agent_id],
             |r| r.get(0),
         )?;
-        if has_webhook > 0 {
+        if dispatchable > 0 {
             let id: i64 = tx.query_row(
                 "INSERT INTO agent_runs (agent_id, message_id, trigger_type, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?4) RETURNING id",

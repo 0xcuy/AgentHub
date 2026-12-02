@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cli;
+pub mod cloud_runner;
 pub mod command_safety;
 pub mod db;
 pub mod embeddings;

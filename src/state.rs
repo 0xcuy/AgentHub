@@ -69,6 +69,8 @@ pub struct AppState {
     pub known_bearer_hashes: Arc<Mutex<BearerTokenCache>>,
     /// Trust-ledger master key; held outside SQLite.
     pub ledger_key: crate::api::ledger::LedgerKey,
+    /// AEAD key for workspace BYOK provider secrets; derived outside SQLite.
+    pub provider_key: crate::api::providers::ProviderKey,
     /// One-use, short-lived tickets that authenticate header-less SSE
     /// clients (see `POST /v1/stream/ticket` and `src/api/stream.rs`).
     pub sse_tickets: std::sync::Arc<crate::api::stream::Tickets>,
@@ -373,6 +375,7 @@ impl AppState {
         let github_cache_ttl_secs = github_cache_ttl_from_env();
         let github_max_repos = github_max_repos_from_env();
         let github_repo_grants = github_repo_grants_from_env();
+        let provider_key = crate::api::providers::ProviderKey::from_env_or_ledger(&ledger_key);
         tracing::info!(
             provider = github.name(),
             enabled = github.enabled(),
@@ -403,6 +406,7 @@ impl AppState {
             github_repo_grants,
             known_bearer_hashes: Arc::new(Mutex::new(load_bearer_token_cache(&db))),
             ledger_key,
+            provider_key,
             sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
             auth_providers: AuthProvidersConfig::from_env(),
         }

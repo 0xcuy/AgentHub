@@ -20,6 +20,10 @@ pub struct Agent {
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub last_seen_at: Option<String>,
+    pub runner_mode: String,
+    pub provider_id: Option<i64>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
 }
 
 /// Live heartbeat statuses an agent may report. `offline` is never stored —
@@ -68,6 +72,14 @@ pub struct CreateAgent {
     pub webhook_url: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub runner_mode: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<i64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +92,17 @@ pub struct UpdateAgent {
     pub role: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub runner_mode: Option<String>,
+    /// Absent = keep, null = clear, number = set.
+    #[serde(default, deserialize_with = "present_or_null_i64")]
+    pub provider_id: Option<Option<i64>>,
+    /// Absent = keep, null = clear, string = set.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub model: Option<Option<String>>,
+    /// Absent = keep, null = clear, string = set.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub system_prompt: Option<Option<String>>,
 }
 
 pub const AVATAR_PRESETS: [&str; 8] = [
@@ -111,6 +134,17 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<String>::deserialize(d).map(Some)
+}
+
+fn present_or_null_i64<'de, D>(d: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(d).map(Some)
+}
+
+pub fn valid_runner_mode(v: &str) -> bool {
+    matches!(v, "external" | "cloud")
 }
 
 #[derive(Serialize)]

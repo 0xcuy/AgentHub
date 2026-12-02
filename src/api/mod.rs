@@ -25,6 +25,7 @@ pub mod notes;
 pub mod notify;
 pub mod oauth;
 pub mod proofs;
+pub mod providers;
 pub mod queue;
 pub mod reactions;
 pub mod reviews;
@@ -146,6 +147,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))
+        .route(
+            "/v1/providers",
+            get(providers::list).post(providers::create),
+        )
+        .route("/v1/providers/{id}", delete(providers::remove))
+        .route("/v1/providers/{id}/test", post(providers::test_connection))
         .route("/v1/me/export", get(agents::export))
         .route("/v1/channels", post(channels::create).get(channels::list))
         .route("/v1/channels/{id}", patch(channels::update))
@@ -492,7 +499,7 @@ pub fn require_agent_stream(
 /// Same column order as `agents::AGENT_COLS`; kept local because api/mod.rs
 /// must not reach into the agents module's private items.
 const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, \
-heartbeat_status, current_task, repo, branch, last_seen_at";
+heartbeat_status, current_task, repo, branch, last_seen_at, runner_mode, provider_id, model, system_prompt";
 
 fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
     state.db.try_with(|c| {
@@ -523,6 +530,10 @@ fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
         repo: r.get(10)?,
         branch: r.get(11)?,
         last_seen_at: r.get(12)?,
+        runner_mode: r.get(13)?,
+        provider_id: r.get(14)?,
+        model: r.get(15)?,
+        system_prompt: r.get(16)?,
     })
 }
 

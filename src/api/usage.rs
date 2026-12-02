@@ -165,6 +165,81 @@ fn guard_trip_reason(policy: &GuardPolicy, cost: f64, repeated: i64) -> Option<&
     }
 }
 
+/// Internal circuit check for server-side executors. The public report API is
+/// intentionally agent-authenticated, but the built-in runner spends the
+/// workspace key itself and must enforce exactly the same policy row.
+pub(crate) fn cloud_circuit_open(
+    c: &rusqlite::Connection,
+    workspace_id: i64,
+    agent_id: i64,
+) -> rusqlite::Result<bool> {
+    Ok(ensure_policy(c, workspace_id, agent_id)?.circuit_state == "open")
+}
+
+/// Record one server-side model invocation and apply the circuit-breaker
+/// policy atomically. Returns the trip reason when this event opened the
+/// circuit. Unlike the public endpoint there is no caller-confusion check:
+/// the runner already proved the run belongs to this agent in this workspace.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_cloud_usage_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: i64,
+    agent_id: i64,
+    run_id: i64,
+    model: &str,
+    input_tokens: i64,
+    output_tokens: i64,
+    cached_tokens: i64,
+    cost_usd: f64,
+    error_signature: Option<&str>,
+) -> rusqlite::Result<Option<&'static str>> {
+    let policy = ensure_policy(tx, workspace_id, agent_id)?;
+    if policy.circuit_state == "open" {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO agent_usage_events
+           (workspace_id, agent_id, run_id, model, input_tokens, output_tokens,
+            cached_tokens, cost_usd, step_name, error_signature, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'cloud_runner', ?9, ?10)",
+        params![
+            workspace_id,
+            agent_id,
+            run_id,
+            model,
+            input_tokens.max(0),
+            output_tokens.max(0),
+            cached_tokens.max(0),
+            if cost_usd.is_finite() {
+                cost_usd.max(0.0)
+            } else {
+                0.0
+            },
+            error_signature,
+            now_iso(),
+        ],
+    )?;
+    let cost = today_cost(tx, workspace_id, agent_id)?;
+    let repeated = consecutive_error_count(
+        tx,
+        workspace_id,
+        agent_id,
+        policy.reset_at.as_deref(),
+        policy.max_repeated_errors,
+    )?;
+    let reason = guard_trip_reason(&policy, cost, repeated);
+    if let Some(reason) = reason {
+        let now = now_iso();
+        tx.execute(
+            "UPDATE agent_guard_policies
+             SET circuit_state = 'open', tripped_reason = ?1, tripped_at = ?2, updated_at = ?2
+             WHERE workspace_id = ?3 AND agent_id = ?4",
+            params![reason, now, workspace_id, agent_id],
+        )?;
+    }
+    Ok(reason)
+}
+
 fn usage_status_json(
     allowed: bool,
     policy: &GuardPolicy,

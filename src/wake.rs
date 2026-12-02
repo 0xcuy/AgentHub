@@ -39,7 +39,7 @@ pub fn mention_matches(body_lower: &str, handle: &str) -> bool {
 /// lowercased here so live routing and dry runs share one code path.
 /// `explicit_wake` is the sender's `wake=true` flag. The result is the
 /// routing decision only — whether a run is actually dispatched also
-/// requires the member to have a webhook (see `webhook_verdict`).
+/// requires the member to have a dispatchable runner (see `webhook_verdict`).
 pub fn wake_verdict(
     wake_mode: &str,
     explicit_wake: bool,
@@ -72,21 +72,22 @@ pub fn wake_verdict(
     }
 }
 
-/// Full wake gateway decision for one member, including the webhook
+/// Full wake gateway decision for one member, including the execution-runner
 /// requirement `triggers::enqueue_runs` applies at dispatch time: a member
-/// matched by no wake rule, or one without a webhook_url, gets no run.
+/// matched by no wake rule, or one with neither a webhook_url nor a cloud
+/// runner, gets no run.
 pub fn webhook_verdict(
     wake_mode: &str,
     explicit_wake: bool,
     body: &str,
     handle: &str,
-    has_webhook: bool,
+    has_runner: bool,
 ) -> (Verdict, &'static str) {
     let (verdict, reason) = wake_verdict(wake_mode, explicit_wake, body, handle);
-    if verdict == Verdict::WouldWake && !has_webhook {
+    if verdict == Verdict::WouldWake && !has_runner {
         return (
             Verdict::WouldSkip,
-            "wake rule matched but the member has no webhook_url, so no run is dispatched",
+            "wake rule matched but the member has neither a webhook_url nor a cloud runner, so no run is dispatched",
         );
     }
     (verdict, reason)
@@ -163,10 +164,10 @@ mod tests {
     }
 
     #[test]
-    fn matched_member_without_webhook_is_skipped() {
+    fn matched_member_without_runner_is_skipped() {
         let (v, reason) = webhook_verdict("all", false, "hi", "alpha", false);
         assert_eq!(v, Verdict::WouldSkip);
-        assert!(reason.contains("no webhook_url"));
+        assert!(reason.contains("neither a webhook_url nor a cloud runner"));
         let (v, _) = webhook_verdict("all", false, "hi", "alpha", true);
         assert_eq!(v, Verdict::WouldWake);
     }

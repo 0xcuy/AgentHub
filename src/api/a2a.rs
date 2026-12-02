@@ -1901,6 +1901,10 @@ mod tests {
             repo: None,
             branch: None,
             last_seen_at: None,
+            runner_mode: "external".to_string(),
+            provider_id: None,
+            model: None,
+            system_prompt: None,
         }
     }
 
