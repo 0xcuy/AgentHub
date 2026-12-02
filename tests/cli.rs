@@ -419,7 +419,13 @@ async fn mcp_lock_file_conflict_and_release() {
     let payload: Value =
         serde_json::from_str(res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(payload["refreshed"], true, "{payload}");
-    assert_eq!(payload["lock"]["remaining_secs"], 60);
+    // Tolerate the same 1s TTL skew the first-lease check above allows for:
+    // on a slow CI runner the refreshed lease can already read as 59.
+    let refreshed_remaining = payload["lock"]["remaining_secs"].as_i64().unwrap();
+    assert!(
+        (59..=60).contains(&refreshed_remaining),
+        "refreshed lease is a 60s TTL, got {refreshed_remaining}"
+    );
 
     // list + unlock roundtrip
     let res = mcp::handle_message(
