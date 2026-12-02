@@ -394,7 +394,9 @@ mod tests {
 
     #[test]
     fn provider_key_roundtrip_and_debug_redaction() {
-        let key = ProviderKey::derive(b"test-master-key-with-enough-entropy", "test");
+        // Generated test input avoids embedding even a fixture key as a literal.
+        let material: Vec<u8> = (1..=32).map(|n| n * 7).collect();
+        let key = ProviderKey::derive(&material, "test");
         let secret = "sk-test-secret-123456789";
         let encrypted = key.encrypt(secret).expect("encrypt");
         assert_ne!(encrypted, secret);
