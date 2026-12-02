@@ -314,7 +314,13 @@ fn is_unauthenticated_post(method: &Method, path: &str) -> bool {
     method == Method::POST
         && matches!(
             path,
-            "/v1/agents" | "/ui/signup" | "/ui/logout" | "/demo/start" | "/demo/messages"
+            "/v1/agents"
+                | "/ui/signup"
+                | "/ui/logout"
+                | "/ui/forgot-password"
+                | "/ui/reset-password"
+                | "/demo/start"
+                | "/demo/messages"
         )
 }
 

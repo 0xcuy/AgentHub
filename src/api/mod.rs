@@ -23,6 +23,7 @@ pub mod messages;
 pub mod needs_you;
 pub mod notes;
 pub mod notify;
+pub mod oauth;
 pub mod proofs;
 pub mod queue;
 pub mod reactions;
@@ -56,6 +57,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))
+        .route("/reset-password", get(crate::ui::reset_password_page))
+        .route("/ui/api/auth/providers", get(oauth::list_providers))
+        .route("/auth/{provider}", get(oauth::start))
+        .route("/auth/{provider}/callback", get(oauth::callback))
+        .route("/ui/forgot-password", post(oauth::forgot_password))
+        .route("/ui/reset-password", post(oauth::reset_password))
         .route("/connect", get(crate::ui::connect_page))
         .route("/app", get(crate::ui::app_page))
         .route("/static/app.css", get(crate::ui::stylesheet))

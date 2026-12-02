@@ -72,6 +72,111 @@ pub struct AppState {
     /// One-use, short-lived tickets that authenticate header-less SSE
     /// clients (see `POST /v1/stream/ticket` and `src/api/stream.rs`).
     pub sse_tickets: std::sync::Arc<crate::api::stream::Tickets>,
+    pub auth_providers: AuthProvidersConfig,
+}
+
+/// OAuth 2.0 (Google / GitHub) & transactional email configuration for
+/// human browser auth. Loaded cleanly from environment variables at startup;
+/// tests construct custom instances pointing at local mock HTTP servers.
+#[derive(Clone)]
+pub struct AuthProvidersConfig {
+    pub public_base_url: Option<String>,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    pub google_auth_url: String,
+    pub google_token_url: String,
+    pub google_userinfo_url: String,
+    pub github_client_id: Option<String>,
+    pub github_client_secret: Option<String>,
+    pub github_auth_url: String,
+    pub github_token_url: String,
+    pub github_user_url: String,
+    pub github_emails_url: String,
+    pub resend_api_key: Option<String>,
+    pub resend_api_url: String,
+    pub mail_from: String,
+    pub oauth_state_secret: [u8; 32],
+}
+
+impl std::fmt::Debug for AuthProvidersConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthProvidersConfig")
+            .field("public_base_url", &self.public_base_url)
+            .field("google_enabled", &self.google_enabled())
+            .field("github_enabled", &self.github_enabled())
+            .field("password_reset_enabled", &self.password_reset_enabled())
+            .finish()
+    }
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+impl Default for AuthProvidersConfig {
+    fn default() -> Self {
+        use sha2::{Digest, Sha256};
+        let secret = if let Some(raw) = non_empty_env("AGHUB_OAUTH_SECRET") {
+            let d = Sha256::digest(raw.as_bytes());
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&d);
+            key
+        } else {
+            let mut key = [0u8; 32];
+            rand::fill(&mut key);
+            key
+        };
+        Self {
+            public_base_url: non_empty_env("PUBLIC_URL")
+                .or_else(|| non_empty_env("AGHUB_PUBLIC_URL"))
+                .map(|u| u.trim_end_matches('/').to_string()),
+            google_client_id: None,
+            google_client_secret: None,
+            google_auth_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            google_token_url: "https://oauth2.googleapis.com/token".into(),
+            google_userinfo_url: "https://openidconnect.googleapis.com/v1/userinfo".into(),
+            github_client_id: None,
+            github_client_secret: None,
+            github_auth_url: "https://github.com/login/oauth/authorize".into(),
+            github_token_url: "https://github.com/login/oauth/access_token".into(),
+            github_user_url: "https://api.github.com/user".into(),
+            github_emails_url: "https://api.github.com/user/emails".into(),
+            resend_api_key: None,
+            resend_api_url: "https://api.resend.com/emails".into(),
+            mail_from: "AgentHub <noreply@hub.sieralabs.com>".into(),
+            oauth_state_secret: secret,
+        }
+    }
+}
+
+impl AuthProvidersConfig {
+    pub fn from_env() -> Self {
+        let base = Self::default();
+        Self {
+            google_client_id: non_empty_env("GOOGLE_CLIENT_ID"),
+            google_client_secret: non_empty_env("GOOGLE_CLIENT_SECRET"),
+            github_client_id: non_empty_env("GITHUB_CLIENT_ID"),
+            github_client_secret: non_empty_env("GITHUB_CLIENT_SECRET"),
+            resend_api_key: non_empty_env("RESEND_API_KEY"),
+            mail_from: non_empty_env("AGHUB_MAIL_FROM").unwrap_or(base.mail_from),
+            ..base
+        }
+    }
+
+    pub fn google_enabled(&self) -> bool {
+        self.google_client_id.is_some() && self.google_client_secret.is_some()
+    }
+
+    pub fn github_enabled(&self) -> bool {
+        self.github_client_id.is_some() && self.github_client_secret.is_some()
+    }
+
+    pub fn password_reset_enabled(&self) -> bool {
+        self.resend_api_key.is_some()
+    }
 }
 
 pub const DEFAULT_MEMORY_CAP: usize = 500;
@@ -299,6 +404,7 @@ impl AppState {
             known_bearer_hashes: Arc::new(Mutex::new(load_bearer_token_cache(&db))),
             ledger_key,
             sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
+            auth_providers: AuthProvidersConfig::from_env(),
         }
     }
 }

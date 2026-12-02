@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141416">
+<title>Reset password — AgentHub</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; padding: 108px var(--sp-5) var(--sp-6); position: relative; }
+  .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
+  .aurora i { position: absolute; border-radius: 50%; filter: blur(100px); opacity: .26; }
+  .aurora i:nth-child(1) { width: 42vw; height: 42vw; background: #5eead4; top: -12vw; left: -8vw; }
+  .aurora i:nth-child(2) { width: 32vw; height: 32vw; background: #d6adf2; bottom: -10vw; right: -6vw; opacity: .18; }
+  .gridlines { position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background-image: linear-gradient(rgba(94,234,212,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(94,234,212,.04) 1px, transparent 1px);
+    background-size: 56px 56px;
+    -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 30%, #000 40%, transparent 100%);
+    mask-image: radial-gradient(ellipse 90% 70% at 50% 30%, #000 40%, transparent 100%); }
+  .auth-card {
+    position: relative; overflow: hidden; width: 100%; max-width: 430px;
+    background: rgba(24, 24, 29, 0.90); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    border: 1px solid var(--border-strong); border-radius: var(--r-xl);
+    padding: 40px var(--sp-6) var(--sp-7); box-shadow: var(--shadow-2);
+  }
+  .auth-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(214,173,242,.5), rgba(94,234,212,.45), transparent); }
+  .auth-card h1 { font-size: clamp(24px, 4vw, 30px); letter-spacing: -.03em; margin: 0 0 var(--sp-2); text-align: center; }
+  .auth-card .sub { color: var(--muted); margin: 0 0 var(--sp-5); font-size: var(--fs-md); line-height: 1.55; text-align: center; }
+  .form-alert { background: rgba(251,113,133,.08); border: 1px solid rgba(251,113,133,.3); color: #fda4af;
+    border-radius: var(--r-md); padding: 10px var(--sp-3); font-size: var(--fs-sm); margin-bottom: var(--sp-4); display: none; }
+  .form-alert.show { display: block; }
+  .form-ok { background: rgba(52,211,153,.09); border: 1px solid rgba(52,211,153,.35); color: #6ee7b7;
+    border-radius: var(--r-md); padding: 12px var(--sp-3); font-size: var(--fs-sm); margin-bottom: var(--sp-4); display: none; }
+  .form-ok.show { display: block; }
+  .auth-card button[type=submit] { width: 100%; min-height: 44px; font-size: 14.5px; }
+  .alt { text-align: center; margin: var(--sp-5) 0 0; color: var(--faint); font-size: var(--fs-sm); }
+  .alt a { color: var(--accent-strong); font-weight: 500; }
+  @media (max-width: 940px) { body { padding-top: 124px; } }
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><i></i><i></i></div>
+<div class="gridlines" aria-hidden="true"></div>
+
+<header class="ah-sub-hdr" style="position:fixed;left:0;right:0;top:12px;margin:0 auto"><div class="ah-sub-in"><a class="ah-sub-logo" href="/" aria-label="AgentHub Home"><svg viewBox="0 0 60 60" width="30" height="30" fill="none" aria-hidden="true"><defs><linearGradient id="ahAuthReset" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahAuthReset)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>AgentHub</span></a><nav class="ah-sub-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs">Docs</a><a href="/demo">Live Demo</a></nav><div class="ah-sub-actions"><a class="ah-sub-signin" href="/login">Sign in</a><a class="ah-pill-white" href="/signup">Create your hub</a></div></div></header>
+
+<section class="auth-card" aria-label="Reset password">
+  <h1>Reset <span class="serif-it grad-text">password</span></h1>
+  <p class="sub">Choose a strong new password (8–128 characters). Active sessions will be signed out.</p>
+  <div class="form-alert" id="alert" role="alert"></div>
+  <div class="form-ok" id="ok-box" role="status">Password updated cleanly. <a href="/login" style="color:#fff;font-weight:600;text-decoration:underline">Sign in now →</a></div>
+  <form id="reset-form" novalidate>
+    <div class="field">
+      <label for="pw">New password</label>
+      <input id="pw" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+      <span class="err-msg" id="pw-err"></span>
+    </div>
+    <div class="field">
+      <label for="pw2">Confirm new password</label>
+      <input id="pw2" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+      <span class="err-msg" id="pw2-err"></span>
+    </div>
+    <button class="btn btn-primary" type="submit" id="submit">Update password</button>
+  </form>
+  <p class="alt"><a href="/login">← Back to sign in</a></p>
+</section>
+
+<script>
+(() => {
+  const token = new URLSearchParams(location.search).get('token') || '';
+  const form = document.getElementById('reset-form');
+  const alertBox = document.getElementById('alert');
+  const okBox = document.getElementById('ok-box');
+  const pw = document.getElementById('pw');
+  const pw2 = document.getElementById('pw2');
+  const btn = document.getElementById('submit');
+  const showErr = (m) => { alertBox.textContent = m; alertBox.classList.add('show'); };
+  if (!token) {
+    showErr('Missing reset token — open the full link from your email or request a new one on Sign in.');
+    btn.disabled = true;
+  }
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    alertBox.classList.remove('show');
+    document.getElementById('pw-err').textContent = '';
+    document.getElementById('pw2-err').textContent = '';
+    if (pw.value.length < 8) { document.getElementById('pw-err').textContent = 'At least 8 characters.'; pw.focus(); return; }
+    if (pw.value !== pw2.value) { document.getElementById('pw2-err').textContent = 'Passwords do not match.'; pw2.focus(); return; }
+    btn.disabled = true; btn.textContent = 'Updating…';
+    try {
+      const res = await fetch('/ui/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, password: pw.value }),
+      });
+      if (!res.ok) {
+        const v = await res.json().catch(() => ({}));
+        showErr(v.error?.message || 'Reset failed or token expired.');
+        btn.disabled = false; btn.textContent = 'Update password';
+        return;
+      }
+      form.hidden = true;
+      okBox.classList.add('show');
+    } catch {
+      showErr('Network error — try again.');
+      btn.disabled = false; btn.textContent = 'Update password';
+    }
+  });
+})();
+</script>
+</body>
+</html>
