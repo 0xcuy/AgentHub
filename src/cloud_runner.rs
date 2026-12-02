@@ -834,7 +834,10 @@ pub async fn execute_cloud_run(state: &AppState, run_id: i64) -> Result<CloudOut
         }
     };
     let reply = clip(answer.text.trim(), MAX_REPLY_CHARS);
-    record_usage(state, &ctx, run_id, &model, Some(&answer), None);
+    let completion_error = reply
+        .is_empty()
+        .then_some("provider returned an empty completion");
+    record_usage(state, &ctx, run_id, &model, Some(&answer), completion_error);
     if reply.is_empty() {
         finish_run(
             state,
