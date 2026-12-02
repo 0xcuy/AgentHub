@@ -122,6 +122,7 @@ mod tests {
     static PRIVATE_BASE64: &str = "IQ9Ur0ykXoHS9gzfYX0aBjy9lvdrjx_PFUXmie9YRcY";
 
     #[tokio::test]
+    #[ignore = "requires a live third-party push service subscription; hermetic request construction is covered by the other tests"]
     async fn send_a_message() {
         let message = serde_json::json!({
             "title": "title",
