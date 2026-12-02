@@ -86,7 +86,9 @@
     alertBox.classList.remove('show');
     document.getElementById('pw-err').textContent = '';
     document.getElementById('pw2-err').textContent = '';
-    if (pw.value.length < 8) { document.getElementById('pw-err').textContent = 'At least 8 characters.'; pw.focus(); return; }
+    const charLen = [...pw.value].length;
+    const byteLen = new TextEncoder().encode(pw.value).length;
+    if (charLen < 8 || charLen > 128 || byteLen > 512) { document.getElementById('pw-err').textContent = 'Use 8–128 characters.'; pw.focus(); return; }
     if (pw.value !== pw2.value) { document.getElementById('pw2-err').textContent = 'Passwords do not match.'; pw2.focus(); return; }
     btn.disabled = true; btn.textContent = 'Updating…';
     try {

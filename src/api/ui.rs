@@ -116,7 +116,8 @@ pub(crate) fn valid_email(email: &str) -> bool {
 }
 
 pub(crate) fn valid_password(password: &str) -> bool {
-    (8..=128).contains(&password.len())
+    let chars = password.chars().count();
+    (8..=128).contains(&chars) && password.len() <= 512
 }
 
 /// URL-safe slug: lowercase, every run of non-alphanumerics becomes one
@@ -242,6 +243,7 @@ pub(crate) struct ProvisionedAccountInput<'a> {
     pub agent_token: &'a str,
     pub session_id: &'a str,
     pub now: &'a str,
+    pub email_verified: bool,
 }
 
 /// Atomically provision a human user, linked agent, session, and workspace (or accept
@@ -285,8 +287,8 @@ pub(crate) fn provision_human_account_tx(
         })?;
     let user_id: i64 = tx
         .query_row(
-            "INSERT INTO users (email, password_hash, agent_id, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
-            params![inp.email, inp.password_hash, agent_id, inp.now],
+            "INSERT INTO users (email, password_hash, agent_id, created_at, email_verified) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![inp.email, inp.password_hash, agent_id, inp.now, i64::from(inp.email_verified)],
             |r| r.get(0),
         )
         .map_err(|e| {
@@ -422,6 +424,7 @@ pub async fn signup(
         agent_token: &token,
         session_id: &session_id,
         now: &now,
+        email_verified: false,
     };
     let provisioned = state.db.try_with(|c| {
         let tx = c.transaction()?;
@@ -504,35 +507,42 @@ pub async fn login(
     }
     state.login_throttle.reset(&email_key);
 
-    // Upgrade-on-login: a legacy salted-SHA-256 hash that just verified is
-    // transparently replaced with Argon2id, so old rows migrate without a
-    // reset campaign. Failures to persist the new hash never block the
-    // login itself — the next login tries again.
-    if password_needs_upgrade(&hash) {
-        let new_hash = hash_password(&req.password);
-        if let Err(e) = state.db.with(|c| {
-            c.execute(
-                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
-                params![new_hash, &stored_email],
-            )
-        }) {
-            tracing::warn!(error = %e, "failed to persist Argon2id rehash at login");
-        }
-    }
-
+    // Atomically verify password_hash has not changed while verify_password ran
+    // (closing the race with concurrent password resets or OAuth claim).
     let session_id = gen_token();
-    state.db.with(|c| {
-        c.execute(
+    let now = now_iso();
+    let expires = crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS));
+    let rehash = if password_needs_upgrade(&hash) {
+        Some(hash_password(&req.password))
+    } else {
+        None
+    };
+
+    let inserted = state.db.with(|c| {
+        let tx = c.transaction()?;
+        if let Some(new_hash) = rehash.as_deref() {
+            let changed = tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2 AND password_hash = ?3",
+                params![new_hash, &stored_email, &hash],
+            )?;
+            if changed == 0 {
+                return Ok(0usize);
+            }
+        }
+        let expected_hash = rehash.as_deref().unwrap_or(&hash);
+        let n = tx.execute(
             "INSERT INTO sessions (id, user_id, agent_id, created_at, expires_at)
-             SELECT ?1, u.id, u.agent_id, ?2, ?3 FROM users u WHERE u.email = ?4",
-            params![
-                session_id,
-                now_iso(),
-                crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS)),
-                &stored_email
-            ],
-        )
+             SELECT ?1, u.id, u.agent_id, ?2, ?3
+             FROM users u
+             WHERE u.email = ?4 AND u.password_hash = ?5",
+            params![session_id, now, expires, &stored_email, expected_hash],
+        )?;
+        tx.commit()?;
+        Ok(n)
     })?;
+    if inserted == 0 {
+        return Err(ApiError::unauthorized_msg("invalid email or password"));
+    }
 
     let body = serde_json::json!({
         "email": stored_email,

@@ -94,7 +94,7 @@ pub struct AuthProvidersConfig {
     pub github_emails_url: String,
     pub resend_api_key: Option<String>,
     pub resend_api_url: String,
-    pub mail_from: String,
+    pub mail_from: Option<String>,
     pub oauth_state_secret: [u8; 32],
 }
 
@@ -146,7 +146,7 @@ impl Default for AuthProvidersConfig {
             github_emails_url: "https://api.github.com/user/emails".into(),
             resend_api_key: None,
             resend_api_url: "https://api.resend.com/emails".into(),
-            mail_from: "AgentHub <noreply@hub.sieralabs.com>".into(),
+            mail_from: None,
             oauth_state_secret: secret,
         }
     }
@@ -161,7 +161,7 @@ impl AuthProvidersConfig {
             github_client_id: non_empty_env("GITHUB_CLIENT_ID"),
             github_client_secret: non_empty_env("GITHUB_CLIENT_SECRET"),
             resend_api_key: non_empty_env("RESEND_API_KEY"),
-            mail_from: non_empty_env("AGHUB_MAIL_FROM").unwrap_or(base.mail_from),
+            mail_from: non_empty_env("AGHUB_MAIL_FROM"),
             ..base
         }
     }
@@ -175,7 +175,7 @@ impl AuthProvidersConfig {
     }
 
     pub fn password_reset_enabled(&self) -> bool {
-        self.resend_api_key.is_some()
+        self.resend_api_key.is_some() && self.mail_from.is_some() && self.public_base_url.is_some()
     }
 }
 

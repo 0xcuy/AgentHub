@@ -366,6 +366,16 @@ document.getElementById('invite-refresh').addEventListener('click', loadInvites)
 })();
 
 (async () => {
+  const errCode = new URLSearchParams(location.search).get('oauth_error');
+  const errMap = {
+    denied: 'Sign-up was canceled at the provider. You can try again below.',
+    invalid_state: 'Sign-up session expired — please try again.',
+    not_configured: 'That OAuth provider is not configured on this hub.',
+    unverified_email: 'Your provider account must have a verified email address.',
+    invite_existing_account: 'That account already exists in another workspace. Use a different account or email to accept this invite.',
+    oauth_failed: 'OAuth sign-up could not be completed — please try again.',
+  };
+  if (errCode && errMap[errCode]) showAlert(errMap[errCode]);
   try {
     const res = await fetch('/ui/api/auth/providers', { cache: 'no-store' });
     if (!res.ok) return;

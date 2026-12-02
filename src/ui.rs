@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 const LANDING: &str = include_str!("../static/index.html");
 const LOGIN: &str = include_str!("../static/login.html");
 const SIGNUP: &str = include_str!("../static/signup.html");
-const RESET_PASSWORD: &str = include_str!("../static/reset.html");
+const ACCOUNT_RECOVERY_PAGE: &str = include_str!("../static/reset.html");
 const CONNECT: &str = include_str!("../static/connect.html");
 const APP: &str = include_str!("../static/app.html");
 const DEMO: &str = include_str!("../static/demo.html");
@@ -317,13 +317,13 @@ pub async fn signup_page(headers: HeaderMap) -> Response {
     page(signup_html(), &headers)
 }
 
-fn reset_password_html() -> &'static str {
+fn account_recovery_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
-    HTML.get_or_init(|| pin_css(RESET_PASSWORD))
+    HTML.get_or_init(|| pin_css(ACCOUNT_RECOVERY_PAGE))
 }
 
 pub async fn reset_password_page(headers: HeaderMap) -> Response {
-    page(reset_password_html(), &headers)
+    page(account_recovery_html(), &headers)
 }
 
 pub async fn connect_page(headers: HeaderMap) -> Response {

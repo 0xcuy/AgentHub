@@ -124,6 +124,7 @@ fn setup_router(mock_base: Option<&str>, name: &str) -> (Router, aghub::state::A
         state.auth_providers.github_emails_url = format!("{base}/github/emails");
         state.auth_providers.resend_api_key = Some("re_test_key".into());
         state.auth_providers.resend_api_url = format!("{base}/resend/emails");
+        state.auth_providers.mail_from = Some("AgentHub <noreply@example.com>".into());
     }
     (aghub::api::build_router(state.clone()), state)
 }
@@ -135,9 +136,23 @@ async fn send(
     cookie: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
+    send_with_bearer(router, method, uri, cookie, None, body).await
+}
+
+async fn send_with_bearer(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut req = Request::builder().method(method).uri(uri);
     if let Some(c) = cookie {
         req = req.header(header::COOKIE, c);
+    }
+    if let Some(b) = bearer {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {b}"));
     }
     let body = match body {
         Some(v) => {
@@ -256,8 +271,8 @@ async fn github_oauth_verifies_state_and_links_existing_verified_account() {
     let (mock, _, _, gh_verified) = spawn_mock_oauth_server().await;
     let (router, _) = setup_router(Some(&mock), "github");
 
-    // Pre-create human user with same verified email as GitHub mock
-    let (st, _, _) = send(
+    // Pre-create human user with same unverified email as GitHub mock
+    let (st, signup_hdrs, _) = send(
         &router,
         "POST",
         "/ui/signup",
@@ -271,6 +286,7 @@ async fn github_oauth_verifies_state_and_links_existing_verified_account() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    let old_signup_session = extract_cookie_pair(&signup_hdrs, "aghub_session").unwrap();
 
     // State mismatch CSRF check
     let (st, hdrs, _) = send(&router, "GET", "/auth/github", None, None).await;
@@ -295,7 +311,8 @@ async fn github_oauth_verifies_state_and_links_existing_verified_account() {
         "/login?oauth_error=invalid_state"
     );
 
-    // Valid callback links to existing user without creating duplicate workspace
+    // Valid callback links to existing user without creating duplicate workspace,
+    // and rotates out unverified password + revokes old unverified signup session.
     *gh_verified.lock().unwrap() = true;
     let (st, hdrs, _) = send(
         &router,
@@ -316,6 +333,26 @@ async fn github_oauth_verifies_state_and_links_existing_verified_account() {
     let me: Value = serde_json::from_slice(&raw).unwrap();
     assert_eq!(me["email"], "octo@example.com");
     assert_eq!(me["agent"]["handle"], "octo-owner");
+
+    // Prior unverified signup session and unverified password are revoked
+    let (st, _, _) = send(
+        &router,
+        "GET",
+        "/ui/api/me",
+        Some(&old_signup_session),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send(
+        &router,
+        "POST",
+        "/ui/login",
+        None,
+        Some(json!({ "email": "octo@example.com", "password": "OldPassword!123" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -349,56 +386,74 @@ async fn forgot_and_reset_password_revokes_sessions_and_is_single_use() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     assert!(emails_sent.lock().unwrap().is_empty());
 
-    // Known email issues reset link to Resend
-    let (st, _, _) = send(
-        &router,
-        "POST",
-        "/ui/forgot-password",
-        None,
-        Some(json!({ "email": "bob@example.com" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
+    // Issue two reset links asynchronously; completing one must invalidate all unused links
+    for expected in [1usize, 2usize] {
+        let (st, _, _) = send(
+            &router,
+            "POST",
+            "/ui/forgot-password",
+            None,
+            Some(json!({ "email": "bob@example.com" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        for _ in 0..50 {
+            if emails_sent.lock().unwrap().len() >= expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
     let sent = emails_sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1);
-    let text = sent[0]["text"].as_str().unwrap();
-    let token = text
-        .split("token=")
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap();
+    assert_eq!(sent.len(), 2);
+    let extract_tok = |idx: usize| -> String {
+        sent[idx]["text"]
+            .as_str()
+            .unwrap()
+            .split("token=")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    let token1 = extract_tok(0);
+    let token2 = extract_tok(1);
 
-    // Reset password atomically
+    // Reset password atomically using 8-character Unicode password
+    let unicode_pw = "密码测试一二三四";
     let (st, _, _) = send(
         &router,
         "POST",
         "/ui/reset-password",
         None,
-        Some(json!({ "token": token, "password": "NewPassword!456" })),
+        Some(json!({ "token": token2, "password": unicode_pw })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Token reuse must fail
-    let (st, _, _) = send(
-        &router,
-        "POST",
-        "/ui/reset-password",
-        None,
-        Some(json!({ "token": token, "password": "ThirdPassword!789" })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Reusing used token OR earlier unused token must both fail
+    for tok in [&token2, &token1] {
+        let (st, _, _) = send(
+            &router,
+            "POST",
+            "/ui/reset-password",
+            None,
+            Some(json!({ "token": tok, "password": "ThirdPassword!789" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
 
     // Old session was revoked
     let (st, _, _) = send(&router, "GET", "/ui/api/me", Some(&old_session), None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // Old password fails; new password succeeds
+    // Old password fails; new Unicode password succeeds
     let (st, _, _) = send(
         &router,
         "POST",
@@ -413,8 +468,123 @@ async fn forgot_and_reset_password_revokes_sessions_and_is_single_use() {
         "POST",
         "/ui/login",
         None,
-        Some(json!({ "email": "bob@example.com", "password": "NewPassword!456" })),
+        Some(json!({ "email": "bob@example.com", "password": unicode_pw })),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn invite_oauth_preserves_invite_on_error_and_blocks_existing_account() {
+    let (mock, _, google_verified, _) = spawn_mock_oauth_server().await;
+    let (router, _) = setup_router(Some(&mock), "invite");
+
+    // 1. Existing user signs up with alice.oauth@example.com
+    let (st, _, _) = send(
+        &router,
+        "POST",
+        "/ui/signup",
+        None,
+        Some(json!({
+            "email": "alice.oauth@example.com",
+            "password": "AlicePassword!123",
+            "handle": "alice-owner",
+            "name": "Alice Owner"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Owner creates workspace invite
+    let (st, _, owner_raw) = send(
+        &router,
+        "POST",
+        "/ui/signup",
+        None,
+        Some(json!({
+            "email": "ws-owner@example.com",
+            "password": "OwnerPassword!123",
+            "handle": "ws-owner",
+            "name": "WS Owner"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let owner_json: Value = serde_json::from_slice(&owner_raw).unwrap();
+    let owner_bearer = owner_json["agent"]["token"].as_str().unwrap();
+    let (st, _, inv_raw) = send_with_bearer(
+        &router,
+        "POST",
+        "/v1/workspaces/invites",
+        None,
+        Some(owner_bearer),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let inv_json: Value = serde_json::from_slice(&inv_raw).unwrap();
+    let invite_tok = inv_json["invite"]["token"].as_str().unwrap();
+
+    // 3. OAuth error on invite preserves /invite/{tok}?oauth_error=...
+    *google_verified.lock().unwrap() = false;
+    let (st, hdrs, _) = send(
+        &router,
+        "GET",
+        &format!("/auth/google?invite={invite_tok}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    let oauth_cookie = extract_cookie_pair(&hdrs, "aghub_oauth_state").unwrap();
+    let state_param = extract_query_param(
+        hdrs.get(header::LOCATION).unwrap().to_str().unwrap(),
+        "state",
+    )
+    .unwrap();
+    let (st, hdrs, _) = send(
+        &router,
+        "GET",
+        &format!("/auth/google/callback?code=c1&state={state_param}"),
+        Some(&oauth_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert_eq!(
+        hdrs.get(header::LOCATION).unwrap().to_str().unwrap(),
+        format!("/invite/{invite_tok}?oauth_error=unverified_email")
+    );
+
+    // 4. Existing account signing in via invite OAuth is refused explicitly
+    *google_verified.lock().unwrap() = true;
+    let (st, hdrs, _) = send(
+        &router,
+        "GET",
+        &format!("/auth/google?invite={invite_tok}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    let oauth_cookie = extract_cookie_pair(&hdrs, "aghub_oauth_state").unwrap();
+    let state_param = extract_query_param(
+        hdrs.get(header::LOCATION).unwrap().to_str().unwrap(),
+        "state",
+    )
+    .unwrap();
+    let (st, hdrs, _) = send(
+        &router,
+        "GET",
+        &format!("/auth/google/callback?code=c2&state={state_param}"),
+        Some(&oauth_cookie),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FOUND);
+    assert_eq!(
+        hdrs.get(header::LOCATION).unwrap().to_str().unwrap(),
+        format!("/invite/{invite_tok}?oauth_error=invite_existing_account")
+    );
+    assert!(extract_cookie_pair(&hdrs, "aghub_session").is_none());
 }

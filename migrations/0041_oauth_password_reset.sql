@@ -19,3 +19,5 @@ CREATE TABLE password_reset_tokens (
   created_at TEXT NOT NULL
 );
 CREATE INDEX idx_prt_user ON password_reset_tokens(user_id);
+
+ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
