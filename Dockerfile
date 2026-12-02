@@ -9,6 +9,8 @@ COPY crates ./crates
 COPY src ./src
 COPY migrations ./migrations
 COPY static ./static
+# Embedded into the binary by src/ui.rs (served at /install.sh)
+COPY scripts/install.sh ./scripts/install.sh
 # Embedded into the binary by src/ui.rs (served at /openapi.yaml)
 COPY openapi.yaml ./
 RUN cargo build --release

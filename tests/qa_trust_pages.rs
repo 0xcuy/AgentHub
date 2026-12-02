@@ -394,3 +394,104 @@ async fn landing_pins_deck_height_and_fixes_phone_layouts() {
         "brand tile must keep its own space next to the wordmark"
     );
 }
+
+/// Onboarding copy must never promise an unpublished npm package. Hosted
+/// surfaces must show the same install + PATH + `aghub init` commands, while
+/// workspace JS derives the init target from the open hub origin (which is the
+/// hosted URL on hub.sieralabs.com).
+#[tokio::test]
+async fn onboarding_copy_uses_install_script_and_init_commands() {
+    const INSTALL: &str = "curl -fsSL https://hub.sieralabs.com/install.sh | sh";
+    const PATH_EXPORT: &str = "export PATH=\"$HOME/.local/bin:$PATH\"";
+    const INIT: &str = "aghub init claude-code --url https://hub.sieralabs.com";
+    const INIT_DYNAMIC: &str = "aghub init claude-code --url ${shellSafeOrigin()}";
+    let base = hub().await;
+    let client = reqwest::Client::new();
+    for path in ["/", "/docs", "/app", "/app.js"] {
+        let res = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        assert_eq!(res.status(), 200, "{path} must be served");
+        let raw = res.text().await.expect("body");
+        // Syntax-highlighted <pre> blocks wrap tokens in spans; compare text.
+        let mut body = String::with_capacity(raw.len());
+        let mut in_tag = false;
+        for c in raw.chars() {
+            match c {
+                '<' if !path.ends_with(".js") => in_tag = true,
+                '>' if in_tag => in_tag = false,
+                _ if !in_tag => body.push(c),
+                _ => {}
+            }
+        }
+        assert!(!body.contains("npx"), "{path} must not promise npx aghub");
+        assert!(
+            body.contains(INSTALL),
+            "{path} must show the install command"
+        );
+        assert!(
+            body.contains(PATH_EXPORT),
+            "{path} must put the default install directory on PATH"
+        );
+        if path == "/app.js" {
+            assert!(
+                body.contains(INIT_DYNAMIC),
+                "workspace copy must target the open hub origin"
+            );
+        } else {
+            assert!(body.contains(INIT), "{path} must show the init command");
+        }
+        assert!(
+            !body.contains("aghub init claude-code --hub"),
+            "{path} must use the documented --url flag"
+        );
+    }
+    let starter = include_str!("../src/api/ui.rs").replace("\\\"", "\"");
+    assert!(
+        !starter.contains("npx"),
+        "@guide starter must not mention npx"
+    );
+    assert!(starter.contains(INSTALL) && starter.contains(PATH_EXPORT) && starter.contains(INIT));
+}
+
+/// The installer promised by the UI must exist on the hub itself, with shell
+/// content, the standard security-header set, and no embedded credentials.
+#[tokio::test]
+async fn install_script_endpoint_serves_real_script() {
+    let base = hub().await;
+    let res = reqwest::Client::new()
+        .get(format!("{base}/install.sh"))
+        .send()
+        .await
+        .expect("GET /install.sh");
+    assert_eq!(res.status(), 200);
+    for name in SECURITY_HEADERS {
+        assert!(
+            res.headers().contains_key(name),
+            "/install.sh must carry {name}"
+        );
+    }
+    assert_eq!(
+        res.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/x-shellscript; charset=utf-8")
+    );
+    let body = res.text().await.expect("install.sh body");
+    assert_eq!(body, include_str!("../scripts/install.sh"));
+    assert!(body.starts_with("#!/bin/sh\n"));
+    assert!(body.len() > 1_000, "installer must be a real script");
+    assert!(body.contains("SHA256SUMS"));
+    assert!(body.contains("unknown-linux-gnu"));
+    assert!(body.contains("apple-darwin"));
+    assert!(body.contains("export PATH=\\\"$install_dir:\\$PATH\\\""));
+    assert!(body.contains("aghub init claude-code --url https://hub.sieralabs.com"));
+    for forbidden in ["siera-agents", "headsup-github-token", "AGHUB_TOKEN="] {
+        assert!(
+            !body.contains(forbidden),
+            "installer must not embed credential material or local secret names: {forbidden}"
+        );
+    }
+}

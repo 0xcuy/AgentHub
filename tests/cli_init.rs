@@ -723,3 +723,238 @@ async fn reply_to_is_returned_on_create_and_idempotent_replay_for_channels_and_d
 fn current_exe() -> String {
     std::env::current_exe().unwrap().display().to_string()
 }
+
+fn init_args(
+    runtime: &str,
+    hub_flag: &str,
+    cfg: &std::path::Path,
+    project: &std::path::Path,
+) -> Vec<String> {
+    vec![
+        "init".into(),
+        runtime.into(),
+        hub_flag.into(),
+        "http://127.0.0.1:3092".into(),
+        "--token".into(),
+        "alias-secret-token".into(),
+        "--project-dir".into(),
+        project.display().to_string(),
+        "--config-dir".into(),
+        cfg.display().to_string(),
+        "--no-test".into(),
+    ]
+}
+
+#[tokio::test]
+async fn init_claude_code_alias_with_hub_matches_claude_with_url() {
+    for global in [false, true] {
+        let root = tempdir(if global {
+            "alias-global"
+        } else {
+            "alias-project"
+        });
+        let cfg = root.join("cfg");
+        let project = root.join("project");
+        let target = if global {
+            cfg.join(".claude.json")
+        } else {
+            project.join(".mcp.json")
+        };
+        let config_path = cfg.join(".config/aghub/config.json");
+        let mut outputs = Vec::new();
+        for (runtime, hub_flag) in [("claude", "--url"), ("claude-code", "--hub")] {
+            let _ = std::fs::remove_dir_all(&cfg);
+            let _ = std::fs::remove_dir_all(&project);
+            std::fs::create_dir_all(&project).unwrap();
+            seed_existing("claude", &target);
+            let seeded = std::fs::read_to_string(&target).unwrap();
+            let mut args = init_args(runtime, hub_flag, &cfg, &project);
+            if global {
+                args.push("--global".into());
+            }
+            assert_eq!(aghub::cli::run(args).await, 0, "{runtime} global={global}");
+            let other_target = if global {
+                project.join(".mcp.json")
+            } else {
+                cfg.join(".claude.json")
+            };
+            assert!(!other_target.exists(), "{runtime} wrote the wrong scope");
+            let text = std::fs::read_to_string(&target).unwrap();
+            assert!(
+                !text.contains("alias-secret-token"),
+                "{runtime} leaked token into runtime config"
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.with_extension("json.bak")).unwrap(),
+                seeded,
+                "{runtime} backup must hold the previous file"
+            );
+            let saved: Value =
+                serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+            assert_eq!(saved["url"], "http://127.0.0.1:3092");
+            outputs.push((text, std::fs::read_to_string(&config_path).unwrap()));
+        }
+        assert_eq!(
+            outputs[0], outputs[1],
+            "claude-code must match claude (global={global})"
+        );
+        let v: Value = serde_json::from_str(&outputs[1].0).unwrap();
+        assert_eq!(v["mcpServers"]["aghub"]["command"], current_exe());
+        assert_eq!(v["mcpServers"]["other"]["command"], "other-mcp");
+        assert_eq!(
+            v["mcpServers"]["aghub"]["env"]["AGHUB_CONFIG"],
+            config_path.display().to_string()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[tokio::test]
+async fn init_claude_code_hub_dry_run_reports_claude_and_writes_nothing() {
+    let root = tempdir("alias-dryrun");
+    let cfg = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let cli = env!("CARGO_BIN_EXE_aghub_cli");
+    let output = std::process::Command::new(cli)
+        .args([
+            "init",
+            "claude-code",
+            "--hub",
+            "http://127.0.0.1:3092/",
+            "--token",
+            "dry-run-alias-secret",
+            "--project-dir",
+            project.to_str().unwrap(),
+            "--config-dir",
+            cfg.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ])
+        .env_remove("AGHUB_CONFIG")
+        .env_remove("AGHUB_URL")
+        .env_remove("AGHUB_TOKEN")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "dry-run failed: stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!stdout.contains("dry-run-alias-secret"));
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["runtime"], "claude");
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["token"], "[REDACTED]");
+    assert_eq!(
+        v["target_path"],
+        project.join(".mcp.json").display().to_string()
+    );
+    assert!(!cfg.exists() || !cfg.join(".config/aghub/config.json").exists());
+    assert!(!project.join(".mcp.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn init_url_and_hub_conflict_fails_and_identical_values_are_accepted() {
+    let root = tempdir("url-hub");
+    let cfg = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let cli = env!("CARGO_BIN_EXE_aghub_cli");
+    let output = std::process::Command::new(cli)
+        .args([
+            "init",
+            "claude-code",
+            "--url",
+            "http://127.0.0.1:3092",
+            "--hub",
+            "http://127.0.0.1:4000",
+            "--token",
+            "conflict-secret",
+            "--project-dir",
+            project.to_str().unwrap(),
+            "--config-dir",
+            cfg.to_str().unwrap(),
+            "--no-test",
+        ])
+        .env_remove("AGHUB_CONFIG")
+        .env_remove("AGHUB_URL")
+        .env_remove("AGHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("conflicting hub URLs"), "{stderr}");
+    assert!(!stderr.contains("conflict-secret"));
+    assert!(!cfg.join(".config/aghub/config.json").exists());
+    assert!(!project.join(".mcp.json").exists());
+
+    let mut args = init_args("claude-code", "--url", &cfg, &project);
+    args.extend(["--hub".into(), "http://127.0.0.1:3092/".into()]);
+    assert_eq!(
+        aghub::cli::run(args).await,
+        0,
+        "identical --url/--hub must be accepted"
+    );
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(cfg.join(".config/aghub/config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["url"], "http://127.0.0.1:3092");
+    assert!(project.join(".mcp.json").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn init_rejects_invalid_targets_and_alias_symlinks() {
+    let root = tempdir("alias-invalid");
+    let cfg = root.join("cfg");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for runtime in ["claude_code", "claude-codex", "Claude-Code", "--hub"] {
+        let cli = env!("CARGO_BIN_EXE_aghub_cli");
+        let output = std::process::Command::new(cli)
+            .args(init_args(runtime, "--hub", &cfg, &project))
+            .env_remove("AGHUB_CONFIG")
+            .env_remove("AGHUB_URL")
+            .env_remove("AGHUB_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{runtime} must be rejected");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("usage: aghub init <claude|claude-code|"),
+            "{stderr}"
+        );
+        assert!(!cfg.join(".config/aghub/config.json").exists());
+        assert!(!project.join(".mcp.json").exists());
+    }
+    let code =
+        aghub::cli::run(init_args("claude-code", "--hub", &cfg, &project)[..1].to_vec()).await;
+    assert_eq!(code, 1, "missing runtime must be rejected");
+
+    let mut remote = init_args("claude-code", "--hub", &cfg, &project);
+    remote[3] = "http://example.com".into();
+    assert_eq!(
+        aghub::cli::run(remote).await,
+        1,
+        "remote plain http via --hub"
+    );
+    assert!(!cfg.join(".config/aghub/config.json").exists());
+
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside.json");
+        std::fs::write(&outside, "{\"keep\":true}\n").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join(".mcp.json")).unwrap();
+        let code = aghub::cli::run(init_args("claude-code", "--hub", &cfg, &project)).await;
+        assert_eq!(code, 1, "symlinked runtime config must be rejected");
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "{\"keep\":true}\n"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

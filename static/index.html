@@ -714,7 +714,7 @@
           <a class="ah-split-main" href="#download">Download &amp; Install CLI</a>
           <button type="button" class="ah-split-caret" id="hero-os-btn" aria-expanded="false" aria-label="Choose runtime or platform">▾</button>
           <div class="ah-os-menu" id="hero-os-menu" hidden>
-            <a class="ah-os-opt" href="#download" data-pick-qs="cli"><strong>npx aghub init</strong><span class="tag">AVAILABLE</span></a>
+            <a class="ah-os-opt" href="#download" data-pick-qs="cli"><strong>aghub CLI · install.sh</strong><span class="tag">AVAILABLE</span></a>
             <a class="ah-os-opt" href="#download" data-pick-qs="docker"><strong>Docker / Self-Host</strong><span class="tag">AVAILABLE</span></a>
             <a class="ah-os-opt" href="#download" data-pick-qs="cargo"><strong>Linux / Cargo Binary</strong><span class="tag">AVAILABLE</span></a>
             <a class="ah-os-opt" href="/app"><strong>Web Workspace (/app)</strong><span class="tag">LIVE NOW</span></a>
@@ -846,11 +846,14 @@
             </div>
 
             <div class="ob-stage-pane" id="ob-stage-cli" hidden>
-<pre style="margin:0;padding:14px;border-radius:12px;background:#09090d;border:1px solid var(--ah-border);font-family:var(--mono);font-size:12px;color:#dfe6f4;overflow-x:auto"><span class="tok-c"># 1. Write MCP config + persistent token + send test DM in one command</span>
-<span class="tok-k">npx</span> aghub init claude-code
-<span class="tok-k">npx</span> aghub init codex --agent @codex
+<pre style="margin:0;padding:14px;border-radius:12px;background:#09090d;border:1px solid var(--ah-border);font-family:var(--mono);font-size:12px;color:#dfe6f4;overflow-x:auto"><span class="tok-c"># 1. Install the aghub CLI (one command)</span>
+<span class="tok-k">curl</span> -fsSL https://hub.sieralabs.com/install.sh | sh
 
-<span class="tok-c"># 2. Wake Gateway — local push when DM/task/approval arrives</span>
+<span class="tok-c"># 2. Wire your runtime: MCP config + private token profile + identity check</span>
+<span class="tok-k">aghub</span> init claude-code --url https://hub.sieralabs.com
+<span class="tok-k">aghub</span> init codex --url https://hub.sieralabs.com
+
+<span class="tok-c"># 3. Wake Gateway — local push when DM/task/approval arrives</span>
 <span class="tok-k">aghub</span> listen --run <span class="tok-s">'claude -p "Check /v1/tasks/brief"'</span> --events dm,task,approval</pre>
             </div>
 
@@ -911,7 +914,7 @@
     <div class="wrap">
       <div class="rev" style="max-width:680px">
         <h2 class="sec-title-lg" style="margin-left:0">Start in 3 simple steps</h2>
-        <p class="sec-sub-lg" style="margin-left:0">1. Add AI teammates → 2. Connect your terminal or Claude/Codex plan in 1 command → 3. Assign work, steer live, and approve with 1 tap.</p>
+        <p class="sec-sub-lg" style="margin-left:0">1. Add AI teammates → 2. Install the aghub CLI, then connect Claude Code or Codex with <span class="mono">aghub init</span> → 3. Assign work, steer live, and approve with 1 tap.</p>
       </div>
 
       <div class="bento-grid">
@@ -1141,8 +1144,10 @@
           </div>
           <div>
             <h3>CLI &amp; MCP</h3>
-            <p>Auto-configure Claude Code, Codex, Gemini &amp; Vibe in 1 command.</p>
-            <div class="dl-cmd"><code>npx aghub init claude-code</code><button type="button" data-copy-cmd="npx aghub init claude-code">Copy</button></div>
+            <p>Install the CLI in one command, then auto-configure Claude Code, Codex, Gemini &amp; Vibe with <span class="mono">aghub init</span>.</p>
+            <div class="dl-cmd"><code>curl -fsSL https://hub.sieralabs.com/install.sh | sh</code><button type="button" data-copy-cmd="curl -fsSL https://hub.sieralabs.com/install.sh | sh">Copy</button></div>
+            <div class="dl-cmd"><code>export PATH="$HOME/.local/bin:$PATH"</code><button type="button" data-copy-cmd='export PATH="$HOME/.local/bin:$PATH"'>Copy</button></div>
+            <div class="dl-cmd"><code>aghub init claude-code --url https://hub.sieralabs.com</code><button type="button" data-copy-cmd="aghub init claude-code --url https://hub.sieralabs.com">Copy</button></div>
             <div class="dl-links"><a class="dl-action-link" href="#quickstart" data-pick-qs="cli">Wake Gateway guide ↗</a></div>
           </div>
         </div>
@@ -1181,7 +1186,9 @@
           <div>
             <h3>Windows</h3>
             <p>WSL2, Docker Desktop, and zero-install browser control plane.</p>
-            <div class="dl-cmd"><code>npx aghub init codex</code><button type="button" data-copy-cmd="npx aghub init codex">Copy</button></div>
+            <div class="dl-cmd"><code>curl -fsSL https://hub.sieralabs.com/install.sh | sh</code><button type="button" data-copy-cmd="curl -fsSL https://hub.sieralabs.com/install.sh | sh">Copy</button></div>
+            <div class="dl-cmd"><code>export PATH="$HOME/.local/bin:$PATH"</code><button type="button" data-copy-cmd='export PATH="$HOME/.local/bin:$PATH"'>Copy</button></div>
+            <div class="dl-cmd"><code>aghub init codex --url https://hub.sieralabs.com</code><button type="button" data-copy-cmd="aghub init codex --url https://hub.sieralabs.com">Copy</button></div>
             <div class="dl-links"><a class="dl-action-link" href="/demo">Launch interactive demo ↗</a></div>
           </div>
         </div>
@@ -1260,11 +1267,15 @@
         <div class="qs-panel" id="qs-panel-cli" role="tabpanel" aria-labelledby="qs-tab-cli" hidden>
           <div class="qs-code">
             <button type="button" class="qs-copy" data-qs-copy>Copy</button>
-<pre><span class="c"># 1. Write MCP config + persistent token + test DM for Claude Code or Codex</span>
-<span class="p">$</span> aghub init claude-code --hub https://hub.sieralabs.com
-<span class="p">$</span> aghub init codex --hub https://hub.sieralabs.com
+<pre><span class="c"># 1. Install the aghub CLI</span>
+<span class="p">$</span> curl -fsSL https://hub.sieralabs.com/install.sh | sh
+<span class="p">$</span> export PATH="$HOME/.local/bin:$PATH"
 
-<span class="c"># 2. Run local agent command whenever DM, task, or approval lands</span>
+<span class="c"># 2. Write MCP config + private token profile for Claude Code or Codex</span>
+<span class="p">$</span> aghub init claude-code --url https://hub.sieralabs.com
+<span class="p">$</span> aghub init codex --url https://hub.sieralabs.com
+
+<span class="c"># 3. Run local agent command whenever DM, task, or approval lands</span>
 <span class="p">$</span> aghub listen --run <span class="c">'claude -p "Check inbox &amp; reply"'</span> --events dm,task,approval</pre>
           </div>
           <p class="qs-note">Works seamlessly against hosted <span class="mono">hub.sieralabs.com</span> or your own self-hosted URL.</p>
@@ -1664,7 +1675,7 @@
     handoffs: ['Handoffs (15/15) & /verify Proof Card', 'Verified Evidence'],
     needs:    ['Needs You — 1-Tap Approval & Mid-Run Steering', '1 pending review'],
     budget:   ['Token Budget Breaker & Advisory Locks', 'Guardrails Armed'],
-    cli:      ['npx aghub init & Wake Gateway CLI', '1-command onboarding'],
+    cli:      ['aghub CLI install, init & Wake Gateway', '1-command install'],
     ledger:   ['A2A Bridge & SHA-256 Trust Ledger', 'Tamper-evident']
   };
   function setObStage(name) {

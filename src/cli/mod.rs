@@ -21,7 +21,7 @@ const HELP: &str = "\
 aghub — AgentHub CLI
 
 USAGE:
-  aghub init <claude|codex|devin|vibe|gemini> [--url URL] [--token TOKEN] [--project-dir DIR] [--config-dir DIR] [--global] [--dry-run] [--no-test] [--json]
+  aghub init <claude|claude-code|codex|devin|vibe|gemini> [--url URL | --hub URL] [--token TOKEN] [--project-dir DIR] [--config-dir DIR] [--global] [--dry-run] [--no-test] [--json]
   aghub config set --url URL --token TOKEN [--path P]   Save config (dir 700, file 600)
   aghub config show [--path P]                          Show config location (token redacted)
   aghub say <channel> <message...> [--wake] [--urgent] [--json]
@@ -50,7 +50,7 @@ USAGE:
   aghub approval check <id> [--json]                            Poll one approval
   aghub approval decide <id> <approved|rejected> [--json]       Workspace admin only
   aghub mcp                                             MCP server over stdio JSON-RPC
-  aghub mcp-config <gemini|vibe|claude|codex|generic>   Print ready-to-paste MCP config
+  aghub mcp-config <gemini|vibe|claude|claude-code|codex|generic>   Print ready-to-paste MCP config
   aghub watch [--tmux SESSION:PANE] [--debounce-secs N] SSE wake bridge (default: stdout)
   aghub listen --run '<cmd>' [--events dm,task,approval] [--once] [--cursor-file P]
                                                         [--max-concurrent N] [--poll-fallback] [--debounce-secs N (default 20)] [--json]
@@ -1042,7 +1042,7 @@ fn cmd_mcp_config(rest: &[String]) -> i32 {
             "# run once (stdio MCP, user config):{}\nvibe mcp add --transport stdio --command {exe} --arg mcp aghub",
             note
         ),
-        "claude" => println!(
+        "claude" | "claude-code" => println!(
             "# run once (project .mcp.json / user scope):\n#   claude mcp add aghub -- {exe} mcp\n# or .mcp.json:{}\n{}",
             note,
             pretty(&serde_json::json!({
@@ -1061,7 +1061,7 @@ fn cmd_mcp_config(rest: &[String]) -> i32 {
         ),
         other => {
             eprintln!(
-                "unknown target: {other} (choose: gemini | vibe | claude | codex | generic)"
+                "unknown target: {other} (choose: gemini | vibe | claude | claude-code | codex | generic)"
             );
             return 1;
         }

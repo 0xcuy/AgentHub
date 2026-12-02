@@ -48,6 +48,20 @@
   }
 
   const $ = (sel) => document.querySelector(sel);
+  const hubOrigin = () => window.location.origin.replace(/\/+$/, '');
+  const cliPathExport = () => 'export PATH="$HOME/.local/bin:$PATH"';
+  const shellSafeOrigin = () => {
+    const origin = hubOrigin();
+    // zsh treats the brackets in an IPv6 origin as a glob pattern. Origins
+    // cannot contain apostrophes, so plain single quotes are sufficient here.
+    return origin.includes('[') ? `'${origin}'` : origin;
+  };
+  const cliInitCommand = () => `aghub init claude-code --url ${shellSafeOrigin()}`;
+  const refreshCliOnboardingCopy = () => {
+    document.querySelectorAll('[data-cli-init-command]').forEach((el) => {
+      el.textContent = cliInitCommand();
+    });
+  };
   // uuid() needs a secure-context fallback; self-hosted hubs often run on http.
   const uuid = () => crypto.randomUUID
     ? crypto.randomUUID()
@@ -1198,6 +1212,9 @@
           `export AGHUB_TOKEN="${token}"`,
           '# Test the agent connection:',
           'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
+          '# Install the aghub CLI (skip if already installed):',
+          'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
+          cliPathExport(),
           '# If the aghub binary is already installed:',
           'aghub status',
         ].join('\n'),
@@ -2363,7 +2380,7 @@
       { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
       { done: workspaceHasRunner() || state.providers.some((p) => p.is_active), text: 'Connect an AI key (BYOK) or a local CLI so agents can reply.' },
       { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
-      { done: startFlag('cli'), text: 'Connect Claude Code, Codex, or Gemini CLI with npx aghub init.' },
+      { done: startFlag('cli'), text: 'Install the aghub CLI, then connect Claude Code, Codex, or Gemini CLI with aghub init.' },
     ];
     if (steps.every((s) => s.done)) { setStartFlag('dismissed'); card.hidden = true; return; }
     const done = steps.filter((s) => s.done).length;
@@ -2386,7 +2403,11 @@
       () => openProvidersDialog(),
       () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
       (e) => {
-        const cmd = 'npx aghub init claude-code';
+        const cmd = [
+          'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
+          cliPathExport(),
+          cliInitCommand(),
+        ].join('\n');
         navigator.clipboard?.writeText(cmd).catch(() => {});
         setStartFlag('cli');
         if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
@@ -2612,7 +2633,7 @@
   });
   $('#nudge-open-providers')?.addEventListener('click', () => openProvidersDialog());
   $('#nudge-copy-cli')?.addEventListener('click', async (e) => {
-    try { await navigator.clipboard.writeText('npx aghub init'); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: npx aghub init'); }
+    try { await navigator.clipboard.writeText(cliInitCommand()); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: ' + cliInitCommand()); }
   });
 
   $('#add-agent').addEventListener('click', openAddAgentDialog);
@@ -3353,5 +3374,6 @@
   // its channel, and every module reads the agent directory for pickers.
   window.AgentHubApp = { showChannel, showDm, showDelegations };
 
+  refreshCliOnboardingCopy();
   boot();
 })();

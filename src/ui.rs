@@ -38,6 +38,7 @@ const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/instrument-serif.woff2
 const FAVICON: &[u8] = include_bytes!("../static/favicon.svg");
 const DOCS: &str = include_str!("../static/docs.html");
 const OPENAPI: &str = include_str!("../openapi.yaml");
+const INSTALL_SH: &str = include_str!("../scripts/install.sh");
 
 /// Long-lived caching is only safe for a URL that names its own content.
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
@@ -376,6 +377,20 @@ pub async fn openapi_spec() -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
     (StatusCode::OK, headers, OPENAPI).into_response()
+}
+
+/// The one-command installer referenced by public onboarding copy. The script
+/// is embedded at compile time so this endpoint cannot be edited on disk
+/// without rebuilding and redeploying the hub binary.
+pub async fn install_script() -> Response {
+    let mut headers = HeaderMap::new();
+    crate::api::apply_security_headers(&mut headers);
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/x-shellscript; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(REVALIDATE));
+    (StatusCode::OK, headers, INSTALL_SH).into_response()
 }
 
 pub async fn app_page(headers: HeaderMap) -> Response {

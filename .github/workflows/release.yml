@@ -9,24 +9,83 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: release
-    runs-on: ubuntu-latest
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-14
+            target: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build CLI release binary
+        run: cargo build --release --locked --bin aghub_cli --target ${{ matrix.target }}
+
+      - name: Package release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist staging
+          # The downloadable artifact is the CLI, installed under the public
+          # `aghub` command name; the hub server binary is a separate target.
+          cp "target/${{ matrix.target }}/release/aghub_cli" staging/aghub
+          tar -C staging -czf "dist/aghub-${{ matrix.target }}.tar.gz" aghub
+          test -s "dist/aghub-${{ matrix.target }}.tar.gz"
+
+      - name: Upload tarball artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download tarballs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(find dist -maxdepth 1 -name 'aghub-*.tar.gz' | wc -l)
+          if [ "$count" -ne 4 ]; then
+            echo "expected 4 release tarballs, got $count" >&2
+            find dist -maxdepth 1 -type f -print >&2
+            exit 1
+          fi
+          (cd dist && sha256sum aghub-*.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
 
       - name: Create GitHub Release
         run: |
-          gh release create "${{ github.ref_name }}" target/release/aghub \
+          gh release create "${{ github.ref_name }}" dist/* \
             --title "${{ github.ref_name }}" \
             --generate-notes
         env:
