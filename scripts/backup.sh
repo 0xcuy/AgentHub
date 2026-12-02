@@ -61,27 +61,73 @@ s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 snap = sqlite3.connect(":memory:")
 s.backup(snap)
 s.close()
-# sqlite3.iterdump emits FTS5 shadow tables as ordinary tables, but SQLite
-# already creates those shadows when the CREATE VIRTUAL TABLE statement is
-# replayed. Restoring must therefore skip the shadow CREATE/INSERT lines; the
-# INSERT into the FTS virtual table itself rebuilds the index contents.
-fts_tables = [
-    row[0]
-    for row in snap.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND lower(sql) LIKE '%using fts5%'"
+# Write a logical SQL dump rather than relying on sqlite3.iterdump: iterdump
+# exposes FTS5 shadow tables as ordinary tables (and its treatment of virtual
+# tables differs across sqlite versions). Replaying a shadow CREATE fails once
+# the CREATE VIRTUAL TABLE has already made that shadow. Here, FTS rows are
+# read through the virtual table itself and shadows are omitted entirely.
+def quote_ident(name):
+    return '"' + name.replace('"', '""') + '"'
+
+def sql_literal(value):
+    if value is None:
+        return "NULL"
+    if isinstance(value, bytes):
+        return "X'" + value.hex() + "'"
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    if isinstance(value, float):
+        import math
+        if math.isnan(value):
+            return "NULL"
+        if math.isinf(value):
+            return "9e999" if value > 0 else "-9e999"
+    return str(value)
+
+objects = list(
+    snap.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid"
     )
-]
+)
+fts_tables = {
+    name
+    for typ, name, sql in objects
+    if typ == "table" and sql and "using fts5" in sql.lower()
+}
 suffixes = ("_config", "_content", "_data", "_docsize", "_idx", "_stat")
-def fts_shadow_statement(line):
-    for table in fts_tables:
-        for suffix in suffixes:
-            shadow = table + suffix
-            if line.startswith((f"CREATE TABLE '{shadow}'", f'CREATE TABLE "{shadow}"')):
-                return True
-            if line.startswith((f"INSERT INTO '{shadow}'", f'INSERT INTO "{shadow}"')):
-                return True
-    return False
-lines = [line for line in snap.iterdump() if not fts_shadow_statement(line)]
+fts_shadows = {
+    table + suffix for table in fts_tables for suffix in suffixes
+}
+
+tables = [
+    (name, sql)
+    for typ, name, sql in objects
+    if typ == "table" and sql and name not in fts_shadows
+]
+schema_tail = [
+    (typ, sql)
+    for typ, name, sql in objects
+    if typ in ("index", "trigger", "view") and sql and name not in fts_shadows
+]
+
+lines = ["PRAGMA foreign_keys=OFF;", "BEGIN TRANSACTION;"]
+for name, create_sql in tables:
+    lines.append(create_sql.rstrip().rstrip(";") + ";")
+    for row in snap.execute(f"SELECT * FROM {quote_ident(name)}"):
+        values = ",".join(sql_literal(value) for value in row)
+        lines.append(f"INSERT INTO {quote_ident(name)} VALUES({values});")
+
+if snap.execute(
+    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence')"
+).fetchone()[0]:
+    lines.append('DELETE FROM "sqlite_sequence";')
+    for row in snap.execute('SELECT * FROM "sqlite_sequence"'):
+        values = ",".join(sql_literal(value) for value in row)
+        lines.append(f'INSERT INTO "sqlite_sequence" VALUES({values});')
+
+for _, create_sql in schema_tail:
+    lines.append(create_sql.rstrip().rstrip(";") + ";")
+lines.append("COMMIT;")
 sys.stdout.write("\n".join(lines) + "\n")
 PY
     }
