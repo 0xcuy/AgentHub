@@ -1,4 +1,4 @@
-//! The unified "Butuh kamu" queue (migration 0038).
+//! The unified "Needs You" queue (migration 0038).
 //!
 //! One read answers "what is waiting on me?" across every source the hub
 //! already has: pending approvals, pending triage items, and work an agent
@@ -200,27 +200,37 @@ fn stuck(state: &AppState, workspace_id: i64, only_agent: Option<i64>) -> Vec<Ro
                     let id: i64 = r.get(0)?;
                     let title: String = r.get(1)?;
                     let kind: String = r.get(2)?;
+                    // The queue `kind` is a stable API value (pesan/tugas/
+                    // pertanyaan); the summary shows a human-facing label.
+                    let kind_label = match kind.as_str() {
+                        "pesan" => "message",
+                        "tugas" => "task",
+                        "pertanyaan" => "question",
+                        other => other,
+                    };
                     let claimed_at: String = r.get(3)?;
                     let agent: String = r.get(4)?;
                     Ok(Row {
                         source: "queue_stuck",
                         id,
-                        title: format!("Antrean macet: {title}"),
-                        summary: format!("item {kind} diklaim pada {claimed_at} dan belum selesai"),
+                        title: format!("Queue stuck: {title}"),
+                        summary: format!(
+                            "{kind_label} item claimed at {claimed_at} and not finished"
+                        ),
                         risk: "medium".to_string(),
                         policy: None,
                         agent: Some(agent),
                         created_at: claimed_at,
-                        suggested_replies: vec!["Batalkan".to_string(), "Coba lagi".to_string()],
+                        suggested_replies: vec!["Cancel".to_string(), "Retry".to_string()],
                         actions: vec![
                             json!({
-                                "label": "Batalkan",
+                                "label": "Cancel",
                                 "method": "POST",
                                 "path": format!("/v1/queue/{id}/cancel"),
-                                "body": { "reason": "dibatalkan dari antrean Butuh kamu" },
+                                "body": { "reason": "cancelled from the Needs You queue" },
                             }),
                             json!({
-                                "label": "Coba lagi",
+                                "label": "Retry",
                                 "method": "POST",
                                 "path": format!("/v1/queue/{id}/retry"),
                                 "body": {},

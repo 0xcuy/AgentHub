@@ -93,7 +93,7 @@ fn unreachable(label: &str, detail: &str) -> ApiError {
     ApiError::with_code(
         StatusCode::BAD_GATEWAY,
         "hub_unreachable",
-        format!("hub {label} tidak bisa dihubungi: {detail}"),
+        format!("hub {label} could not be reached: {detail}"),
     )
 }
 
@@ -294,7 +294,7 @@ pub async fn connect_hub(
                             .get("error")
                             .and_then(|e| e.get("message"))
                             .and_then(Value::as_str)
-                            .unwrap_or("cek email/password")
+                            .unwrap_or("check email/password")
                     ),
                 ));
             }
@@ -302,13 +302,13 @@ pub async fn connect_hub(
                 ApiError::with_code(
                     StatusCode::BAD_GATEWAY,
                     "hub_auth",
-                    format!("hub {url}: login tidak mengembalikan sesi"),
+                    format!("hub {url}: login did not return a session"),
                 )
             })?
         }
         _ => {
             return Err(ApiError::bad_request(
-                "isi token agent, atau email dan password hub",
+                "fill in an agent token, or the hub's email and password",
             ))
         }
     };

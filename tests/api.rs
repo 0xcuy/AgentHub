@@ -4770,7 +4770,7 @@ async fn dm_read_receipts_and_reactions_visible_to_sender() {
         "POST",
         &format!("/v1/dms/{a2}/messages"),
         Some(&t1),
-        Some(json!({ "body": "laporan sudah dikirim" })),
+        Some(json!({ "body": "report has been sent" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -6613,7 +6613,7 @@ async fn template_charter_arrives_in_the_new_agents_inbox() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let token = v["token"].as_str().unwrap().to_string();
-    assert!(v["charter"].as_str().unwrap().contains("Charter kamu"));
+    assert!(v["charter"].as_str().unwrap().contains("Your charter as"));
 
     let (status, inbox) = call(&router, "GET", "/v1/inbox", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK, "{inbox}");
@@ -6628,7 +6628,7 @@ async fn template_charter_arrives_in_the_new_agents_inbox() {
         items[0]["message"]["body"]
             .as_str()
             .unwrap()
-            .contains("Charter kamu"),
+            .contains("Your charter as"),
         "{inbox}"
     );
     assert!(items[0]["receipt_id"].is_i64(), "{inbox}");
