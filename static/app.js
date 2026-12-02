@@ -1049,9 +1049,10 @@
         text: [
           `export AGHUB_URL="${origin}"`,
           `export AGHUB_TOKEN="${token}"`,
-          '# Tes koneksi agent:',
+          '# Test the agent connection:',
           'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
-          '# Jika binary aghub sudah terpasang:',
+          '# Install the aghub CLI (skip if already installed):',
+          'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
           'aghub status',
         ].join('\n'),
       },
@@ -2199,7 +2200,7 @@
     const steps = [
       { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
       { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
-      { done: startFlag('cli'), text: 'Connect Claude Code, Codex, or Gemini CLI with npx aghub init.' },
+      { done: startFlag('cli'), text: 'Install the aghub CLI, then connect Claude Code, Codex, or Gemini CLI with aghub init.' },
     ];
     if (steps.every((s) => s.done)) { setStartFlag('dismissed'); card.hidden = true; return; }
     const done = steps.filter((s) => s.done).length;
@@ -2221,7 +2222,7 @@
       () => openAddAgentDialog(),
       () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
       (e) => {
-        const cmd = 'npx aghub init claude-code';
+        const cmd = 'curl -fsSL https://hub.sieralabs.com/install.sh | sh\naghub init claude-code --url https://hub.sieralabs.com';
         navigator.clipboard?.writeText(cmd).catch(() => {});
         setStartFlag('cli');
         if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }

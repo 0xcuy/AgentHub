@@ -394,3 +394,49 @@ async fn landing_pins_deck_height_and_fixes_phone_layouts() {
         "brand tile must keep its own space next to the wordmark"
     );
 }
+
+/// Onboarding copy must never promise an unpublished npm package, and every
+/// surface must show the same install + `aghub init` commands verbatim.
+#[tokio::test]
+async fn onboarding_copy_uses_install_script_and_init_commands() {
+    const INSTALL: &str = "curl -fsSL https://hub.sieralabs.com/install.sh | sh";
+    const INIT: &str = "aghub init claude-code --url https://hub.sieralabs.com";
+    let base = hub().await;
+    let client = reqwest::Client::new();
+    for path in ["/", "/docs", "/app", "/app.js"] {
+        let res = client
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path}: {e}"));
+        assert_eq!(res.status(), 200, "{path} must be served");
+        let raw = res.text().await.expect("body");
+        // Syntax-highlighted <pre> blocks wrap tokens in spans; compare text.
+        let mut body = String::with_capacity(raw.len());
+        let mut in_tag = false;
+        for c in raw.chars() {
+            match c {
+                '<' if !path.ends_with(".js") => in_tag = true,
+                '>' if in_tag => in_tag = false,
+                _ if !in_tag => body.push(c),
+                _ => {}
+            }
+        }
+        assert!(!body.contains("npx"), "{path} must not promise npx aghub");
+        assert!(
+            body.contains(INSTALL),
+            "{path} must show the install command"
+        );
+        assert!(body.contains(INIT), "{path} must show the init command");
+        assert!(
+            !body.contains("aghub init claude-code --hub"),
+            "{path} must use the documented --url flag"
+        );
+    }
+    let starter = include_str!("../src/api/ui.rs");
+    assert!(
+        !starter.contains("npx"),
+        "@guide starter must not mention npx"
+    );
+    assert!(starter.contains(INSTALL) && starter.contains(INIT));
+}
