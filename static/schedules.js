@@ -12,6 +12,7 @@
     .sched-panel-head span{color:var(--faint);font-size:var(--fs-xs)}
     .sched-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3);padding:var(--sp-4)}
     .sched-field{display:grid;gap:6px;min-width:0}
+    .sched-field[hidden],.sched-actions[hidden]{display:none}
     .sched-field.full,.sched-check.full{grid-column:1/-1}
     .sched-field label{color:var(--muted);font-size:var(--fs-xs);font-weight:750;text-transform:uppercase;letter-spacing:.07em}
     .sched-field input,.sched-field select,.sched-field textarea{box-sizing:border-box;width:100%;min-width:0;min-height:40px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg-deep);color:var(--text);padding:9px 11px;font:inherit;font-size:var(--fs-sm)}
@@ -91,7 +92,7 @@
     if (!values.size) throw new Error(`${field} selects no values`);
     return {
       values: [...values].sort((a, b) => a - b),
-      unrestricted: values.size === (sundayAlias ? 7 : max - min + 1),
+      startsWildcard: spec.trim().startsWith('*'),
     };
   }
 
@@ -111,9 +112,7 @@
     if (!cron.months.values.includes(date.getUTCMonth() + 1)) return false;
     const dom = cron.dom.values.includes(date.getUTCDate());
     const dow = cron.dow.values.includes(date.getUTCDay());
-    if (cron.dom.unrestricted && cron.dow.unrestricted) return true;
-    if (cron.dom.unrestricted) return dow;
-    if (cron.dow.unrestricted) return dom;
+    if (cron.dom.startsWildcard || cron.dow.startsWildcard) return dom && dow;
     return dom || dow;
   }
 

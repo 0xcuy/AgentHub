@@ -168,7 +168,7 @@ async fn fixture(name: &str) -> (RouterT, aghub::state::AppState, String, i64, i
 
 #[tokio::test]
 async fn schedules_crud_validation_admin_and_cross_workspace_isolation() {
-    let (router, _, owner_token, target_id, channel_id, target_token) = fixture("crud").await;
+    let (router, state, owner_token, target_id, channel_id, target_token) = fixture("crud").await;
 
     let (status, v) = call(
         &router,
@@ -200,9 +200,41 @@ async fn schedules_crud_validation_admin_and_cross_workspace_isolation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["schedules"].as_array().unwrap().len(), 1);
 
-    // A plain member may read workspace configuration but cannot mutate it.
+    // A plain channel member may read the schedule but cannot mutate it.
     let (status, _) = call(&router, "GET", "/v1/schedules", Some(&target_token), None).await;
     assert_eq!(status, StatusCode::OK);
+    let (status, v) = call(
+        &router,
+        "GET",
+        &format!("/v1/schedules/{schedule_id}"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get one: {v}");
+
+    // A workspace agent outside the channel cannot read private prompts or
+    // even discover the schedule through the single-row endpoint.
+    let suffix = COUNTER.load(Ordering::SeqCst);
+    let (_, lurking_token) = add_agent(
+        &router,
+        &owner_token,
+        &format!("lk{suffix}"),
+        json!("http://127.0.0.1:9/run"),
+    )
+    .await;
+    let (status, v) = call(&router, "GET", "/v1/schedules", Some(&lurking_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["schedules"].as_array().unwrap().len(), 0);
+    let (status, _) = call(
+        &router,
+        "GET",
+        &format!("/v1/schedules/{schedule_id}"),
+        Some(&lurking_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     for (method, uri, body) in [
         (
             "POST",
@@ -227,6 +259,7 @@ async fn schedules_crud_validation_admin_and_cross_workspace_isolation() {
     // Foreign workspace tokens cannot even discover or mutate the row.
     let (_, foreign_token) = signup(&router, "outsider").await;
     for (method, uri) in [
+        ("GET", format!("/v1/schedules/{schedule_id}")),
         ("PATCH", format!("/v1/schedules/{schedule_id}")),
         ("DELETE", format!("/v1/schedules/{schedule_id}")),
         ("POST", format!("/v1/schedules/{schedule_id}/run-now")),
@@ -248,6 +281,34 @@ async fn schedules_crud_validation_admin_and_cross_workspace_isolation() {
         status,
         StatusCode::NOT_FOUND,
         "foreign target ids must stay invisible as 404: {v}"
+    );
+
+    // The workspace quota is finite, so one tenant cannot create unbounded
+    // recurring load on the shared scheduler worker.
+    state
+        .db
+        .with(|c| {
+            for n in 0..99 {
+                c.execute(
+                    "INSERT INTO agent_schedules (
+                       workspace_id, agent_id, channel_id, created_by_agent_id, name,
+                       cron_expr, utc_offset_minutes, prompt_template, wake_all, enabled,
+                       next_run_at, created_at, updated_at
+                     ) SELECT workspace_id, agent_id, channel_id, created_by_agent_id,
+                       name || ?2, cron_expr, utc_offset_minutes, prompt_template, wake_all,
+                       enabled, next_run_at, created_at, updated_at
+                     FROM agent_schedules WHERE id = ?1",
+                    rusqlite::params![schedule_id, n],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let (status, v) = create_schedule(&router, &owner_token, target_id, channel_id).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "quota must be enforced: {v}"
     );
 
     let (status, v) = call(
@@ -359,7 +420,7 @@ async fn concurrent_scheduler_claims_execute_due_schedule_exactly_once() {
     // Two OS-level workers race the same due row. Even though this hub uses
     // one serialized SQLite connection in-process, the claim is deliberately
     // a conditional compare-and-swap inside a transaction: only the worker
-    // that observes the old next_run_at may advance it.
+    // that observes the unclaimed due row may lease it.
     let db1 = state.db.clone();
     let db2 = state.db.clone();
     let (r1, r2) = tokio::join!(
@@ -452,4 +513,126 @@ async fn open_budget_circuit_skips_execution_without_crashing_or_posting() {
         .unwrap();
     assert_eq!(status, "skipped_circuit_open");
     assert_eq!(messages, 0, "open circuit must prevent posting");
+}
+
+#[tokio::test]
+async fn stale_claim_recovers_after_restart_without_losing_occurrence() {
+    let (router, state, owner_token, target_id, channel_id, _) = fixture("recover").await;
+    let (status, v) = create_schedule(&router, &owner_token, target_id, channel_id).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {v}");
+    let schedule_id = v["schedule"]["id"].as_i64().unwrap();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_schedules SET next_run_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [schedule_id],
+            )
+        })
+        .unwrap();
+
+    let first = aghub::scheduler::claim_due(&state.db, chrono::Utc::now(), 100).unwrap();
+    assert_eq!(first.len(), 1);
+    // Simulate a process exit after the lease commit but before posting. The
+    // original due timestamp is still durable; once the lease is stale, a new
+    // worker can recover exactly that occurrence.
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_schedules SET claimed_at = '1999-01-01T00:00:00Z' WHERE id = ?1",
+                [schedule_id],
+            )
+        })
+        .unwrap();
+    let recovered = aghub::scheduler::claim_due(&state.db, chrono::Utc::now(), 100).unwrap();
+    assert_eq!(recovered.len(), 1);
+    let outcome = aghub::scheduler::execute_schedule(&state, &recovered[0], false).await;
+    assert_eq!(outcome.status, "sent");
+
+    let (messages, next_run, claimed_at): (i64, String, Option<String>) = state
+        .db
+        .with(|c| {
+            let messages = c.query_row(
+                "SELECT COUNT(*) FROM messages WHERE body LIKE '%check open PRs%'",
+                [],
+                |r| r.get(0),
+            )?;
+            let row = c.query_row(
+                "SELECT next_run_at, claimed_at FROM agent_schedules WHERE id = ?1",
+                [schedule_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            Ok((messages, row.0, row.1))
+        })
+        .unwrap();
+    assert_eq!(messages, 1, "recovered occurrence must post exactly once");
+    assert_ne!(next_run, "2000-01-01T00:00:00Z");
+    assert!(claimed_at.is_none());
+}
+
+#[tokio::test]
+async fn removed_target_membership_records_error_for_automatic_and_manual_runs() {
+    let (router, state, owner_token, target_id, channel_id, _) = fixture("membergone").await;
+    let (status, v) = create_schedule(&router, &owner_token, target_id, channel_id).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {v}");
+    let schedule_id = v["schedule"]["id"].as_i64().unwrap();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_schedules SET next_run_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [schedule_id],
+            )
+        })
+        .unwrap();
+    let (status, v) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/channels/{channel_id}/members/{target_id}"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "remove member: {v}");
+
+    let claimed = aghub::scheduler::process_due_schedules(&state).await;
+    assert_eq!(claimed, 1);
+    let (last_status, last_error, messages): (String, String, i64) = state
+        .db
+        .with(|c| {
+            let row = c.query_row(
+                "SELECT last_status, last_error FROM agent_schedules WHERE id = ?1",
+                [schedule_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let messages = c.query_row(
+                "SELECT COUNT(*) FROM messages WHERE body LIKE '%check open PRs%'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok((row.0, row.1, messages))
+        })
+        .unwrap();
+    assert_eq!(last_status, "error");
+    assert!(last_error.contains("no longer a member"));
+    assert_eq!(messages, 0);
+
+    let (status, v) = call(
+        &router,
+        "POST",
+        &format!("/v1/schedules/{schedule_id}/run-now"),
+        Some(&owner_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["status"], "error");
+    assert!(
+        v["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no longer a member"),
+        "manual membership error: {v}"
+    );
 }

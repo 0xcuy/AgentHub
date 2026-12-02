@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const MAX_NAME_CHARS: usize = 120;
 const MAX_PROMPT_CHARS: usize = 4_000;
 const RUN_NOW_COOLDOWN: Duration = Duration::from_secs(10);
+const MAX_SCHEDULES_PER_WORKSPACE: i64 = 100;
 
 const SCHEDULE_SELECT: &str = "SELECT s.id, s.workspace_id, s.agent_id, target.handle,
        s.channel_id, ch.name, s.created_by_agent_id, creator.handle,
@@ -151,6 +152,20 @@ fn validate_targets(
     Ok(())
 }
 
+fn require_channel_member(c: &Connection, channel_id: i64, agent_id: i64) -> Result<(), ApiError> {
+    let member: i64 = c.query_row(
+        "SELECT COUNT(*) FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2",
+        params![channel_id, agent_id],
+        |r| r.get(0),
+    )?;
+    if member == 0 {
+        // Match channel-history privacy: a schedule in an inaccessible channel
+        // is indistinguishable from a missing row even for workspace admins.
+        return Err(ApiError::not_found("schedule not found"));
+    }
+    Ok(())
+}
+
 fn require_schedule_admin(state: &AppState, agent: &crate::models::Agent) -> Result<(), ApiError> {
     if !is_workspace_admin(state, agent)? {
         return Err(ApiError::forbidden_msg(
@@ -167,14 +182,42 @@ pub async fn list(
     let agent = require_agent(&state, &headers)?;
     let schedules = state.db.with(|c| {
         let mut stmt = c.prepare(&format!(
-            "{SCHEDULE_SELECT} WHERE s.workspace_id = ?1 ORDER BY s.id"
+            "{SCHEDULE_SELECT} WHERE s.workspace_id = ?1
+               AND EXISTS (SELECT 1 FROM channel_members cm
+                           WHERE cm.channel_id = s.channel_id AND cm.agent_id = ?2)
+             ORDER BY s.id"
         ))?;
         let rows = stmt
-            .query_map(params![agent.workspace_id], map_schedule_row)?
+            .query_map(params![agent.workspace_id, agent.id], map_schedule_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })?;
     Ok(Json(serde_json::json!({ "schedules": schedules })))
+}
+
+pub async fn get_one(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let agent = require_agent(&state, &headers)?;
+    let id = extract_id(Ok(id))?;
+    let schedule = state.db.with(|c| {
+        c.query_row(
+            &format!(
+                "{SCHEDULE_SELECT} WHERE s.id = ?1 AND s.workspace_id = ?2
+                   AND EXISTS (SELECT 1 FROM channel_members cm
+                               WHERE cm.channel_id = s.channel_id AND cm.agent_id = ?3)"
+            ),
+            params![id, agent.workspace_id, agent.id],
+            map_schedule_row,
+        )
+        .optional()
+    })?;
+    let Some(schedule) = schedule else {
+        return Err(ApiError::not_found("schedule not found"));
+    };
+    Ok(Json(serde_json::json!({ "schedule": schedule })))
 }
 
 pub async fn create(
@@ -192,6 +235,16 @@ pub async fn create(
 
     let schedule = state.db.try_with(|c| {
         let tx = c.transaction()?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM agent_schedules WHERE workspace_id = ?1",
+            [agent.workspace_id],
+            |r| r.get(0),
+        )?;
+        if count >= MAX_SCHEDULES_PER_WORKSPACE {
+            return Err(ApiError::bad_request(format!(
+                "workspace schedule limit reached ({MAX_SCHEDULES_PER_WORKSPACE})"
+            )));
+        }
         validate_targets(
             &tx,
             agent.workspace_id,
@@ -256,6 +309,7 @@ pub async fn update(
         let tx = c.transaction()?;
         let current = fetch_schedule(&tx, agent.workspace_id, id)?
             .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+        require_channel_member(&tx, current.channel_id, agent.id)?;
         let name = input
             .name
             .as_deref()
@@ -286,7 +340,7 @@ pub async fn update(
             "UPDATE agent_schedules
              SET name = ?2, cron_expr = ?3, utc_offset_minutes = ?4,
                  prompt_template = ?5, wake_all = ?6, enabled = ?7,
-                 next_run_at = ?8, updated_at = ?9
+                 next_run_at = ?8, updated_at = ?9, claimed_at = NULL
              WHERE id = ?1 AND workspace_id = ?10",
             params![
                 id,
@@ -317,11 +371,17 @@ pub async fn delete(
     let agent = require_agent(&state, &headers)?;
     require_schedule_admin(&state, &agent)?;
     let id = extract_id(Ok(id))?;
-    let deleted = state.db.with(|c| {
-        c.execute(
+    let deleted = state.db.try_with(|c| {
+        let tx = c.transaction()?;
+        let current = fetch_schedule(&tx, agent.workspace_id, id)?
+            .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+        require_channel_member(&tx, current.channel_id, agent.id)?;
+        let deleted = tx.execute(
             "DELETE FROM agent_schedules WHERE id = ?1 AND workspace_id = ?2",
             params![id, agent.workspace_id],
-        )
+        )?;
+        tx.commit()?;
+        Ok(deleted)
     })?;
     if deleted == 0 {
         return Err(ApiError::not_found("schedule not found"));
@@ -362,6 +422,9 @@ pub async fn run_now(
     let id = extract_id(Ok(id))?;
     let due = execution_context(&state.db, agent.workspace_id, id)?
         .ok_or_else(|| ApiError::not_found("schedule not found"))?;
+    state
+        .db
+        .try_with(|c| require_channel_member(c, due.channel_id, agent.id))?;
     enforce_run_now_cooldown(&state, id)?;
     let outcome = crate::scheduler::execute_schedule(&state, &due, true).await;
     Ok(Json(serde_json::json!({

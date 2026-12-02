@@ -19,7 +19,8 @@ CREATE TABLE agent_schedules (
   last_status TEXT,
   last_error TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  claimed_at TEXT
 );
 CREATE INDEX idx_agent_schedules_due ON agent_schedules(enabled, next_run_at);
 CREATE INDEX idx_agent_schedules_workspace_id ON agent_schedules(workspace_id, id);

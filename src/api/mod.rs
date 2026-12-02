@@ -178,7 +178,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/v1/schedules/{id}",
-            patch(schedules::update).delete(schedules::delete),
+            get(schedules::get_one)
+                .patch(schedules::update)
+                .delete(schedules::delete),
         )
         .route("/v1/schedules/{id}/run-now", post(schedules::run_now))
         .route(

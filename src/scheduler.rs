@@ -20,6 +20,8 @@ use std::time::Duration as StdDuration;
 
 const TICK_INTERVAL: StdDuration = StdDuration::from_secs(15);
 const CLAIM_BATCH_LIMIT: i64 = 100;
+const PER_WORKSPACE_TICK_LIMIT: i64 = 10;
+const CLAIM_LEASE_SECONDS: i64 = 300;
 // Eleven years covers even the 2096→2104 eight-year leap-day gap with margin,
 // while keeping pathological impossible expressions strictly bounded.
 const MAX_SCAN_DAYS: i64 = 366 * 11;
@@ -31,8 +33,8 @@ pub struct CronExpression {
     days_of_month: Vec<u32>,
     months: Vec<u32>,
     days_of_week: Vec<u32>,
-    dom_unrestricted: bool,
-    dow_unrestricted: bool,
+    dom_starts_wildcard: bool,
+    dow_starts_wildcard: bool,
 }
 
 fn parse_u32(raw: &str, field: &str) -> Result<u32, String> {
@@ -110,9 +112,11 @@ fn parse_field(
     if values.is_empty() {
         return Err(format!("{field} field selects no values"));
     }
-    let domain_size = if sunday_alias { 7 } else { max - min + 1 } as usize;
-    let unrestricted = values.len() == domain_size;
-    Ok((values.into_iter().collect(), unrestricted))
+    // Cron day-field semantics depend on whether the field syntactically
+    // starts with '*', not on whether expansion happens to cover the domain.
+    // This distinction matters for expressions such as */2 versus 1-31.
+    let starts_wildcard = spec.trim_start().starts_with('*');
+    Ok((values.into_iter().collect(), starts_wildcard))
 }
 
 /// Parse and validate a five-field cron expression.
@@ -123,17 +127,18 @@ pub fn parse_cron(expr: &str) -> Result<CronExpression, String> {
     }
     let (minutes, _) = parse_field(fields[0], "minute", 0, 59, false)?;
     let (hours, _) = parse_field(fields[1], "hour", 0, 23, false)?;
-    let (days_of_month, dom_unrestricted) = parse_field(fields[2], "day-of-month", 1, 31, false)?;
+    let (days_of_month, dom_starts_wildcard) =
+        parse_field(fields[2], "day-of-month", 1, 31, false)?;
     let (months, _) = parse_field(fields[3], "month", 1, 12, false)?;
-    let (days_of_week, dow_unrestricted) = parse_field(fields[4], "day-of-week", 0, 7, true)?;
+    let (days_of_week, dow_starts_wildcard) = parse_field(fields[4], "day-of-week", 0, 7, true)?;
     Ok(CronExpression {
         minutes,
         hours,
         days_of_month,
         months,
         days_of_week,
-        dom_unrestricted,
-        dow_unrestricted,
+        dom_starts_wildcard,
+        dow_starts_wildcard,
     })
 }
 
@@ -149,12 +154,14 @@ fn date_matches(cron: &CronExpression, date: chrono::NaiveDate) -> bool {
     let dow_match = cron
         .days_of_week
         .contains(&date.weekday().num_days_from_sunday());
-    match (cron.dom_unrestricted, cron.dow_unrestricted) {
-        (true, true) => true,
-        (true, false) => dow_match,
-        (false, true) => dom_match,
-        // Standard cron: restricted DOM and restricted DOW are ORed.
-        (false, false) => dom_match || dow_match,
+    if cron.dom_starts_wildcard || cron.dow_starts_wildcard {
+        // A field beginning with '*' (including stepped forms like */2) is
+        // conjunctive; since a plain '*' always matches this degenerates to
+        // using the other field alone.
+        dom_match && dow_match
+    } else {
+        // Standard cron: explicitly restricted DOM and DOW are ORed.
+        dom_match || dow_match
     }
 }
 
@@ -296,25 +303,34 @@ FROM agent_schedules s
 JOIN agents target ON target.id = s.agent_id
 JOIN agents creator ON creator.id = s.created_by_agent_id";
 
-/// Claim due schedules by advancing next_run_at inside the same transaction,
-/// before any message is posted. The next occurrence is computed from NOW,
-/// not by replaying every missed occurrence, so downtime produces one catch-up
-/// execution rather than a storm of backlogged triggers. The conditional
-/// UPDATE is the atomic compare-and-swap that prevents concurrent workers
-/// from claiming the same row.
+/// Claim due schedules with a short durable lease, without advancing their
+/// occurrence yet. The occurrence is advanced in the same transaction as the
+/// durable execution outcome, so a restart cannot lose a claimed prompt. If
+/// the process dies mid-execution, the stale lease becomes claimable again.
+/// A per-workspace slice prevents one tenant's due rows from consuming the
+/// whole shared batch.
 pub fn claim_due(db: &Db, now: DateTime<Utc>, limit: i64) -> Result<Vec<DueSchedule>, ApiError> {
     let now_text = format_time(now);
+    let stale_text = format_time(now - Duration::seconds(CLAIM_LEASE_SECONDS));
     db.try_with(|c| {
         let tx = c.transaction()?;
         let rows = {
             let mut stmt = tx.prepare(&format!(
-                "{DUE_SELECT}
-                 WHERE s.enabled = 1 AND s.next_run_at <= ?1
-                 ORDER BY s.next_run_at, s.id LIMIT ?2"
+                "SELECT * FROM (
+                   SELECT ranked.*, ROW_NUMBER() OVER (
+                     PARTITION BY ranked.workspace_id ORDER BY ranked.next_run_at, ranked.id
+                   ) AS workspace_rank
+                   FROM ({DUE_SELECT}
+                    WHERE s.enabled = 1 AND s.next_run_at <= ?1
+                      AND (s.claimed_at IS NULL OR s.claimed_at <= ?2)
+                   ) ranked
+                 )
+                 WHERE workspace_rank <= {PER_WORKSPACE_TICK_LIMIT}
+                 ORDER BY next_run_at, id LIMIT ?3"
             ))?;
             let rows = stmt
                 .query_map(
-                    params![now_text, limit.clamp(1, CLAIM_BATCH_LIMIT)],
+                    params![now_text, stale_text, limit.clamp(1, CLAIM_BATCH_LIMIT)],
                     map_due_row,
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -323,39 +339,12 @@ pub fn claim_due(db: &Db, now: DateTime<Utc>, limit: i64) -> Result<Vec<DueSched
         let mut claimed = Vec::new();
         for row in rows {
             let due = due_from_row(row);
-            let parsed = match parse_cron(&due.cron_expr) {
-                Ok(p) => p,
-                Err(err) => {
-                    tx.execute(
-                        "UPDATE agent_schedules
-                         SET enabled = 0, last_status = 'error', last_error = ?2, updated_at = ?3
-                         WHERE id = ?1",
-                        params![
-                            due.id,
-                            format!("invalid stored cron expression: {err}"),
-                            now_iso()
-                        ],
-                    )?;
-                    continue;
-                }
-            };
-            let next = match next_after(&parsed, due.utc_offset_minutes, now) {
-                Ok(next) => next,
-                Err(err) => {
-                    tx.execute(
-                        "UPDATE agent_schedules
-                         SET enabled = 0, last_status = 'error', last_error = ?2, updated_at = ?3
-                         WHERE id = ?1",
-                        params![due.id, err, now_iso()],
-                    )?;
-                    continue;
-                }
-            };
             let changed = tx.execute(
                 "UPDATE agent_schedules
-                 SET next_run_at = ?2, updated_at = ?3
-                 WHERE id = ?1 AND enabled = 1 AND next_run_at = ?4",
-                params![due.id, format_time(next), now_iso(), due.due_at],
+                 SET claimed_at = ?2, updated_at = ?3
+                 WHERE id = ?1 AND enabled = 1 AND next_run_at = ?4
+                   AND (claimed_at IS NULL OR claimed_at <= ?5)",
+                params![due.id, now_text, now_iso(), due.due_at, stale_text],
             )?;
             if changed == 1 {
                 claimed.push(due);
@@ -394,26 +383,65 @@ pub struct ExecutionOutcome {
 
 fn mark_result(
     db: &Db,
-    schedule_id: i64,
+    due: &DueSchedule,
+    manual: bool,
     status: &str,
     error: Option<&str>,
 ) -> Result<(), ApiError> {
+    let next = if manual {
+        None
+    } else {
+        parse_cron(&due.cron_expr)
+            .ok()
+            .and_then(|cron| next_after(&cron, due.utc_offset_minutes, Utc::now()).ok())
+            .map(format_time)
+    };
     db.with(|c| {
-        c.execute(
-            "UPDATE agent_schedules
-             SET last_run_at = ?2, last_status = ?3, last_error = ?4, updated_at = ?2
-             WHERE id = ?1",
-            params![schedule_id, now_iso(), status, error],
-        )
+        if manual || next.is_some() {
+            c.execute(
+                "UPDATE agent_schedules
+                 SET next_run_at = COALESCE(?2, next_run_at), last_run_at = ?3,
+                     last_status = ?4, last_error = ?5, updated_at = ?3, claimed_at = NULL
+                 WHERE id = ?1",
+                params![due.id, next, now_iso(), status, error],
+            )
+        } else {
+            c.execute(
+                "UPDATE agent_schedules
+                 SET enabled = 0, last_run_at = ?2, last_status = ?3,
+                     last_error = ?4, updated_at = ?2, claimed_at = NULL
+                 WHERE id = ?1",
+                params![due.id, now_iso(), status, error],
+            )
+        }
     })?;
     Ok(())
 }
 
-/// Execute one claimed schedule. The target's budget circuit breaker is
-/// checked before posting; an open breaker records skipped_circuit_open and
-/// is not treated as a scheduler crash. The message write, receipts, wake
-/// run enqueue and schedule status update commit atomically; SSE/outbox
-/// notification happens only after that commit.
+fn finish_row_tx(
+    tx: &rusqlite::Transaction,
+    due: &DueSchedule,
+    next_run_at: Option<&str>,
+    status: &str,
+    error: Option<&str>,
+) -> rusqlite::Result<()> {
+    let now = now_iso();
+    tx.execute(
+        "UPDATE agent_schedules
+         SET next_run_at = COALESCE(?2, next_run_at), last_run_at = ?3,
+             last_status = ?4, last_error = ?5, updated_at = ?3, claimed_at = NULL
+         WHERE id = ?1",
+        params![due.id, next_run_at, now, status, error],
+    )?;
+    Ok(())
+}
+
+/// Execute one claimed schedule. For automatic executions the lease validity,
+/// target membership, circuit-breaker outcome, channel message, receipts,
+/// wake-run enqueue, next occurrence and terminal schedule state are handled
+/// transactionally. A crash therefore rolls back both posting and advancement;
+/// the unexpired claim becomes stale and can be recovered instead of losing
+/// that occurrence. SSE/outbox notification happens only after commit.
 pub async fn execute_schedule(
     state: &AppState,
     due: &DueSchedule,
@@ -439,6 +467,63 @@ pub async fn execute_schedule(
     let body = format!("@{} {}", due.agent_handle, due.prompt_template.trim());
     let result = state.db.try_with(|c| {
         let tx = c.transaction()?;
+        let mut next_run_at: Option<String> = None;
+        if !manual {
+            let still_claimed: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM agent_schedules
+                     WHERE id = ?1 AND enabled = 1 AND next_run_at = ?2 AND claimed_at IS NOT NULL",
+                    params![due.id, due.due_at],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if still_claimed.is_none() {
+                tx.commit()?;
+                return Ok((None, "stale_claim".to_string(), None));
+            }
+            let parsed = match parse_cron(&due.cron_expr) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let message = format!("invalid stored cron expression: {err}");
+                    tx.execute(
+                        "UPDATE agent_schedules
+                         SET enabled = 0, last_run_at = ?2, last_status = 'error',
+                             last_error = ?3, updated_at = ?2, claimed_at = NULL
+                         WHERE id = ?1",
+                        params![due.id, now_iso(), message],
+                    )?;
+                    tx.commit()?;
+                    return Ok((None, "error".to_string(), Some(message)));
+                }
+            };
+            match next_after(&parsed, due.utc_offset_minutes, Utc::now()) {
+                Ok(next) => next_run_at = Some(format_time(next)),
+                Err(message) => {
+                    tx.execute(
+                        "UPDATE agent_schedules
+                         SET enabled = 0, last_run_at = ?2, last_status = 'error',
+                             last_error = ?3, updated_at = ?2, claimed_at = NULL
+                         WHERE id = ?1",
+                        params![due.id, now_iso(), message],
+                    )?;
+                    tx.commit()?;
+                    return Ok((None, "error".to_string(), Some(message)));
+                }
+            }
+        }
+
+        let target_member: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2",
+            params![due.channel_id, due.agent_id],
+            |r| r.get(0),
+        )?;
+        if target_member == 0 {
+            let message = "target agent is no longer a member of the schedule channel".to_string();
+            finish_row_tx(&tx, due, next_run_at.as_deref(), "error", Some(&message))?;
+            tx.commit()?;
+            return Ok((None, "error".to_string(), Some(message)));
+        }
+
         let circuit: Option<(String, Option<String>)> = tx
             .query_row(
                 "SELECT circuit_state, tripped_reason FROM agent_guard_policies
@@ -447,19 +532,17 @@ pub async fn execute_schedule(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if circuit
-            .as_ref()
-            .is_some_and(|(state, _)| state == "open")
-        {
+        if circuit.as_ref().is_some_and(|(state, _)| state == "open") {
             let reason = circuit.and_then(|(_, reason)| reason);
-            tx.execute(
-                "UPDATE agent_schedules
-                 SET last_run_at = ?2, last_status = 'skipped_circuit_open', last_error = ?3, updated_at = ?2
-                 WHERE id = ?1",
-                params![due.id, now_iso(), reason],
+            finish_row_tx(
+                &tx,
+                due,
+                next_run_at.as_deref(),
+                "skipped_circuit_open",
+                reason.as_deref(),
             )?;
             tx.commit()?;
-            return Ok((None, "skipped_circuit_open".to_string(), None));
+            return Ok((None, "skipped_circuit_open".to_string(), reason));
         }
         let post = post_channel_message_tx(
             &tx,
@@ -478,12 +561,7 @@ pub async fn execute_schedule(
                 trigger_type: trigger_type.to_string(),
             },
         )?;
-        tx.execute(
-            "UPDATE agent_schedules
-             SET last_run_at = ?2, last_status = 'sent', last_error = NULL, updated_at = ?2
-             WHERE id = ?1",
-            params![due.id, now_iso()],
-        )?;
+        finish_row_tx(&tx, due, next_run_at.as_deref(), "sent", None)?;
         tx.commit()?;
         Ok((Some(post), "sent".to_string(), None))
     });
@@ -504,7 +582,7 @@ pub async fn execute_schedule(
         },
         Err(e) => {
             let message = e.message.clone();
-            if let Err(mark_err) = mark_result(&state.db, due.id, "error", Some(&message)) {
+            if let Err(mark_err) = mark_result(&state.db, due, manual, "error", Some(&message)) {
                 tracing::error!(schedule_id = due.id, error = %mark_err.message, "failed to record schedule error");
             }
             ExecutionOutcome {
@@ -596,6 +674,18 @@ mod tests {
         assert_eq!(
             next("0 9 1 * 0", utc(2025, 1, 2, 0, 0, 0), 0),
             utc(2025, 1, 5, 9, 0, 0)
+        );
+        // A stepped wildcard remains conjunctive: Monday the 6th is a weekday
+        // but not an odd day-of-month, so Tuesday the 7th is first.
+        assert_eq!(
+            next("0 9 */2 * 1-5", utc(2025, 1, 3, 10, 0, 0), 0),
+            utc(2025, 1, 7, 9, 0, 0)
+        );
+        // An explicit full range is not syntactically '*': it is ORed with
+        // restricted weekdays and therefore matches every day.
+        assert_eq!(
+            next("0 9 1-31 * 1-5", utc(2025, 1, 3, 10, 0, 0), 0),
+            utc(2025, 1, 4, 9, 0, 0)
         );
     }
 

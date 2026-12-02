@@ -1768,8 +1768,9 @@ paths:
         Every schedule row is workspace-scoped and includes the target agent
         handle, channel name, creator handle, cron expression, fixed UTC
         offset, enabled state, last/next execution timestamps, last_status and
-        last_error. Plain workspace members may read the list; mutations are
-        restricted to the workspace admin.
+        last_error. For channel privacy, rows are visible only to members of
+        each schedule's channel; mutations are restricted to the workspace
+        admin.
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: "OK; { schedules: [...] }" }
@@ -1786,7 +1787,11 @@ paths:
         target agent must belong to the caller's workspace, must be a member
         of the selected channel, and cannot be the schedule creator; invalid
         input returns 400, insufficient role 403, and foreign schedule rows
-        remain invisible as 404.
+        remain invisible as 404. Each workspace is limited to 100 schedules.
+        When either day field syntactically starts with `*` (including a
+        stepped wildcard such as `*/2`) the day matches are conjunctive;
+        otherwise explicitly restricted day-of-month/day-of-week use standard
+        cron OR semantics.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1806,17 +1811,29 @@ paths:
                 enabled: { type: boolean, default: true }
       responses:
         "201": { description: "Created; { schedule } with server-computed next_run_at" }
-        "400": { description: Invalid cron, offset, target channel membership, or text length }
+        "400": { description: Invalid cron, offset, target channel membership, text length, or workspace quota }
         "401": { description: Bad token }
         "403": { description: Caller is not the workspace admin or cannot post in the channel }
         "404": { description: Unknown or cross-workspace agent/channel reference }
   /v1/schedules/{id}:
+    get:
+      summary: Read one schedule in the caller's workspace
+      description: >
+        Returns the schedule only when it belongs to the caller's workspace
+        and the caller is a member of its channel; unknown, cross-workspace,
+        or channel-inaccessible rows all return 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; { schedule }" }
+        "401": { description: Bad token }
+        "404": { description: Unknown, cross-workspace, or channel-inaccessible schedule }
     patch:
       summary: Update, pause, or resume a schedule (workspace admin)
       description: >
         Omitted fields keep their current value. Every mutation recalculates
         `next_run_at` from the final cron/offset values and the current time,
-        so resuming a paused schedule cannot emit a backlog storm.
+        so resuming a paused schedule cannot emit a backlog storm. The caller must also remain a member of the schedule channel; inaccessible rows return 404.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       requestBody:
@@ -1839,7 +1856,7 @@ paths:
         "403": { description: Caller is not the workspace admin }
         "404": { description: Unknown or cross-workspace schedule }
     delete:
-      summary: Delete a schedule (workspace admin)
+      summary: Delete a schedule (workspace admin and channel member)
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       responses:
@@ -1849,7 +1866,7 @@ paths:
         "404": { description: Unknown or cross-workspace schedule }
   /v1/schedules/{id}/run-now:
     post:
-      summary: Trigger one schedule immediately (workspace admin)
+      summary: Trigger one schedule immediately (workspace admin and channel member)
       description: >
         Posts the same formatted channel message the background scheduler
         would post, enqueues normal wake runs, publishes inbox/SSE events,
