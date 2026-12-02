@@ -1761,6 +1761,109 @@ paths:
         "401": { description: Bad token }
         "403": { description: Not the agent itself or the workspace admin }
         "404": { description: Unknown agent in this workspace }
+  /v1/schedules:
+    get:
+      summary: List recurring agent automations in the caller's workspace
+      description: >
+        Every schedule row is workspace-scoped and includes the target agent
+        handle, channel name, creator handle, cron expression, fixed UTC
+        offset, enabled state, last/next execution timestamps, last_status and
+        last_error. Plain workspace members may read the list; mutations are
+        restricted to the workspace admin.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; { schedules: [...] }" }
+        "401": { description: Bad token }
+    post:
+      summary: Create a recurring agent automation (workspace admin)
+      description: >
+        `cron_expr` is a strict five-field cron expression (`minute hour
+        day-of-month month day-of-week`) supporting `*`, numbers, comma
+        lists, ranges, and steps such as `*/15`. Day-of-week accepts 0-7 with
+        both 0 and 7 meaning Sunday; restricted day-of-month/day-of-week use
+        standard cron OR semantics. `utc_offset_minutes` is a fixed offset in
+        the inclusive range -720..840 used to evaluate the expression. The
+        target agent must belong to the caller's workspace, must be a member
+        of the selected channel, and cannot be the schedule creator; invalid
+        input returns 400, insufficient role 403, and foreign schedule rows
+        remain invisible as 404.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, agent_id, channel_id, cron_expr, prompt_template]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                agent_id: { type: integer }
+                channel_id: { type: integer }
+                cron_expr: { type: string, example: "0 8 * * *" }
+                utc_offset_minutes: { type: integer, minimum: -720, maximum: 840, default: 0, example: 420 }
+                prompt_template: { type: string, minLength: 1, maxLength: 4000 }
+                wake_all: { type: boolean, default: false, description: "Wake every channel member rather than only the mention targets" }
+                enabled: { type: boolean, default: true }
+      responses:
+        "201": { description: "Created; { schedule } with server-computed next_run_at" }
+        "400": { description: Invalid cron, offset, target channel membership, or text length }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin or cannot post in the channel }
+        "404": { description: Unknown or cross-workspace agent/channel reference }
+  /v1/schedules/{id}:
+    patch:
+      summary: Update, pause, or resume a schedule (workspace admin)
+      description: >
+        Omitted fields keep their current value. Every mutation recalculates
+        `next_run_at` from the final cron/offset values and the current time,
+        so resuming a paused schedule cannot emit a backlog storm.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                cron_expr: { type: string }
+                utc_offset_minutes: { type: integer, minimum: -720, maximum: 840 }
+                prompt_template: { type: string, minLength: 1, maxLength: 4000 }
+                wake_all: { type: boolean }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "Updated; { schedule }" }
+        "400": { description: Empty patch or invalid replacement values }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+    delete:
+      summary: Delete a schedule (workspace admin)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "204": { description: Deleted }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+  /v1/schedules/{id}/run-now:
+    post:
+      summary: Trigger one schedule immediately (workspace admin)
+      description: >
+        Posts the same formatted channel message the background scheduler
+        would post, enqueues normal wake runs, publishes inbox/SSE events,
+        and respects the target agent's budget circuit breaker. To prevent
+        automation spam, each schedule accepts at most one manual trigger per
+        10 seconds; excess calls return `429 run_now_rate_limited`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Attempted; { status, last_error, message } where status is sent, skipped_circuit_open, or error" }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+        "429": { description: Manual trigger cooldown active }
   /v1/usage/report:
     post:
       summary: Report model usage for the authenticated agent

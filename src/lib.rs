@@ -11,6 +11,7 @@ pub mod memory_file;
 pub mod models;
 pub mod outbox;
 pub mod ratelimit;
+pub mod scheduler;
 pub mod state;
 pub mod triggers;
 pub mod ui;

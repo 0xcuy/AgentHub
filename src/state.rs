@@ -75,6 +75,9 @@ pub struct AppState {
     /// clients (see `POST /v1/stream/ticket` and `src/api/stream.rs`).
     pub sse_tickets: std::sync::Arc<crate::api::stream::Tickets>,
     pub auth_providers: AuthProvidersConfig,
+    /// Last manual run-now trigger per schedule; memory-only because this is
+    /// anti-spam protection, not durable audit state.
+    pub schedule_run_now: Arc<Mutex<HashMap<i64, std::time::Instant>>>,
 }
 
 /// OAuth 2.0 (Google / GitHub) & transactional email configuration for
@@ -409,6 +412,7 @@ impl AppState {
             provider_key,
             sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
             auth_providers: AuthProvidersConfig::from_env(),
+            schedule_run_now: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
