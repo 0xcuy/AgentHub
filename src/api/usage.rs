@@ -461,6 +461,7 @@ pub async fn report(
             kind: "circuit_open".to_string(),
             message: format!("@{} circuit breaker opened: {reason}", agent.handle),
         });
+        super::bridges::dispatch_circuit_open(&state, agent.workspace_id, &agent.handle, &reason);
     }
 
     Ok(Json(serde_json::json!({

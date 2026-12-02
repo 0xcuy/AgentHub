@@ -567,6 +567,10 @@ pub async fn send_message(
     })?;
 
     publish_channel_post(&state, &post);
+    if post.message.urgent {
+        super::notify::notify_urgent_message(&state, agent.workspace_id, &post.message, false);
+        super::bridges::dispatch_urgent_message(&state, agent.workspace_id, &post.message, false);
+    }
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "message": post.message })),

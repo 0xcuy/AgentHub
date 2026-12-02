@@ -1,5 +1,6 @@
 pub mod a2a;
 pub mod agents;
+pub mod bridges;
 pub mod briefs;
 pub mod channels;
 pub mod context;
@@ -74,6 +75,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
+        .route("/sw.js", get(crate::ui::service_worker))
+        .route("/bridges.js", get(crate::ui::bridges_script))
+        .route("/static/bridges.js", get(crate::ui::bridges_script))
         .route("/avatars.js", get(crate::ui::avatars_script))
         .route("/usage.js", get(crate::ui::usage_script))
         .route("/ledger.js", get(crate::ui::ledger_script))
@@ -130,6 +134,23 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/ui/api/notifications", get(notify::list))
         .route("/ui/api/notifications/{id}/read", post(notify::mark_read))
+        .route("/ui/api/push/vapid-key", get(bridges::push_vapid_key))
+        .route("/ui/api/push/subscribe", post(bridges::push_subscribe))
+        .route("/ui/api/push/unsubscribe", post(bridges::push_unsubscribe))
+        .route(
+            "/v1/bridges/telegram",
+            get(bridges::get_telegram_bridge)
+                .post(bridges::save_telegram_bridge)
+                .delete(bridges::delete_telegram_bridge),
+        )
+        .route(
+            "/v1/bridges/telegram/test",
+            post(bridges::test_telegram_bridge),
+        )
+        .route(
+            "/webhooks/telegram/{workspace_slug}",
+            post(bridges::telegram_webhook),
+        )
         .route("/ui/api/invite-info/{token}", get(invites::invite_info))
         .route(
             "/v1/workspaces/invites",

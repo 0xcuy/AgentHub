@@ -161,6 +161,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0042_agent_schedules",
         include_str!("../migrations/0042_agent_schedules.sql"),
     ),
+    (
+        "0040_mobile_bridges_push",
+        include_str!("../migrations/0040_mobile_bridges_push.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -649,7 +653,13 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(schedules_version, canonical("0042_agent_schedules"));
-            assert_eq!(schedules_version, MIGRATIONS.len() as i64);
+            let mobile_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0040_mobile_bridges_push'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(mobile_version, canonical("0040_mobile_bridges_push"));
+            assert_eq!(mobile_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],

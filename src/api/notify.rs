@@ -75,6 +75,21 @@ fn owner_user_id(c: &Connection, workspace_id: i64) -> rusqlite::Result<Option<i
     .map(|v| v.flatten())
 }
 
+fn owner_identity(
+    c: &Connection,
+    workspace_id: i64,
+) -> rusqlite::Result<Option<(i64, i64, String)>> {
+    c.query_row(
+        "SELECT u.id, a.id, a.handle FROM workspaces w
+         JOIN users u ON u.id = w.owner_user_id
+         JOIN agents a ON a.id = u.agent_id
+         WHERE w.id = ?1",
+        [workspace_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct UserNotification {
     pub id: i64,
@@ -231,6 +246,71 @@ pub fn notify_triage_action(state: &AppState, item: &TriageItem) {
         )?;
         Ok(())
     });
+}
+
+/// An urgent mention or direct message arrived for the workspace owner's
+/// agent. Unlike approval/completion mail these are operational interrupts:
+/// subscribing a browser or Telegram bridge is the opt-in, while the in-app
+/// row preserves the audit trail and deep link.
+pub fn notify_urgent_message(
+    state: &AppState,
+    workspace_id: i64,
+    message: &crate::models::Message,
+    direct: bool,
+) {
+    deliver(
+        state,
+        if direct {
+            "direct_message"
+        } else {
+            "urgent_message"
+        },
+        |c| {
+            let Some((user_id, owner_agent_id, owner_handle)) = owner_identity(c, workspace_id)?
+            else {
+                return Ok(());
+            };
+            // Mobile interrupts are personal: a DM only qualifies when it was
+            // sent to the owner's agent, and a channel urgent only when it actually
+            // mentions the owner. Otherwise inter-agent traffic would leak into
+            // the human owner's inbox and phone.
+            if direct {
+                if message.recipient_id != Some(owner_agent_id) {
+                    return Ok(());
+                }
+            } else if !crate::wake::mention_matches(&message.body.to_lowercase(), &owner_handle) {
+                return Ok(());
+            }
+            let kind = if direct {
+                "direct_message"
+            } else {
+                "urgent_message"
+            };
+            let title = if direct {
+                format!("Direct message from @{}", message.sender_handle)
+            } else {
+                format!("Urgent mention from @{}", message.sender_handle)
+            };
+            let deep_link = if direct {
+                "/app?inbox=1".to_string()
+            } else {
+                format!("/app?channel={}", message.channel_id.unwrap_or_default())
+            };
+            insert_notification(
+                c,
+                user_id,
+                workspace_id,
+                kind,
+                &title,
+                &message.body,
+                None,
+                None,
+                None,
+                &deep_link,
+            )?;
+            Ok(())
+        },
+    );
 }
 
 /// A task reached `done`: completion notifications have their OWN switch,

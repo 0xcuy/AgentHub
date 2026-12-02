@@ -465,6 +465,7 @@ pub async fn check(
         // Personal (opt-in) alert for the human decision-maker when the
         // item is an approval; best-effort, never affects the queue.
         super::notify::notify_triage_action(&state, &item);
+        super::bridges::dispatch_triage_needs_you(&state, &item);
     }
     Ok(Json(serde_json::json!({
         "status": item.status,
@@ -537,6 +538,65 @@ pub async fn queue(
     })))
 }
 
+/// Atomically decide a pending triage item inside an existing transaction.
+/// Returns `None` when it is missing, cross-workspace, or already decided.
+pub(crate) fn decide_triage_conn(
+    c: &Connection,
+    ledger_key: &crate::api::ledger::LedgerKey,
+    workspace_id: i64,
+    id: i64,
+    actor_agent_id: i64,
+    status: &str,
+    decision_note: Option<&str>,
+) -> Result<Option<TriageItem>, ApiError> {
+    // An A2A-gated item whose task reached a terminal state can no longer
+    // dispatch: approving it would be silently ignored by the bridge.
+    if status == "approved" {
+        let a2a_state: Option<String> = c
+            .query_row(
+                "SELECT state FROM a2a_tasks WHERE workspace_id = ?1 AND triage_item_id = ?2",
+                params![workspace_id, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(state) =
+            a2a_state.filter(|s| matches!(s.as_str(), "canceled" | "failed" | "completed"))
+        {
+            return Err(ApiError::conflict(format!(
+                "linked A2A task is already {state}; this triage item can no longer be approved"
+            )));
+        }
+    }
+    let changed = c.execute(
+        "UPDATE triage_items
+         SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
+         WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
+        params![
+            status,
+            actor_agent_id,
+            decision_note,
+            now_iso(),
+            id,
+            workspace_id
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    let item = item_by_id(c, workspace_id, id)?;
+    super::ledger::append_ledger_event_conn(
+        c,
+        ledger_key,
+        workspace_id,
+        "triage.decided",
+        Some(actor_agent_id),
+        Some("triage"),
+        Some(&item.id.to_string()),
+        serde_json::to_value(&item).unwrap_or_default(),
+    )?;
+    Ok(Some(item))
+}
+
 pub async fn decide(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -557,57 +617,19 @@ pub async fn decide(
             ));
         }
     }
-    let now = now_iso();
     let decided = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        // An A2A-gated item whose task reached a terminal state can no longer
-        // dispatch: approving it would be silently ignored by the bridge.
-        // Refuse with a clear status instead of pretending it took effect.
-        if input.status == "approved" {
-            let a2a_state: Option<String> = tx
-                .query_row(
-                    "SELECT state FROM a2a_tasks WHERE workspace_id = ?1 AND triage_item_id = ?2",
-                    params![agent.workspace_id, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(state) =
-                a2a_state.filter(|s| matches!(s.as_str(), "canceled" | "failed" | "completed"))
-            {
-                return Err(ApiError::conflict(format!(
-                    "linked A2A task is already {state}; this triage item can no longer be approved"
-                )));
-            }
-        }
-        let changed = tx.execute(
-            "UPDATE triage_items
-             SET status = ?1, decided_by_agent_id = ?2, decision_note = ?3, decided_at = ?4
-             WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
-            params![
-                input.status,
-                agent.id,
-                input.decision_note,
-                now,
-                id,
-                agent.workspace_id
-            ],
-        )?;
-        if changed == 0 {
-            return Ok(None);
-        }
-        let item = item_by_id(&tx, agent.workspace_id, id)?;
-        super::ledger::append_ledger_event_conn(
+        let item = decide_triage_conn(
             &tx,
             &state.ledger_key,
             agent.workspace_id,
-            "triage.decided",
-            Some(agent.id),
-            Some("triage"),
-            Some(&item.id.to_string()),
-            serde_json::to_value(&item).unwrap_or_default(),
+            id,
+            agent.id,
+            &input.status,
+            input.decision_note.as_deref(),
         )?;
         tx.commit()?;
-        Ok(Some(item))
+        Ok(item)
     })?;
     let Some(item) = decided else {
         let existing = state.db.with(|c| item_by_id(c, agent.workspace_id, id));
@@ -771,6 +793,7 @@ pub async fn sweep(
             workspace_id: agent.workspace_id,
             item: item.clone(),
         });
+        super::bridges::dispatch_triage_needs_you(&state, item);
     }
     Ok(Json(
         serde_json::json!({ "stale_count": items.len(), "items": items }),
@@ -826,8 +849,9 @@ pub async fn run_watchdog_sweeper(state: AppState) {
                 for item in items {
                     state.events.publish(LiveEvent::TriagePending {
                         workspace_id: item.workspace_id,
-                        item,
+                        item: item.clone(),
                     });
+                    super::bridges::dispatch_triage_needs_you(&state, &item);
                 }
             }
             Err(e) => tracing::warn!(error = %e, "watchdog sweep failed"),
