@@ -404,7 +404,7 @@ async fn onboarding_copy_uses_install_script_and_init_commands() {
     const INSTALL: &str = "curl -fsSL https://hub.sieralabs.com/install.sh | sh";
     const PATH_EXPORT: &str = "export PATH=\"$HOME/.local/bin:$PATH\"";
     const INIT: &str = "aghub init claude-code --url https://hub.sieralabs.com";
-    const INIT_DYNAMIC: &str = "aghub init claude-code --url ${hubOrigin()}";
+    const INIT_DYNAMIC: &str = "aghub init claude-code --url ${shellSafeOrigin()}";
     let base = hub().await;
     let client = reqwest::Client::new();
     for path in ["/", "/docs", "/app", "/app.js"] {

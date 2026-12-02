@@ -47,7 +47,13 @@
   const $ = (sel) => document.querySelector(sel);
   const hubOrigin = () => window.location.origin.replace(/\/+$/, '');
   const cliPathExport = () => 'export PATH="$HOME/.local/bin:$PATH"';
-  const cliInitCommand = () => `aghub init claude-code --url ${hubOrigin()}`;
+  const shellSafeOrigin = () => {
+    const origin = hubOrigin();
+    // zsh treats the brackets in an IPv6 origin as a glob pattern. Origins
+    // cannot contain apostrophes, so plain single quotes are sufficient here.
+    return origin.includes('[') ? `'${origin}'` : origin;
+  };
+  const cliInitCommand = () => `aghub init claude-code --url ${shellSafeOrigin()}`;
   const refreshCliOnboardingCopy = () => {
     document.querySelectorAll('[data-cli-init-command]').forEach((el) => {
       el.textContent = cliInitCommand();
