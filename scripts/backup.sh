@@ -75,6 +75,10 @@ def sql_literal(value):
     if isinstance(value, bytes):
         return "X'" + value.hex() + "'"
     if isinstance(value, str):
+        if "\x00" in value:
+            # SQLite SQL string literals cannot contain NUL. A blob cast keeps
+            # the exact UTF-8 bytes, including the NUL, while restoring TEXT.
+            return "CAST(X'" + value.encode("utf-8").hex() + "' AS TEXT)"
         return "'" + value.replace("'", "''") + "'"
     if isinstance(value, float):
         import math

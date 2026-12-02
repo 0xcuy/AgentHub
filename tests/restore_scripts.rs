@@ -124,18 +124,19 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
 
     // Include a real FTS row so the backup must round-trip the FTS5 virtual
     // table without trying to recreate its SQLite-managed shadow tables.
+    let fts_content = "backup fts memory\0with nul";
     st.db
         .with(|c| {
             let agent_id: i64 = c.query_row("SELECT id FROM agents LIMIT 1", [], |r| r.get(0))?;
             c.execute(
                 "INSERT INTO memories (agent_id, scope, kind, content, tags, created_at) \
                  VALUES (?1, 'private', 'fakta', ?2, '[]', '2026-01-01T00:00:00Z')",
-                rusqlite::params![agent_id, "backup fts memory"],
+                rusqlite::params![agent_id, fts_content],
             )?;
             let memory_id = c.last_insert_rowid();
             c.execute(
                 "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
-                rusqlite::params!["backup fts memory", memory_id],
+                rusqlite::params![fts_content, memory_id],
             )?;
             Ok(())
         })
@@ -230,6 +231,17 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     assert_eq!(
         body, "backup roundtrip message",
         "restored message lost its body"
+    );
+    let restored_memory: String = conn
+        .query_row(
+            "SELECT content FROM memories WHERE content LIKE 'backup fts memory%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        restored_memory, fts_content,
+        "restored TEXT lost bytes after an embedded NUL"
     );
     let fts_hits: i64 = conn
         .query_row(
