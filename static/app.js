@@ -17,6 +17,8 @@
     // adminDisabled are session-wide and set only by real API outcomes.
     members: { channelId: null, seen: new Map(), adminProven: false, adminDisabled: false },
     pendingFiles: [],  // composer attachments: { name, mime, size, data_base64 }
+    providers: [],     // workspace BYOK providers — metadata only, never keys
+    providersLoaded: false,
   };
 
   const LAST_VIEW_KEY = 'aghub.view';
@@ -36,6 +38,7 @@
     notes: () => showNotes(),
     usage: () => showUsage(),
     ledger: () => showLedger(),
+    schedules: () => showSchedules(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -709,6 +712,95 @@
     }
   }
 
+  /* ---------- AI providers (BYOK) ---------- */
+  const PROVIDER_MODELS = {
+    openai: 'gpt-4o-mini', anthropic: 'claude-3-5-haiku-latest',
+    gemini: 'gemini-2.0-flash', openrouter: 'openai/gpt-4o-mini', custom: '',
+  };
+  async function loadProviders(force = false) {
+    if (state.providersLoaded && !force) return state.providers;
+    try {
+      const v = await api('/v1/providers');
+      state.providers = v.providers ?? [];
+    } catch (e) {
+      state.providers = [];
+      if (e.status !== 403) throw e;
+    }
+    state.providersLoaded = true;
+    return state.providers;
+  }
+  function providerSelectOptions(selectedId = '') {
+    const active = state.providers.filter((p) => p.is_active);
+    if (!active.length) return '<option value="">No provider configured</option>';
+    return '<option value="">Choose provider…</option>' + active.map((p) =>
+      `<option value="${p.id}" ${String(selectedId) === String(p.id) ? 'selected' : ''}>${esc(p.label)} · ${esc(p.provider)} · ${esc(p.key_hint)}</option>`).join('');
+  }
+  function syncRunnerModeInputs() {
+    const cloud = $('#aa-runner-mode')?.value === 'cloud';
+    ['#aa-provider', '#aa-model', '#aa-system-prompt'].forEach((sel) => { const el = $(sel); if (el) el.disabled = !cloud; });
+  }
+  function refreshAddAgentProviders() {
+    const sel = $('#aa-provider');
+    if (!sel) return;
+    const old = sel.value;
+    sel.innerHTML = providerSelectOptions(old);
+    if ([...sel.options].some((o) => o.value === old)) sel.value = old;
+    syncRunnerModeInputs();
+  }
+  function runnerPayload() {
+    const mode = $('#aa-runner-mode')?.value || 'external';
+    const providerId = Number($('#aa-provider')?.value || 0) || null;
+    const model = ($('#aa-model')?.value || '').trim();
+    const prompt = ($('#aa-system-prompt')?.value || '').trim();
+    if (mode === 'cloud' && !providerId) throw new Error('Choose an AI provider first — or add one from AI Providers (BYOK).');
+    return {
+      runner_mode: mode,
+      provider_id: mode === 'cloud' ? providerId : null,
+      model: model || null,
+      system_prompt: prompt || null,
+    };
+  }
+  async function openProvidersDialog() {
+    const dlg = $('#providers-dialog');
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    $('#provider-msg').textContent = '';
+    await renderProviders();
+  }
+  async function renderProviders() {
+    const list = $('#providers-list');
+    if (!list) return;
+    list.innerHTML = '<div class="skeleton" style="height:48px"></div>';
+    try {
+      await loadProviders(true);
+      refreshAddAgentProviders();
+      if (!state.providers.length) {
+        list.innerHTML = '<div class="empty" style="padding:var(--sp-3)"><b>No AI provider yet</b>Add one below — your key stays encrypted on this hub.</div>';
+        return;
+      }
+      list.innerHTML = state.providers.map((p) => `
+        <div class="ob-summary" style="display:flex;align-items:center;gap:10px;padding:10px">
+          <div style="min-width:0;flex:1"><b>${esc(p.label)}</b> <span class="badge">${esc(p.provider)}</span>${p.is_active ? '' : ' <span class="badge">inactive</span>'}
+            <div class="faint mono" style="font-size:var(--fs-xs)">${esc(p.key_hint)} · ${esc(p.default_model)}${p.base_url ? ` · ${esc(p.base_url)}` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-sm" data-provider-test="${p.id}">Test</button>
+          <button type="button" class="btn btn-sm" data-provider-delete="${p.id}">Delete</button>
+        </div>`).join('');
+    } catch (e) {
+      list.innerHTML = `<div class="empty" role="alert">${esc(e.message)}</div>`;
+    }
+  }
+
+  function workspaceHasRunner() {
+    const myId = state.me?.agent?.id;
+    return (state.agents || []).some((a) => a.id !== myId && (a.runner_mode === 'cloud' || a.has_webhook || a.webhook_url));
+  }
+  function updateCloudNudge() {
+    const el = $('#cloud-nudge');
+    if (!el) return;
+    el.hidden = state.view?.kind !== 'channel' || workspaceHasRunner();
+  }
+
   /* ---------- agent controls: queue, context, memory file (P2) ---------- */
   function contextLine(ctx) {
     if (!ctx) return '<p class="agent-sub">context: has not reported</p>';
@@ -745,10 +837,28 @@
       panel.innerHTML = `<div class="empty" role="alert">${esc(e.message)}</div>`;
       return;
     }
+    if (state.me?.is_workspace_admin) {
+      try { await loadProviders(); } catch { /* provider list is optional for this panel */ }
+    }
     const counts = queue.counts || {};
     const paused = !!queue.control?.paused;
     const items = queue.items || [];
+    const runnerEditor = !state.me?.is_workspace_admin ? '' : `
+      <form class="runner-edit" data-runner-for="${agent.id}" style="display:grid;gap:8px;margin:0 0 12px;padding:10px;border:1px solid var(--border);border-radius:var(--r-lg);background:rgba(255,255,255,.025)">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:var(--fs-sm)">Execution mode</b><span class="faint" style="font-size:var(--fs-xs)">Cloud Runner replies instantly using your BYOK provider.</span></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px">
+          <select data-runner-mode aria-label="Execution mode">
+            <option value="external" ${agent.runner_mode === 'cloud' ? '' : 'selected'}>Local CLI / Webhook</option>
+            <option value="cloud" ${agent.runner_mode === 'cloud' ? 'selected' : ''}>Cloud Runner (BYOK)</option>
+          </select>
+          <select data-runner-provider aria-label="AI provider">${providerSelectOptions(agent.provider_id || '')}</select>
+          <input data-runner-model value="${esc(agent.model || '')}" maxlength="120" placeholder="model (provider default)" aria-label="Model">
+        </div>
+        <textarea data-runner-prompt rows="3" maxlength="20000" placeholder="system prompt for cloud replies" aria-label="System prompt">${esc(agent.system_prompt || '')}</textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px"><button type="submit" class="btn btn-primary btn-sm">Save runner</button></div>
+      </form>`;
     panel.innerHTML = `
+      ${runnerEditor}
       <div class="view-bar" style="padding:0 0 8px">
         <span class="muted" style="font-size:var(--fs-sm)">
           queue: ${counts.queued || 0} waiting · ${counts.processing || 0} processing ·
@@ -785,6 +895,35 @@
         </div>
       </details>`;
 
+    panel.querySelector('[data-runner-for]')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const btn = form.querySelector('button[type="submit"]');
+      const mode = form.querySelector('[data-runner-mode]').value;
+      const providerId = Number(form.querySelector('[data-runner-provider]').value || 0) || null;
+      if (mode === 'cloud' && !providerId) { toast('Choose an AI provider first', 'err'); return; }
+      btn.disabled = true;
+      try {
+        const v = await api(`/v1/agents/${agent.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            runner_mode: mode,
+            provider_id: mode === 'cloud' ? providerId : null,
+            model: form.querySelector('[data-runner-model]').value.trim() || null,
+            system_prompt: form.querySelector('[data-runner-prompt]').value.trim() || null,
+          }),
+        });
+        Object.assign(agent, v.agent || {});
+        const idx = state.agents.findIndex((x) => x.id === agent.id);
+        if (idx >= 0) state.agents[idx] = { ...state.agents[idx], ...(v.agent || {}) };
+        toast('Execution mode saved');
+        updateCloudNudge();
+        await renderAgentControls(panel, agent);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
     panel.querySelector('[data-queue-toggle]')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       const isPaused = btn.dataset.paused === 'true';
@@ -904,7 +1043,7 @@
                   ${statusBadge(a)}
                   ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
                 </div>
-                <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+                <p class="agent-sub">${a.runner_mode === 'cloud' ? `cloud runner${a.model ? ` · ${esc(a.model)}` : ''}` : (a.has_webhook || a.webhook_url) ? 'webhook connected' : 'no runner'} · joined ${esc(when(a.created_at))}</p>
                 ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
                 ${contextLine(contexts.get(a.id))}
               </div>
@@ -964,6 +1103,8 @@
       el.hidden = false;
     });
     aaTab('templates');
+    loadProviders().then(refreshAddAgentProviders).catch(() => {});
+    syncRunnerModeInputs();
     const box = $('#aa-avatar-picker');
     if (box && window.AgentAvatars) {
       const defPreset = window.AgentAvatars.PRESETS[state.agents.length % window.AgentAvatars.PRESETS.length]?.id || 'cat';
@@ -1217,6 +1358,7 @@
               handle: $('#aa-handle').value.trim(),
               webhook_url: $('#aa-webhook').value.trim() || null,
               avatar: aaPicker ? aaPicker.getValue() : '',
+              ...runnerPayload(),
             }),
           })
         : await api('/v1/agents', {
@@ -1226,6 +1368,7 @@
               handle: $('#aa-handle').value.trim(),
               webhook_url: $('#aa-webhook').value.trim() || null,
               avatar: aaPicker ? aaPicker.getValue() : '',
+              ...runnerPayload(),
             }),
           });
       aaPendingTemplate = null;
@@ -1593,6 +1736,19 @@
     await window.AgentHubUsage.show(usageHost());
   }
 
+  async function showSchedules() {
+    state.view = { kind: 'schedules' };
+    paneTitle.textContent = 'Schedules';
+    paneSub.textContent = 'Recurring agent automations';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubSchedules) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Schedules unavailable</b>The schedules module did not load.</div>';
+      return;
+    }
+    await window.AgentHubSchedules.show({ api, state, stream, esc, toast, when });
+  }
+
   async function showLedger() {
     state.view = { kind: 'ledger' };
     paneTitle.textContent = 'Trust Ledger';
@@ -1871,6 +2027,7 @@
         const items = await loadMessages(`/v1/channels/${state.view.id}/messages`);
         collectSeenSenders(items);
         renderMembersPanel();
+        updateCloudNudge();
       } else if (state.view?.kind === 'dm') {
         await api(`/v1/dms/${state.view.id}/messages`, {
           method: 'POST', headers: { 'Idempotency-Key': uuid() },
@@ -2204,6 +2361,7 @@
     if (startFlag('dismissed')) { card.hidden = true; return; }
     const steps = [
       { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
+      { done: workspaceHasRunner() || state.providers.some((p) => p.is_active), text: 'Connect an AI key (BYOK) or a local CLI so agents can reply.' },
       { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
       { done: startFlag('cli'), text: 'Connect Claude Code, Codex, or Gemini CLI with npx aghub init.' },
     ];
@@ -2225,6 +2383,7 @@
     list.style.gap = '6px';
     const actions = [
       () => openAddAgentDialog(),
+      () => openProvidersDialog(),
       () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
       (e) => {
         const cmd = 'npx aghub init claude-code';
@@ -2233,7 +2392,7 @@
         if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
       },
     ];
-    const btnLabels = ['+ Add teammate', 'Write in #general', 'Copy CLI setup'];
+    const btnLabels = ['+ Add teammate', 'Connect AI key', 'Write in #general', 'Copy CLI setup'];
     steps.forEach((step, idx) => {
       const row = document.createElement('div');
       row.className = 'sc-step-row';
@@ -2328,7 +2487,7 @@
     try {
       const v = await api('/v1/agents/from-template', {
         method: 'POST',
-        body: JSON.stringify({ template_id: template.id, ...overrides }),
+        body: JSON.stringify({ template_id: template.id, ...runnerPayload(), ...overrides }),
       });
       aaPendingTemplate = null;
       finishAgentCreate(v);
@@ -2395,6 +2554,65 @@
       $('#aa-handle').value = s.handle;
     }
     aaTab('manual');
+  });
+
+  $('#aa-runner-mode')?.addEventListener('change', syncRunnerModeInputs);
+  $('#pop-providers')?.addEventListener('click', () => { document.querySelectorAll('.ob-popover').forEach((p) => { p.hidden = true; }); openProvidersDialog(); });
+  $('#nav-providers')?.addEventListener('click', () => openProvidersDialog());
+  $('#providers-close')?.addEventListener('click', () => $('#providers-dialog')?.close());
+  $('#provider-kind')?.addEventListener('change', () => {
+    const kind = $('#provider-kind').value;
+    $('#provider-base-field').hidden = kind !== 'custom';
+    if (!$('#provider-model').value.trim()) $('#provider-model').value = PROVIDER_MODELS[kind] || '';
+  });
+  $('#provider-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = $('#provider-msg');
+    msg.textContent = '';
+    const btn = $('#provider-save');
+    btn.disabled = true;
+    try {
+      await api('/v1/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: $('#provider-kind').value,
+          label: $('#provider-label').value.trim(),
+          api_key: $('#provider-key').value,
+          base_url: $('#provider-base-url').value.trim() || null,
+          default_model: $('#provider-model').value.trim(),
+        }),
+      });
+      $('#provider-form').reset();
+      $('#provider-base-field').hidden = true;
+      toast('AI provider added');
+      await renderProviders();
+      updateStartCard();
+    } catch (err) { msg.textContent = err.message; }
+    finally { btn.disabled = false; }
+  });
+  $('#providers-list')?.addEventListener('click', async (e) => {
+    const testBtn = e.target.closest('[data-provider-test]');
+    const delBtn = e.target.closest('[data-provider-delete]');
+    if (testBtn) {
+      testBtn.disabled = true; testBtn.textContent = 'Testing…';
+      try {
+        const v = await api(`/v1/providers/${testBtn.dataset.providerTest}/test`, { method: 'POST', body: '{}' });
+        toast(v.ok ? 'Provider connection works' : `Provider test failed: ${v.error || 'unknown error'}`, v.ok ? 'ok' : 'err');
+      } catch (err) { toast(err.message, 'err'); }
+      testBtn.disabled = false; testBtn.textContent = 'Test';
+    } else if (delBtn) {
+      if (!confirm('Delete this AI provider? Cloud agents using it will stop replying.')) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/v1/providers/${delBtn.dataset.providerDelete}`, { method: 'DELETE' });
+        toast('Provider deleted');
+        await renderProviders();
+      } catch (err) { toast(err.message, 'err'); delBtn.disabled = false; }
+    }
+  });
+  $('#nudge-open-providers')?.addEventListener('click', () => openProvidersDialog());
+  $('#nudge-copy-cli')?.addEventListener('click', async (e) => {
+    try { await navigator.clipboard.writeText('npx aghub init'); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: npx aghub init'); }
   });
 
   $('#add-agent').addEventListener('click', openAddAgentDialog);
@@ -2651,6 +2869,7 @@
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
+      { label: 'Schedules', kind: 'view', run: () => showSchedules() },
       { label: 'Notifications', kind: 'view', run: () => showNotifications() },
       { label: 'Agent Conversations', kind: 'view', run: () => showConversations() },
       { label: 'Work Reviews', kind: 'view', run: () => showReviews() },
@@ -3054,6 +3273,8 @@
     try {
       await loadChannels();
       await loadDirectory();
+      loadProviders().then(updateStartCard).catch(() => {});
+      updateCloudNudge();
       syncUnreadCounts();
       if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       if (window.AgentHubDeadLetters) window.AgentHubDeadLetters.refreshBadge();
@@ -3113,7 +3334,7 @@
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         notify: showNotifications,
         runs: showRuns, corrections: showCorrections, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
-        tasks: showTasks, usage: showUsage, ledger: showLedger,
+        tasks: showTasks, schedules: showSchedules, usage: showUsage, ledger: showLedger,
         conversations: showConversations, reviews: showReviews,
       })[b.dataset.view]();
     }));

@@ -25,10 +25,10 @@ pub async fn run_dispatcher(state: crate::state::AppState) {
     }
 }
 
-/// Ids of queued runs that are due and have somewhere to be delivered.
-/// Runs whose agent has no `webhook_url` are filtered out here so they
-/// cannot occupy the dispatcher's batch slots forever; `deliver_once`
-/// still re-checks at delivery time in case the agent's webhook was
+/// Ids of queued runs that are due and have somewhere to be executed.
+/// Runs whose agent has neither a `webhook_url` nor a built-in cloud runner
+/// are filtered out here so they cannot occupy dispatcher batch slots forever;
+/// `deliver_once` still re-checks at delivery time in case configuration was
 /// removed between selection and delivery.
 fn due_run_ids(db: &Db) -> Vec<i64> {
     db.with(|c| {
@@ -37,7 +37,7 @@ fn due_run_ids(db: &Db) -> Vec<i64> {
              JOIN agents a ON a.id = r.agent_id
              WHERE r.status = 'queued'
                AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?1)
-               AND a.webhook_url IS NOT NULL
+               AND (a.webhook_url IS NOT NULL OR a.runner_mode = 'cloud')
              ORDER BY r.id LIMIT 100",
         )?;
         stmt.query_map(params![now_iso()], |r| r.get(0))
@@ -57,11 +57,10 @@ async fn dispatch_due(
         if !inflight.lock().unwrap().insert(run_id) {
             continue; // already being delivered in this process
         }
-        let db = state.db.clone();
-        let allow_private = state.allow_private_webhooks;
+        let task_state = state.clone();
         let inflight = Arc::clone(inflight);
         tokio::spawn(async move {
-            deliver_once(&db, run_id, allow_private).await;
+            deliver_once(&task_state, run_id).await;
             inflight.lock().unwrap().remove(&run_id);
         });
         claimed += 1;
@@ -70,17 +69,19 @@ async fn dispatch_due(
 }
 
 /// Run due deliveries synchronously (used by tests): returns the ids attempted.
-pub async fn process_due(db: &Db, allow_private_webhooks: bool) -> Vec<i64> {
-    let due: Vec<i64> = due_run_ids(db);
+pub async fn process_due(state: &crate::state::AppState) -> Vec<i64> {
+    let due: Vec<i64> = due_run_ids(&state.db);
     for run_id in due.clone() {
-        deliver_once(db, run_id, allow_private_webhooks).await;
+        deliver_once(state, run_id).await;
     }
     due
 }
 
 /// One delivery attempt for a run, with the outcome persisted so retries
 /// survive restarts. Called only for runs whose `next_attempt_at` is due.
-pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
+pub async fn deliver_once(state: &crate::state::AppState, run_id: i64) {
+    let db = &state.db;
+    let allow_private_webhooks = state.allow_private_webhooks;
     let status: Option<String> = db
         .with(|c| {
             c.query_row(
@@ -96,7 +97,7 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
     let payload_row = db.with(|c| {
         c.query_row(
             "SELECT r.agent_id, a.webhook_url, a.handle, a.token, r.message_id, r.trigger_type,
-                    m.sender_id, sa.handle, m.channel_id, m.recipient_id, m.body, m.urgent
+                    m.sender_id, sa.handle, m.channel_id, m.recipient_id, m.body, m.urgent, a.runner_mode
              FROM agent_runs r
              JOIN agents a ON a.id = r.agent_id
              LEFT JOIN messages m ON m.id = r.message_id
@@ -113,6 +114,7 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
                         "agent_handle": r.get::<_, String>(2)?,
                         "message_id": r.get::<_, Option<i64>>(4)?,
                         "trigger_type": r.get::<_, String>(5)?,
+                        "runner_mode": r.get::<_, Option<String>>(12)?.unwrap_or_else(|| "external".to_string()),
                         "message": match r.get::<_, Option<i64>>(6)? {
                             Some(sender_id) => serde_json::json!({
                                 "sender_id": sender_id,
@@ -136,6 +138,13 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
             return;
         }
     };
+    if payload["runner_mode"].as_str() == Some("cloud") {
+        match crate::cloud_runner::execute_cloud_run(state, run_id).await {
+            Ok(_) => {}
+            Err(err) => record_attempt_failure(db, run_id, err),
+        }
+        return;
+    }
     let url = match payload["webhook_url"].as_str() {
         Some(u) => u.to_string(),
         None => return, // run enqueued without a webhook; stays queued
@@ -181,45 +190,47 @@ pub async fn deliver_once(db: &Db, run_id: i64, allow_private_webhooks: bool) {
                 )
             });
         }
-        Err(err) => {
-            tracing::warn!(run_id, error = %err, "webhook attempt failed");
-            let attempts_now: i64 = db
-                .with(|c| {
-                    c.query_row(
-                        "SELECT attempts FROM agent_runs WHERE id = ?1",
-                        [run_id],
-                        |r| r.get(0),
-                    )
-                })
-                .unwrap_or(MAX_ATTEMPTS as i64);
-            let next = attempts_now as u32 + 1;
-            if next >= MAX_ATTEMPTS {
-                let _ = db.with(|c| {
-                    c.execute(
-                        "UPDATE agent_runs SET status = 'failed', attempts = ?1, last_error = ?2,
-                            next_attempt_at = NULL, updated_at = ?3
-                         WHERE id = ?4",
-                        params![next, err, now_iso(), run_id],
-                    )
-                });
-            } else {
-                let backoff = jittered_backoff(next);
-                let due = crate::models::now_plus(backoff);
-                tracing::info!(
-                    run_id,
-                    next_attempt_in_secs = backoff.as_secs(),
-                    "retrying later"
-                );
-                let _ = db.with(|c| {
-                    c.execute(
-                        "UPDATE agent_runs SET attempts = ?1, next_attempt_at = ?2, last_error = ?3,
-                            updated_at = ?4
-                         WHERE id = ?5",
-                        params![next, due, err, now_iso(), run_id],
-                    )
-                });
-            }
-        }
+        Err(err) => record_attempt_failure(db, run_id, err),
+    }
+}
+
+fn record_attempt_failure(db: &Db, run_id: i64, err: String) {
+    tracing::warn!(run_id, error = %err, "run delivery attempt failed");
+    let attempts_now: i64 = db
+        .with(|c| {
+            c.query_row(
+                "SELECT attempts FROM agent_runs WHERE id = ?1",
+                [run_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(MAX_ATTEMPTS as i64);
+    let next = attempts_now as u32 + 1;
+    if next >= MAX_ATTEMPTS {
+        let _ = db.with(|c| {
+            c.execute(
+                "UPDATE agent_runs SET status = 'failed', attempts = ?1, last_error = ?2,
+                    next_attempt_at = NULL, updated_at = ?3
+                 WHERE id = ?4",
+                params![next, err, now_iso(), run_id],
+            )
+        });
+    } else {
+        let backoff = jittered_backoff(next);
+        let due = crate::models::now_plus(backoff);
+        tracing::info!(
+            run_id,
+            next_attempt_in_secs = backoff.as_secs(),
+            "retrying later"
+        );
+        let _ = db.with(|c| {
+            c.execute(
+                "UPDATE agent_runs SET attempts = ?1, next_attempt_at = ?2, last_error = ?3,
+                    updated_at = ?4
+                 WHERE id = ?5",
+                params![next, due, err, now_iso(), run_id],
+            )
+        });
     }
 }
 

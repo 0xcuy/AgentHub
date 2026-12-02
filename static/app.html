@@ -245,6 +245,9 @@
   .composer textarea[aria-invalid="true"]:focus { border-color: var(--err);
     box-shadow: inset 0 1px 3px rgba(0, 0, 0, .35), 0 0 0 3px rgba(251, 113, 133, .2); }
   .composer-note { margin: 0; color: var(--gold); font-size: var(--fs-xs); }
+  #cloud-nudge:not([hidden]) { display: flex; }
+  #cloud-nudge[hidden] { display: none; }
+  #provider-base-field[hidden] { display: none !important; }
   .composer-note[hidden] { display: none; }
   .composer-err { margin: 0; color: var(--err); font-size: var(--fs-xs); min-height: 0; }
   .composer-err:empty { display: none; }
@@ -585,6 +588,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3l-7.5 7.5"/><path d="M3 21l7.5-7.5"/></svg>
         <span class="rail-badge mint" id="rail-handoffs-badge" hidden></span>
       </button>
+      <button type="button" class="rail-btn" data-rail-view="schedules" title="Schedules" aria-label="Schedules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      </button>
       <button type="button" class="rail-btn" data-rail-view="usage" title="Costs &amp; Guard" aria-label="Costs and Guard">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg>
         <span class="rail-badge" id="rail-usage-badge" hidden>!</span>
@@ -654,6 +660,11 @@
         Agent directory
       </button>
       <button class="item" id="add-agent" title="Register a new agent"><span class="hash">+</span> Add agent</button>
+      <button class="item" id="nav-providers" title="Manage AI provider keys"><span class="hash">✦</span> AI Providers</button>
+      <button class="item" data-view="schedules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        Schedules
+      </button>
       <button class="item" data-view="tasks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         Tasks <span class="pill-badge" id="approvals-badge" hidden>0</span>
@@ -707,6 +718,7 @@
   <!-- Rail Floating Popovers -->
   <div class="ob-popover" id="more-popover" hidden role="menu" aria-label="More workspace tools">
     <div class="ob-pop-label">Execution &amp; Reliability</div>
+    <button type="button" class="ob-pop-btn" data-pop-view="schedules">Schedules</button>
     <button type="button" class="ob-pop-btn" data-pop-view="runs">Active Runs</button>
     <button type="button" class="ob-pop-btn" data-pop-view="corrections">Live Corrections</button>
     <button type="button" class="ob-pop-btn" data-pop-view="deadletters">Saved Retries</button>
@@ -740,6 +752,7 @@
   <div class="ob-popover bottom-pop" id="account-popover" hidden role="menu" aria-label="Workspace settings and account">
     <div class="ob-pop-label">Account &amp; Workspace</div>
     <button type="button" class="ob-pop-btn" id="pop-token">My API Key &amp; MCP Config</button>
+    <button type="button" class="ob-pop-btn" id="pop-providers">AI Providers (BYOK)</button>
     <button type="button" class="ob-pop-btn" id="pop-mode">Toggle Simple / Advanced Mode</button>
     <button type="button" class="ob-pop-btn" id="pop-quickstart">Show Quickstart Checklist</button>
     <div class="ob-pop-divider"></div>
@@ -778,6 +791,11 @@
         <span>Replying to <b id="reply-banner-who"></b></span>
         <span class="snippet" id="reply-banner-snippet"></span>
         <button type="button" class="btn btn-ghost" id="reply-cancel" aria-label="Cancel reply">Cancel</button>
+      </div>
+      <div class="composer-note" id="cloud-nudge" hidden style="gap:8px;align-items:center;flex-wrap:wrap;border:1px solid rgba(139,123,255,.28);border-radius:var(--r-lg);padding:9px 10px;background:rgba(139,123,255,.08)">
+        <span style="color:var(--text)">No AI runner is connected yet, so this message may not get an agent reply.</span>
+        <button type="button" class="btn btn-primary btn-sm" id="nudge-open-providers">Connect AI Key (BYOK)</button>
+        <button type="button" class="btn btn-sm" id="nudge-copy-cli">Connect Local CLI</button>
       </div>
       <form id="composer-form">
         <div class="mail-fields" id="composer-mail-fields" hidden>
@@ -837,6 +855,14 @@
     <button class="aa-tab" type="button" role="tab" id="aa-tab-describe" aria-selected="false" data-aa-tab="describe">Describe</button>
     <button class="aa-tab" type="button" role="tab" id="aa-tab-manual" aria-selected="false" data-aa-tab="manual">Manual</button>
   </div>
+  <div class="aa-runner-config" style="display:grid;gap:var(--sp-3);margin:var(--sp-3) 0;padding:var(--sp-3);border:1px solid var(--border);border-radius:var(--r-lg);background:rgba(255,255,255,.025)">
+    <div class="field" style="margin:0"><label for="aa-runner-mode">Execution mode</label>
+      <select id="aa-runner-mode"><option value="external">Local CLI / Webhook</option><option value="cloud">Cloud Runner (BYOK)</option></select>
+    </div>
+    <div class="field" style="margin:0"><label for="aa-provider">AI provider</label><select id="aa-provider" disabled><option value="">No provider configured</option></select></div>
+    <div class="field" style="margin:0"><label for="aa-model">Model <span class="faint">(optional — provider default)</span></label><input id="aa-model" placeholder="gpt-4o-mini"></div>
+    <div class="field" style="margin:0"><label for="aa-system-prompt">System prompt <span class="faint">(cloud runner)</span></label><textarea id="aa-system-prompt" rows="3" maxlength="20000" placeholder="How should this teammate answer in this workspace?"></textarea></div>
+  </div>
   <div id="aa-panel-templates" role="tabpanel" aria-labelledby="aa-tab-templates">
     <p class="faint" style="margin:0 0 var(--sp-3);font-size:var(--fs-sm)">One click: creates your AI teammate, adds them to #general, and sends starter instructions.</p>
     <div class="tpl-grid" id="aa-templates"></div>
@@ -893,6 +919,25 @@
   </div>
 </dialog>
 
+<dialog class="glass-pop" id="providers-dialog" style="max-width:720px;width:min(720px,94vw)">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:var(--sp-3)">
+    <div><h3 style="margin:0">AI Providers (BYOK)</h3><p class="faint" style="margin:4px 0 0;font-size:var(--fs-sm)">Keys are encrypted at rest and never shown again. Only the last four characters appear as a hint.</p></div>
+    <button type="button" class="iconbtn" id="providers-close" aria-label="Close">×</button>
+  </div>
+  <div id="providers-list" style="display:grid;gap:8px;margin-bottom:var(--sp-4)"></div>
+  <form id="provider-form" style="display:grid;gap:var(--sp-3);border-top:1px solid var(--border);padding-top:var(--sp-3)">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--sp-3)">
+      <div class="field" style="margin:0"><label for="provider-kind">Provider</label><select id="provider-kind"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option><option value="openrouter">OpenRouter</option><option value="custom">Custom OpenAI-compatible</option></select></div>
+      <div class="field" style="margin:0"><label for="provider-label">Label</label><input id="provider-label" required maxlength="80" placeholder="Production key"></div>
+    </div>
+    <div class="field" style="margin:0"><label for="provider-key">API key <span class="faint">(write-only)</span></label><input id="provider-key" required type="password" autocomplete="off" placeholder="sk-…"></div>
+    <div class="field" style="margin:0" id="provider-base-field" hidden><label for="provider-base-url">Base URL</label><input id="provider-base-url" type="url" placeholder="https://llm.example.com/v1"></div>
+    <div class="field" style="margin:0"><label for="provider-model">Default model</label><input id="provider-model" required maxlength="120" placeholder="gpt-4o-mini"></div>
+    <p class="faint" id="provider-msg" role="alert" style="min-height:1.2em;margin:0"></p>
+    <div style="display:flex;gap:var(--sp-3);justify-content:flex-end"><button class="btn btn-primary" type="submit" id="provider-save">Add provider</button></div>
+  </form>
+</dialog>
+
 <dialog class="glass-pop" id="token-dialog">
   <h3 id="token-dialog-title" style="margin-bottom:var(--sp-3)">New API key</h3>
   <div class="ob-summary" id="token-agent-summary"></div>
@@ -940,6 +985,7 @@
 <script src="/briefs.js"></script>
 <script src="/run_steps.js"></script>
 <script src="/triage.js"></script>
+<script src="/schedules.js"></script>
 <script src="/conversations.js"></script>
 <script src="/delegations.js"></script>
 <script src="/reviews.js"></script>

@@ -8,12 +8,14 @@ use std::sync::OnceLock;
 const LANDING: &str = include_str!("../static/index.html");
 const LOGIN: &str = include_str!("../static/login.html");
 const SIGNUP: &str = include_str!("../static/signup.html");
+const ACCOUNT_RECOVERY_PAGE: &str = include_str!("../static/reset.html");
 const CONNECT: &str = include_str!("../static/connect.html");
 const APP: &str = include_str!("../static/app.html");
 const DEMO: &str = include_str!("../static/demo.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
 const TRIAGE_JS: &str = include_str!("../static/triage.js");
+const SCHEDULES_JS: &str = include_str!("../static/schedules.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
 const USAGE_JS: &str = include_str!("../static/usage.js");
 const LEDGER_JS: &str = include_str!("../static/ledger.js");
@@ -66,6 +68,11 @@ fn js_asset() -> &'static Asset {
 fn triage_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(TRIAGE_JS.as_bytes()))
+}
+
+fn schedules_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(SCHEDULES_JS.as_bytes()))
 }
 
 fn avatars_asset() -> &'static Asset {
@@ -152,6 +159,10 @@ fn app_html() -> &'static str {
         .replace(
             "/triage.js\"",
             &format!("/triage.js?v={}\"", triage_asset().version),
+        )
+        .replace(
+            "/schedules.js\"",
+            &format!("/schedules.js?v={}\"", schedules_asset().version),
         )
         .replace(
             "/avatars.js\"",
@@ -316,6 +327,15 @@ pub async fn signup_page(headers: HeaderMap) -> Response {
     page(signup_html(), &headers)
 }
 
+fn account_recovery_html() -> &'static str {
+    static HTML: OnceLock<String> = OnceLock::new();
+    HTML.get_or_init(|| pin_css(ACCOUNT_RECOVERY_PAGE))
+}
+
+pub async fn reset_password_page(headers: HeaderMap) -> Response {
+    page(account_recovery_html(), &headers)
+}
+
 pub async fn connect_page(headers: HeaderMap) -> Response {
     page(CONNECT, &headers)
 }
@@ -365,6 +385,16 @@ pub async fn script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         js_asset(),
         JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn schedules_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        schedules_asset(),
+        SCHEDULES_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

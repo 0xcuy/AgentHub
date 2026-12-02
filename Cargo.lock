@@ -15,6 +15,7 @@ dependencies = [
  "http-body-util",
  "rand",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

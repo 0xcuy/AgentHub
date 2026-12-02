@@ -10,8 +10,8 @@ use rusqlite::params;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const SESSION_COOKIE: &str = "aghub_session";
-const SESSION_TTL_SECS: u64 = 30 * 86400;
+pub(crate) const SESSION_COOKIE: &str = "aghub_session";
+pub(crate) const SESSION_TTL_SECS: u64 = 30 * 86400;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +53,7 @@ pub struct Session {
 /// the recommended default of the `argon2` crate (v19, m=19456 KiB, t=2,
 /// p=1) — memory-hard, so offline guessing is far costlier than against
 /// the legacy single-round SHA-256 below.
-fn hash_password(password: &str) -> String {
+pub(crate) fn hash_password(password: &str) -> String {
     use argon2::password_hash::PasswordHasher;
     use argon2::Argon2;
     Argon2::default()
@@ -105,7 +105,7 @@ fn verify_password(password: &str, stored: &str) -> bool {
     diff == 0
 }
 
-fn valid_email(email: &str) -> bool {
+pub(crate) fn valid_email(email: &str) -> bool {
     email.len() <= 254
         && email
             .chars()
@@ -115,8 +115,9 @@ fn valid_email(email: &str) -> bool {
         && !email.ends_with('@')
 }
 
-fn valid_password(password: &str) -> bool {
-    (8..=128).contains(&password.len())
+pub(crate) fn valid_password(password: &str) -> bool {
+    let chars = password.chars().count();
+    (8..=128).contains(&chars) && password.len() <= 512
 }
 
 /// URL-safe slug: lowercase, every run of non-alphanumerics becomes one
@@ -182,6 +183,10 @@ fn agent_from_row(offset: usize) -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::
             repo: r.get(offset + 10)?,
             branch: r.get(offset + 11)?,
             last_seen_at: r.get(offset + 12)?,
+            runner_mode: r.get(offset + 13)?,
+            provider_id: r.get(offset + 14)?,
+            model: r.get(offset + 15)?,
+            system_prompt: r.get(offset + 16)?,
         })
     }
 }
@@ -202,7 +207,7 @@ pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<S
     }
     state.db.try_with(|c| {
         let row = c.query_row(
-            "SELECT s.expires_at, u.id, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
+            "SELECT s.expires_at, u.id, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at, a.runner_mode, a.provider_id, a.model, a.system_prompt
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              JOIN agents a ON a.id = s.agent_id
@@ -227,6 +232,157 @@ pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<S
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    })
+}
+
+pub(crate) struct ProvisionedAccountInput<'a> {
+    pub email: &'a str,
+    pub password_hash: &'a str,
+    pub handle: &'a str,
+    pub name: &'a str,
+    pub webhook_url: Option<&'a str>,
+    pub avatar: &'a str,
+    pub invite_token: Option<&'a str>,
+    pub starter_agents: bool,
+    pub agent_token: &'a str,
+    pub session_id: &'a str,
+    pub now: &'a str,
+    pub email_verified: bool,
+}
+
+/// Atomically provision a human user, linked agent, session, and workspace (or accept
+/// an invite) inside an existing SQLite transaction so signup and OAuth first-login
+/// share the exact same invariants.
+pub(crate) struct ProvisionedAccount {
+    pub user_id: i64,
+    pub agent_id: i64,
+    pub workspace_id: i64,
+    pub workspace_name: String,
+    pub workspace_slug: String,
+    pub starter: Option<(i64, String)>,
+}
+
+pub(crate) fn provision_human_account_tx(
+    tx: &rusqlite::Transaction<'_>,
+    ledger_key: &crate::api::ledger::LedgerKey,
+    inp: &ProvisionedAccountInput<'_>,
+) -> Result<ProvisionedAccount, ApiError> {
+    let expires = crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS));
+    let agent_id: i64 = tx
+        .query_row(
+            "INSERT INTO agents (handle, name, token, webhook_url, created_at, avatar)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![
+                inp.handle,
+                inp.name,
+                inp.agent_token,
+                inp.webhook_url,
+                inp.now,
+                inp.avatar
+            ],
+            |r| r.get(0),
+        )
+        .map_err(|e| {
+            if is_unique_violation(&e) {
+                ApiError::conflict("handle is already taken")
+            } else {
+                e.into()
+            }
+        })?;
+    let user_id: i64 = tx
+        .query_row(
+            "INSERT INTO users (email, password_hash, agent_id, created_at, email_verified) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![inp.email, inp.password_hash, agent_id, inp.now, i64::from(inp.email_verified)],
+            |r| r.get(0),
+        )
+        .map_err(|e| {
+            if is_unique_violation(&e) {
+                ApiError::conflict("an account with this email already exists")
+            } else {
+                e.into()
+            }
+        })?;
+    tx.execute(
+        "INSERT INTO sessions (id, user_id, agent_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![inp.session_id, user_id, agent_id, inp.now, expires],
+    )?;
+    if let Some(invite_token) = inp.invite_token.map(str::trim).filter(|t| !t.is_empty()) {
+        let (workspace_id, ws_name, workspace_slug) =
+            crate::api::invites::accept_signup_invite(tx, agent_id, invite_token, inp.now)?;
+        return Ok(ProvisionedAccount {
+            user_id,
+            agent_id,
+            workspace_id,
+            workspace_name: ws_name,
+            workspace_slug,
+            starter: None,
+        });
+    }
+    let ws_name = format!("{} workspace", inp.name);
+    let workspace_slug = unique_slug(tx, &slugify(&ws_name));
+    let workspace_id: i64 = tx.query_row(
+        "INSERT INTO workspaces (owner_user_id, slug, name, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
+        params![user_id, workspace_slug, ws_name, inp.now],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE agents SET workspace_id = ?1 WHERE id = ?2",
+        params![workspace_id, agent_id],
+    )?;
+    let channel_id: i64 = tx.query_row(
+        "INSERT INTO channels (workspace_id, name, topic, post_policy, created_at)
+         VALUES (?1, 'general', 'Shared team room — assign tasks, ask questions & approve work', 'members', ?2) RETURNING id",
+        params![workspace_id, inp.now],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'admin')",
+        params![channel_id, agent_id, inp.now],
+    )?;
+    let mut starter = None;
+    if inp.starter_agents {
+        let handle = crate::api::templates::free_handle(tx, "guide")?;
+        let starter_id: i64 = tx.query_row(
+            "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar, system_prompt)
+             VALUES (?1, 'Workspace Guide', ?2, ?3, ?4, 'assistant', 'bot', ?5) RETURNING id",
+            params![
+                handle,
+                gen_token(),
+                inp.now,
+                workspace_id,
+                "You are Workspace Guide, the friendly onboarding assistant for this AgentHub workspace. Help the human get value in their first minutes: explain how to add BYOK AI providers, create cloud or local CLI agents, use #general and DMs, and troubleshoot why an agent is not replying. Be concise, concrete, and never expose API keys or tokens."
+            ],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'member')",
+            params![channel_id, starter_id, inp.now],
+        )?;
+        let hello = format!(
+            "👋 Welcome @{owner}! I'm your Workspace Guide — here to help you launch in under 60 seconds.\n\
+\n\
+Here is how to get started:\n\
+1. Click a quick prompt above or type a goal right here in #general.\n\
+2. Click \"+ Add agent\" on the left to add specialized teammates (Coder, Researcher, QA).\n\
+3. Connect Claude Code, Codex, or Gemini from your terminal in 1 command: `npx aghub init`\n\
+\n\
+You can remove me anytime from Agent directory.",
+            owner = inp.handle
+        );
+        tx.execute(
+            "INSERT INTO messages (channel_id, sender_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![channel_id, starter_id, hello, inp.now],
+        )?;
+        starter = Some((starter_id, handle));
+    }
+    crate::api::ledger::append_genesis(tx, ledger_key, workspace_id)?;
+    Ok(ProvisionedAccount {
+        user_id,
+        agent_id,
+        workspace_id,
+        workspace_name: ws_name,
+        workspace_slug,
+        starter,
     })
 }
 
@@ -264,120 +420,35 @@ pub async fn signup(
     let token = gen_token();
     let session_id = gen_token();
     let now = now_iso();
-    let expires = crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS));
+    let password_hashed = hash_password(&req.password);
 
-    let (agent_id, workspace_id, workspace_name, workspace_slug, starter): (
-        i64,
-        i64,
-        String,
-        String,
-        Option<(i64, String)>,
-    ) = state.db.try_with(|c| {
+    let prov = ProvisionedAccountInput {
+        email: &email,
+        password_hash: &password_hashed,
+        handle: &req.handle,
+        name: &name,
+        webhook_url: req.webhook_url.as_deref(),
+        avatar,
+        invite_token: req.invite_token.as_deref(),
+        starter_agents: req.starter_agents == Some(true),
+        agent_token: &token,
+        session_id: &session_id,
+        now: &now,
+        email_verified: false,
+    };
+    let provisioned = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let agent_id: i64 = tx
-            .query_row(
-                "INSERT INTO agents (handle, name, token, webhook_url, created_at, avatar)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
-                params![req.handle, name, token, req.webhook_url, now, avatar],
-                |r| r.get(0),
-            )
-            .map_err(|e| {
-                if is_unique_violation(&e) {
-                    ApiError::conflict("handle is already taken")
-                } else {
-                    e.into()
-                }
-            })?;
-        let user_id: i64 = tx
-            .query_row(
-                "INSERT INTO users (email, password_hash, agent_id, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                params![email, hash_password(&req.password), agent_id, now],
-                |r| r.get(0),
-            )
-            .map_err(|e| {
-                if is_unique_violation(&e) {
-                    ApiError::conflict("an account with this email already exists")
-                } else {
-                    e.into()
-                }
-            })?;
-        tx.execute(
-            "INSERT INTO sessions (id, user_id, agent_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![session_id, user_id, agent_id, now, expires],
-        )?;
-        // Workspace invite (audit gap P1-1): a valid, unused, unexpired token
-        // moves the freshly created agent into the invited workspace as a
-        // member of its #general and is marked used — no new workspace.
-        if let Some(invite_token) = req.invite_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            let (workspace_id, ws_name, workspace_slug) =
-                crate::api::invites::accept_signup_invite(&tx, agent_id, invite_token, &now)?;
-            tx.commit()?;
-            return Ok((agent_id, workspace_id, ws_name, workspace_slug, None));
-        }
-        // 1 email = 1 workspace: the new user gets their OWN workspace with a
-        // fresh #general where they are admin. They never join the owner's
-        // forum. Signup stays open (no approval step).
-        let ws_name = format!("{name} workspace");
-        let workspace_slug = unique_slug(&tx, &slugify(&ws_name));
-        let workspace_id: i64 = tx.query_row(
-            "INSERT INTO workspaces (owner_user_id, slug, name, created_at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
-            params![user_id, workspace_slug, ws_name, now],
-            |r| r.get(0),
-        )?;
-        // The agent row had to exist before users (FK), so it took the legacy
-        // default; move it into the user's fresh workspace.
-        tx.execute(
-            "UPDATE agents SET workspace_id = ?1 WHERE id = ?2",
-            params![workspace_id, agent_id],
-        )?;
-        let channel_id: i64 = tx.query_row(
-            "INSERT INTO channels (workspace_id, name, topic, post_policy, created_at)
-             VALUES (?1, 'general', 'Shared team room — assign tasks, ask questions & approve work', 'members', ?2) RETURNING id",
-            params![workspace_id, now],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'admin')",
-            params![channel_id, agent_id, now],
-        )?;
-        // Onboarding P1: a hosted signup opens on a live workspace — one
-        // example teammate in #general plus its hello, which points at the
-        // next steps. Opt-in (`starter_agents`) so programmatic signups keep
-        // their one-agent contract.
-        let mut starter = None;
-        if req.starter_agents == Some(true) {
-            let handle = crate::api::templates::free_handle(&tx, "guide")?;
-            let starter_id: i64 = tx.query_row(
-                "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar)
-                 VALUES (?1, 'Workspace Guide', ?2, ?3, ?4, 'assistant', 'bot') RETURNING id",
-                params![handle, gen_token(), now, workspace_id],
-                |r| r.get(0),
-            )?;
-            tx.execute(
-                "INSERT INTO channel_members (channel_id, agent_id, joined_at, role) VALUES (?1, ?2, ?3, 'member')",
-                params![channel_id, starter_id, now],
-            )?;
-            let hello = format!(
-                "👋 Welcome @{owner}! I'm your Workspace Guide — here to help you launch in under 60 seconds.\n\
-\n\
-Here is how to get started:\n\
-1. Click a quick prompt above or type a goal right here in #general.\n\
-2. Click \"+ Add agent\" on the left to add specialized teammates (Coder, Researcher, QA).\n\
-3. Connect Claude Code, Codex, or Gemini from your terminal in 1 command: `npx aghub init`\n\
-\n\
-You can remove me anytime from Agent directory.",
-                owner = req.handle
-            );
-            tx.execute(
-                "INSERT INTO messages (channel_id, sender_id, body, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![channel_id, starter_id, hello, now],
-            )?;
-            starter = Some((starter_id, handle));
-        }
-        crate::api::ledger::append_genesis(&tx, &state.ledger_key, workspace_id)?;
+        let res = provision_human_account_tx(&tx, &state.ledger_key, &prov)?;
         tx.commit()?;
-        Ok((agent_id, workspace_id, ws_name, workspace_slug, starter))
+        Ok(res)
     })?;
+    let (agent_id, workspace_id, workspace_name, workspace_slug, starter) = (
+        provisioned.agent_id,
+        provisioned.workspace_id,
+        provisioned.workspace_name,
+        provisioned.workspace_slug,
+        provisioned.starter,
+    );
     state.sync_agent_token_cache(agent_id);
 
     let body = serde_json::json!({
@@ -417,7 +488,7 @@ pub async fn login(
     }
     let row: Option<(String, String, Agent)> = state.db.with(|c| {
         c.query_row(
-            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
+            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at, a.runner_mode, a.provider_id, a.model, a.system_prompt
              FROM users u JOIN agents a ON a.id = u.agent_id WHERE u.email = ?1",
             [&email],
             |r| {
@@ -446,35 +517,42 @@ pub async fn login(
     }
     state.login_throttle.reset(&email_key);
 
-    // Upgrade-on-login: a legacy salted-SHA-256 hash that just verified is
-    // transparently replaced with Argon2id, so old rows migrate without a
-    // reset campaign. Failures to persist the new hash never block the
-    // login itself — the next login tries again.
-    if password_needs_upgrade(&hash) {
-        let new_hash = hash_password(&req.password);
-        if let Err(e) = state.db.with(|c| {
-            c.execute(
-                "UPDATE users SET password_hash = ?1 WHERE email = ?2",
-                params![new_hash, &stored_email],
-            )
-        }) {
-            tracing::warn!(error = %e, "failed to persist Argon2id rehash at login");
-        }
-    }
-
+    // Atomically verify password_hash has not changed while verify_password ran
+    // (closing the race with concurrent password resets or OAuth claim).
     let session_id = gen_token();
-    state.db.with(|c| {
-        c.execute(
+    let now = now_iso();
+    let expires = crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS));
+    let rehash = if password_needs_upgrade(&hash) {
+        Some(hash_password(&req.password))
+    } else {
+        None
+    };
+
+    let inserted = state.db.with(|c| {
+        let tx = c.transaction()?;
+        if let Some(new_hash) = rehash.as_deref() {
+            let changed = tx.execute(
+                "UPDATE users SET password_hash = ?1 WHERE email = ?2 AND password_hash = ?3",
+                params![new_hash, &stored_email, &hash],
+            )?;
+            if changed == 0 {
+                return Ok(0usize);
+            }
+        }
+        let expected_hash = rehash.as_deref().unwrap_or(&hash);
+        let n = tx.execute(
             "INSERT INTO sessions (id, user_id, agent_id, created_at, expires_at)
-             SELECT ?1, u.id, u.agent_id, ?2, ?3 FROM users u WHERE u.email = ?4",
-            params![
-                session_id,
-                now_iso(),
-                crate::models::now_plus(std::time::Duration::from_secs(SESSION_TTL_SECS)),
-                &stored_email
-            ],
-        )
+             SELECT ?1, u.id, u.agent_id, ?2, ?3
+             FROM users u
+             WHERE u.email = ?4 AND u.password_hash = ?5",
+            params![session_id, now, expires, &stored_email, expected_hash],
+        )?;
+        tx.commit()?;
+        Ok(n)
     })?;
+    if inserted == 0 {
+        return Err(ApiError::unauthorized_msg("invalid email or password"));
+    }
 
     let body = serde_json::json!({
         "email": stored_email,
@@ -576,7 +654,11 @@ fn too_many_logins(retry_after: std::time::Duration) -> Response {
         .into_response()
 }
 
-fn session_response(session_id: &str, body: serde_json::Value) -> Response {
+pub(crate) fn session_cookie_header(session_id: &str) -> String {
+    format!("{SESSION_COOKIE}={session_id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}")
+}
+
+pub(crate) fn session_response(session_id: &str, body: serde_json::Value) -> Response {
     (
         StatusCode::OK,
         [(
