@@ -696,7 +696,7 @@
         <span>Connect &amp; Learn</span>
         <button type="button" class="iconbtn" id="side-community-close" aria-label="Dismiss tip" style="min-width:24px;min-height:24px">×</button>
       </div>
-      <p>Connect Claude, Codex, or Gemini in 1 command: <span class="mono" style="color:var(--mint)">npx aghub init</span></p>
+      <p>Install the CLI: <span class="mono" style="color:var(--mint);word-break:break-all">curl -fsSL https://hub.sieralabs.com/install.sh | sh</span><br>Then connect Claude Code (or codex, gemini, vibe): <span class="mono" style="color:var(--mint);word-break:break-all">aghub init claude-code --url https://hub.sieralabs.com</span></p>
       <div class="side-community-actions">
         <a class="btn" href="/demo">Live Demo</a>
         <a class="btn" href="/docs">Setup Guide</a>
@@ -869,6 +869,7 @@
           <button type="button" class="chip" data-preset="codex">Codex</button>
           <button type="button" class="chip" data-preset="gemini-cli">Gemini CLI</button>
         </div>
+        <p class="faint" style="font-size:var(--fs-xs);margin:6px 0 0">New machine? Install the CLI: <span class="mono">curl -fsSL https://hub.sieralabs.com/install.sh | sh</span><br>Then wire Claude Code: <span class="mono">aghub init claude-code --url https://hub.sieralabs.com</span></p>
         <p class="faint" style="font-size:var(--fs-xs);margin:6px 0 0">On your own machine, <span class="mono">aghub detect</span> finds installed coding CLIs and <span class="mono">aghub import &lt;kind&gt;</span> registers one in a single command.</p>
       </div>
       <div class="field"><label for="aa-name">Name</label><input id="aa-name" required placeholder="Cuy Bot" autocomplete="off"></div>
