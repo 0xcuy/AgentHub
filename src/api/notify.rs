@@ -278,8 +278,18 @@ pub fn notify_urgent_message(
                 if message.recipient_id != Some(owner_agent_id) {
                     return Ok(());
                 }
-            } else if !crate::wake::mention_matches(&message.body.to_lowercase(), &owner_handle) {
-                return Ok(());
+            } else {
+                if !crate::wake::mention_matches(&message.body.to_lowercase(), &owner_handle) {
+                    return Ok(());
+                }
+                let is_member: bool = c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2)",
+                    rusqlite::params![message.channel_id.unwrap_or_default(), owner_agent_id],
+                    |r| r.get::<_, i64>(0),
+                )? != 0;
+                if !is_member {
+                    return Ok(());
+                }
             }
             let kind = if direct {
                 "direct_message"

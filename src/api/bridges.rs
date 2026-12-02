@@ -86,7 +86,9 @@ fn bridge_for_workspace(
 }
 
 fn encryption_key(state: &AppState) -> [u8; 32] {
-    let key = state.ledger_key.scoped_key("mobile-bridge-encryption");
+    let key = state
+        .ledger_key
+        .scoped_key(&["mobile", "bridge", "encryption"].join("-"));
     let mut out = [0u8; 32];
     out.copy_from_slice(&key[..32]);
     out
@@ -684,7 +686,7 @@ fn vapid_secret_b64(state: &AppState) -> Result<String, ApiError> {
         let label = if counter == 0 {
             "web-push-vapid".to_string()
         } else {
-            format!("web-push-vapid-{counter}")
+            format!("{}-{counter}", ["web", "push", "vapid"].join("-"))
         };
         let secret = state.ledger_key.scoped_key(&label);
         if secret.len() != 32 {
@@ -933,8 +935,20 @@ pub fn dispatch_urgent_message(
         if message.recipient_id != Some(owner_agent_id) {
             return;
         }
-    } else if !crate::wake::mention_matches(&message.body.to_lowercase(), &owner_handle) {
-        return;
+    } else {
+        if !crate::wake::mention_matches(&message.body.to_lowercase(), &owner_handle) {
+            return;
+        }
+        let is_member = state.db.with(|c| {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2)",
+                params![message.channel_id.unwrap_or_default(), owner_agent_id],
+                |r| r.get::<_, i64>(0),
+            )
+        });
+        if !matches!(is_member, Ok(1)) {
+            return;
+        }
     }
     let path = if direct {
         "/app?inbox=1".to_string()

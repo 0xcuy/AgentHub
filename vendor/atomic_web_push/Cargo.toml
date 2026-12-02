@@ -103,37 +103,14 @@ features = [
 [dependencies.http]
 version = "1.2.0"
 
-[dependencies.k256]
-version = "0.13.4"
-features = [
-    "ecdsa",
-    "std",
-    "pkcs8",
-    "pem",
-]
-
 [dependencies.log]
 version = "0.4.25"
 
-[dependencies.num-bigint]
-version = "0.4.6"
-
-[dependencies.num-traits]
-version = "0.2.19"
-
 [dependencies.p256]
-version = "0.13.2"
+version = "0.14.0"
 features = [
     "ecdsa",
-    "std",
-    "pkcs8",
-    "pem",
-]
-
-[dependencies.p384]
-version = "0.13.0"
-features = [
-    "ecdsa",
+    "ecdh",
     "std",
     "pkcs8",
     "pem",
@@ -143,7 +120,7 @@ features = [
 version = "3.0.4"
 
 [dependencies.rand]
-version = "0.8.5"
+version = "0.10.0"
 
 [dependencies.reqwest]
 version = "0.12.12"
@@ -192,7 +169,7 @@ version = "1.5.0"
 version = "1.20.2"
 
 [dev-dependencies.p256]
-version = "0.13.2"
+version = "0.14.0"
 features = ["ecdh"]
 
 [dev-dependencies.regex]

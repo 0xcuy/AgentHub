@@ -17,7 +17,7 @@ pub struct VapidKeyGenerator {
 impl VapidKeyGenerator {
     pub fn new() -> Result<Self, WebPushError> {
         // create a new VapidKeyGenerator
-        let secret_key = SecretKey::random(&mut rand::thread_rng());
+        let secret_key = SecretKey::random(&mut rand::rng());
         // create a new SigningKey from the secret key
         let signing_key = SigningKey::from(secret_key.clone());
         let verifying_key = VerifyingKey::from(&signing_key);
@@ -33,10 +33,7 @@ impl VapidKeyGenerator {
     }
 
     pub fn public_key_uncompressed(&self) -> Vec<u8> {
-        self.verifying_key
-            .to_encoded_point(false)
-            .to_bytes()
-            .to_vec()
+        self.verifying_key.to_sec1_point(false).to_bytes().to_vec()
     }
 
     pub fn public_key_base64(&self) -> String {
@@ -214,7 +211,7 @@ mod tests {
 
         let secret_base64 = generator.secret_key_base64();
         let public_base64 = generator.public_key_base64();
-        println!("Secret key: {}", secret_base64);
+        let _ = secret_base64;
         println!("Public key: {}", public_base64);
     }
 }

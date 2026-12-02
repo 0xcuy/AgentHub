@@ -61,7 +61,7 @@ impl<'a> HttpEce<'a> {
     ) -> HttpEce<'a> {
         if !is_initialize().is_true() {
             is_initialize().set_bool(true);
-            set_boxed_cryptographer(Box::new(LocalCryptographer)).unwrap();
+            let _ = set_boxed_cryptographer(Box::new(LocalCryptographer));
         }
         HttpEce {
             peer_public_key,
@@ -151,11 +151,43 @@ mod tests {
     use base64::{engine, Engine};
     use regex::Regex;
 
+    use crate::helpers::crypto::LocalCryptographer;
     use crate::helpers::http_ece::HttpEce;
     use crate::ContentEncoding;
     use crate::VapidSignature;
     use crate::WebPushError;
     use crate::WebPushPayload;
+    use ece::crypto::{set_boxed_cryptographer, EcKeyComponents};
+
+    fn ensure_test_cryptographer() {
+        // Tests share one process-global cryptographer; registration after the
+        // first winner is expected and harmless.
+        let _ = set_boxed_cryptographer(Box::new(LocalCryptographer));
+    }
+
+    fn hex_decode(raw: &str) -> Vec<u8> {
+        (0..raw.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decrypts_ietf_rfc8291_vector() {
+        ensure_test_cryptographer();
+        let private_key =
+            hex_decode("ab5757a70dd4a53e553a6bbf71ffefea2874ec07a6b379e3c48f895a02dc33de");
+        let public_key = hex_decode("042571b2becdfde360551aaf1ed0f4cd366c11cebe555f89bcb7b186a53339173168ece2ebe018597bd30479b86e3c8f8eced577ca59187e9246990db682008b0e");
+        let auth = hex_decode("05305932a1c7eabe13b6cec9fda48882");
+        let ciphertext = hex_decode("0c6bfaadad67958803092d454676f397000010004104fe33f4ab0dea71914db55823f73b54948f41306d920732dbb9a59a53286482200e597a7b7bc260ba1c227998580992e93973002f3012a28ae8f06bbb78e5ec0ff297de5b429bba7153d3a4ae0caa091fd425f3b4b5414add8ab37a19c1bbb05cf5cb5b2a2e0562d558635641ec52812c6c8ff42e95ccb86be7cd");
+        let plaintext = ece::decrypt(
+            &EcKeyComponents::new(private_key, public_key),
+            &auth,
+            &ciphertext,
+        )
+        .unwrap();
+        assert_eq!(plaintext, b"When I grow up, I want to be a watermelon");
+    }
 
     #[test]
     fn test_payload_too_big() {
@@ -179,6 +211,7 @@ mod tests {
     /// Tests that the content encryption is properly reversible while using aes128gcm.
     #[test]
     fn test_payload_encrypts_128() {
+        ensure_test_cryptographer();
         let (key, auth) = ece::generate_keypair_and_auth_secret().unwrap();
         let p_key = key.raw_components().unwrap();
         let p_key = p_key.public_key();
@@ -201,6 +234,7 @@ mod tests {
     /// Tests that the content encryption is properly reversible while using aesgcm.
     #[test]
     fn test_payload_encrypts() {
+        ensure_test_cryptographer();
         let (key, auth) = ece::generate_keypair_and_auth_secret().unwrap();
         let p_key = key.raw_components().unwrap();
         let p_key = p_key.public_key();

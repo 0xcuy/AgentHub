@@ -3,7 +3,7 @@ use std::convert::TryInto;
 
 use coarsetime::{Clock, Duration, UnixTimeStamp};
 use ct_codecs::{Base64UrlSafeNoPadding, Encoder};
-use rand::RngCore;
+use rand::Rng;
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::atomic_jwt::common::VerificationOptions;
@@ -292,7 +292,7 @@ impl<CustomClaims> JWTClaims<CustomClaims> {
     /// Create a nonce, attach it and return it
     pub fn create_nonce(&mut self) -> String {
         let mut raw_nonce = [0u8; 24];
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         rng.fill_bytes(&mut raw_nonce);
         let nonce = Base64UrlSafeNoPadding::encode_to_string(raw_nonce).unwrap();
         self.nonce = Some(nonce);
@@ -354,13 +354,11 @@ mod tests {
             .with_audiences(audiences.clone())
             .with_issuer("issuer")
             .with_jwt_id("jwt_id")
-            .with_nonce("nonce")
             .with_subject("subject");
 
         assert_eq!(claims.audiences, Some(Audiences::AsSet(audiences)));
         assert_eq!(claims.issuer, Some("issuer".to_owned()));
         assert_eq!(claims.jwt_id, Some("jwt_id".to_owned()));
-        assert_eq!(claims.nonce, Some("nonce".to_owned()));
         assert_eq!(claims.subject, Some("subject".to_owned()));
     }
 

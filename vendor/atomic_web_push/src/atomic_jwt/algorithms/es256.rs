@@ -1,7 +1,7 @@
 use std::convert::TryFrom;
 
 use ct_codecs::{Base64UrlSafeNoPadding, Encoder};
-use p256::ecdsa::{self, signature::DigestVerifier as _, signature::RandomizedDigestSigner as _};
+use p256::ecdsa::{self, signature::Signer as _, signature::Verifier as _};
 use p256::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
 use p256::NonZeroScalar;
 use serde::{de::DeserializeOwned, Serialize};
@@ -44,11 +44,11 @@ impl P256PublicKey {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.0.to_encoded_point(true).as_bytes().to_vec()
+        self.0.to_sec1_point(true).as_bytes().to_vec()
     }
 
     pub fn to_bytes_uncompressed(&self) -> Vec<u8> {
-        self.0.to_encoded_point(false).as_bytes().to_vec()
+        self.0.to_sec1_point(false).as_bytes().to_vec()
     }
 
     pub fn to_der(&self) -> Result<Vec<u8>, Error> {
@@ -82,8 +82,7 @@ impl AsRef<ecdsa::SigningKey> for P256KeyPair {
 
 impl P256KeyPair {
     pub fn from_bytes(raw: &[u8]) -> Result<Self, Error> {
-        let p256_sk =
-            ecdsa::SigningKey::from_bytes(raw.into()).map_err(|_| JWTError::InvalidKeyPair)?;
+        let p256_sk = ecdsa::SigningKey::from_slice(raw).map_err(|_| JWTError::InvalidKeyPair)?;
         Ok(P256KeyPair {
             p256_sk,
             metadata: None,
@@ -145,7 +144,7 @@ impl P256KeyPair {
     }
 
     pub fn generate() -> Self {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let p256_sk = ecdsa::SigningKey::random(&mut rng);
         P256KeyPair {
             p256_sk,
@@ -168,13 +167,8 @@ pub trait ECDSAP256KeyPairLike {
         let jwt_header = JWTHeader::new(Self::jwt_alg_name().to_string(), self.key_id().clone())
             .with_metadata(self.metadata());
         Token::build(&jwt_header, claims, |authenticated| {
-            let mut digest = hmac_sha256::Hash::new();
-            digest.update(authenticated.as_bytes());
-            let mut rng = rand::thread_rng();
-            let signature: ecdsa::Signature = self
-                .key_pair()
-                .as_ref()
-                .sign_digest_with_rng(&mut rng, digest);
+            let signature: ecdsa::Signature =
+                self.key_pair().as_ref().sign(authenticated.as_bytes());
             Ok(signature.to_vec())
         })
     }
@@ -198,11 +192,9 @@ pub trait ECDSAP256PublicKeyLike {
             |authenticated, signature| {
                 let ecdsa_signature = ecdsa::Signature::try_from(signature)
                     .map_err(|_| JWTError::InvalidSignature)?;
-                let mut digest = hmac_sha256::Hash::new();
-                digest.update(authenticated.as_bytes());
                 self.public_key()
                     .as_ref()
-                    .verify_digest(digest, &ecdsa_signature)
+                    .verify(authenticated.as_bytes(), &ecdsa_signature)
                     .map_err(|_| JWTError::InvalidSignature)?;
                 Ok(())
             },

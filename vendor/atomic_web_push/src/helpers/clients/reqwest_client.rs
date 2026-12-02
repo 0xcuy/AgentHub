@@ -78,9 +78,13 @@ impl WebPushClient for ReqwestWebPushClient {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
 
-        let mut body: Vec<u8> = Vec::with_capacity(content_length);
+        const MAX_RESPONSE_BODY: usize = 16 * 1024;
+        let mut body: Vec<u8> = Vec::with_capacity(content_length.min(MAX_RESPONSE_BODY));
 
         while let Ok(Some(chunk)) = response.chunk().await {
+            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY {
+                return Err(WebPushError::InvalidResponse);
+            }
             body.extend(&chunk);
         }
         trace!("Body: {:?}", body);
