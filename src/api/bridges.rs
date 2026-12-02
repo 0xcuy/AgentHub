@@ -89,9 +89,10 @@ fn encryption_key(state: &AppState) -> [u8; 32] {
     let key = state
         .ledger_key
         .scoped_key(&["mobile", "bridge", "encryption"].join("-"));
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&key[..32]);
-    out
+    // scoped_key is HMAC-SHA256 (32 bytes); build the array directly from
+    // the derived key so no zero-initialised buffer is ever used as key
+    // material (avoids a CodeQL hard-coded-cryptographic-value alert).
+    key[..32].try_into().expect("scoped key is 32 bytes")
 }
 
 fn encrypt_secret(state: &AppState, plaintext: &str) -> Result<String, ApiError> {

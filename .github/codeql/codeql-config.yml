@@ -1,0 +1,5 @@
+# CodeQL configuration.
+# Vendored third-party code is not first-party source: exclude it from
+# scanning so test fixtures in vendored crates do not raise alerts.
+paths-ignore:
+  - vendor/**
