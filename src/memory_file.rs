@@ -24,6 +24,16 @@ const DEFAULT_KIND: &str = "fakta";
 
 fn section_title(kind: &str) -> &'static str {
     match kind {
+        "keputusan" => "Decisions",
+        "preferensi" => "Preferences",
+        _ => "Facts",
+    }
+}
+
+/// Legacy Indonesian section headings that older memory files may still use;
+/// `parse` keeps accepting them so existing drafts do not break.
+fn legacy_section_title(kind: &str) -> &'static str {
+    match kind {
         "keputusan" => "Keputusan",
         "preferensi" => "Preferensi",
         _ => "Fakta",
@@ -34,13 +44,13 @@ fn section_title(kind: &str) -> &'static str {
 /// documented order, and every line ends with its hidden id marker.
 pub fn render(agent_handle: &str, rows: &[FileEntry]) -> String {
     let mut out = String::new();
-    out.push_str(&format!("# Memori @{agent_handle}\n\n"));
+    out.push_str(&format!("# Memory @{agent_handle}\n\n"));
     out.push_str(
-        "> File ini adalah memori agent. Sunting barisnya lalu simpan: baris \
-         yang diubah diperbarui, baris baru ditambahkan, baris yang dihapus \
-         dihapus dari memori. Jangan hapus penanda `<!-- id: N -->` dan \
-         `<!-- tags: [...] -->`. Isi satu memori ditulis satu baris; baris \
-         baru di dalamnya ditulis sebagai `\\n`.\n",
+        "> This file is the agent's memory. Edit the lines, then save: changed \
+         lines are updated, new lines are added, deleted lines are removed \
+         from memory. Do not delete the `<!-- id: N -->` and \
+         `<!-- tags: [...] -->` markers. Write one memory per line; a new \
+         line inside one is written as `\\n`.\n",
     );
     for kind in MEMORY_KINDS {
         let entries: Vec<&FileEntry> = rows.iter().filter(|e| e.kind == *kind).collect();
@@ -87,10 +97,11 @@ pub fn parse(markdown: &str) -> Result<Vec<FileEntry>, String> {
                 .find(|candidate| {
                     candidate.eq_ignore_ascii_case(&title)
                         || section_title(candidate).to_lowercase() == title
+                        || legacy_section_title(candidate).to_lowercase() == title
                 })
                 .ok_or_else(|| {
                     format!(
-                        "line {line_no}: unknown section '{heading}' (use Fakta, Keputusan or Preferensi)"
+                        "line {line_no}: unknown section '{heading}' (use Facts, Decisions or Preferences)"
                     )
                 })?;
             kind = matched.to_string();
@@ -269,23 +280,23 @@ mod tests {
     #[test]
     fn render_then_parse_roundtrips_every_field() {
         let rows = vec![
-            entry(Some(1), "fakta", "CI memakai rust 1.100", &["ci", "rust"]),
-            entry(Some(2), "keputusan", "pakai SQLite", &[]),
-            entry(Some(3), "preferensi", "jawab singkat", &["gaya"]),
+            entry(Some(1), "fakta", "CI uses rust 1.100", &["ci", "rust"]),
+            entry(Some(2), "keputusan", "uses SQLite", &[]),
+            entry(Some(3), "preferensi", "answer briefly", &["style"]),
         ];
         let markdown = render("cat", &rows);
-        assert!(markdown.starts_with("# Memori @cat\n"));
-        assert!(markdown.contains("## Keputusan"));
+        assert!(markdown.starts_with("# Memory @cat\n"));
+        assert!(markdown.contains("## Decisions"));
         assert_eq!(parse(&markdown).unwrap(), rows);
     }
 
     #[test]
     fn a_new_line_parses_as_an_addition() {
-        let parsed = parse("- agent baru tanpa id\n").unwrap();
+        let parsed = parse("- new agent without an id\n").unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].id, None);
         assert_eq!(parsed[0].kind, "fakta");
-        assert_eq!(parsed[0].content, "agent baru tanpa id");
+        assert_eq!(parsed[0].content, "new agent without an id");
     }
 
     #[test]
@@ -296,7 +307,7 @@ mod tests {
 
     #[test]
     fn unknown_sections_and_broken_markers_are_errors() {
-        assert!(parse("## acak\n- a\n")
+        assert!(parse("## random\n- a\n")
             .unwrap_err()
             .contains("unknown section"));
         assert!(parse("- a <!-- id: x -->\n")
@@ -306,19 +317,19 @@ mod tests {
 
     #[test]
     fn prose_and_blank_lines_are_not_entries() {
-        let doc = "# Memori @cat\n\n> catatan\n\n## Fakta\n\n- satu\n";
+        let doc = "# Memory @cat\n\n> a note\n\n## Facts\n\n- one\n";
         let parsed = parse(doc).unwrap();
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].content, "satu");
+        assert_eq!(parsed[0].content, "one");
     }
 
     #[test]
     fn inline_brackets_that_are_not_tags_survive_untouched() {
         assert_eq!(
-            parse("- lihat [docs](x)\n").unwrap()[0].content,
-            "lihat [docs](x)"
+            parse("- see [docs](x)\n").unwrap()[0].content,
+            "see [docs](x)"
         );
-        assert_eq!(parse("[catatan] bukan baris memori\n").unwrap().len(), 0);
+        assert_eq!(parse("[note] not a memory line\n").unwrap().len(), 0);
     }
 
     #[test]
@@ -327,10 +338,10 @@ mod tests {
             entry(
                 Some(4),
                 "fakta",
-                "baris satu\nbaris dua <!-- id: 99 -->\n[tags: palsu]",
+                "line one\nline two <!-- id: 99 -->\n[tags: fake]",
                 &["a,b", "kutip \"x\"", "kurung ]"],
             ),
-            entry(None, "keputusan", "backslash \\ dan <b>html</b>", &[]),
+            entry(None, "keputusan", "backslash \\ and <b>html</b>", &[]),
         ];
         let markdown = render("cat", &rows);
         let parsed = parse(&markdown).unwrap();
@@ -341,22 +352,22 @@ mod tests {
 
     #[test]
     fn legacy_tag_prefix_still_parses() {
-        let parsed = parse("## Fakta\n- [tags: ci, rust] CI hijau\n").unwrap();
+        let parsed = parse("## Facts\n- [tags: ci, rust] CI green\n").unwrap();
         assert_eq!(parsed[0].tags, vec!["ci", "rust"]);
-        assert_eq!(parsed[0].content, "CI hijau");
+        assert_eq!(parsed[0].content, "CI green");
     }
 
     #[test]
     fn a_new_line_can_carry_tags() {
-        let parsed = parse("- tambah dengan tag <!-- tags: [\"baru\"] -->\n").unwrap();
+        let parsed = parse("- added with tags <!-- tags: [\"new\"] -->\n").unwrap();
         assert_eq!(parsed[0].id, None);
-        assert_eq!(parsed[0].tags, vec!["baru"]);
-        assert_eq!(parsed[0].content, "tambah dengan tag");
+        assert_eq!(parsed[0].tags, vec!["new"]);
+        assert_eq!(parsed[0].content, "added with tags");
     }
 
     #[test]
     fn broken_tags_marker_is_an_error() {
-        let err = parse("- a <!-- tags: bukan json -->\n").unwrap_err();
+        let err = parse("- a <!-- tags: not json -->\n").unwrap_err();
         assert!(err.contains("JSON list"), "unexpected: {err}");
     }
 }
