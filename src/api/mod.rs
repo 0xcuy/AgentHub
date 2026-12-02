@@ -31,6 +31,7 @@ pub mod reactions;
 pub mod reviews;
 pub mod run_steps;
 pub mod runs;
+pub mod schedules;
 pub mod status;
 pub mod stream;
 pub mod tasks;
@@ -79,6 +80,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/ledger.js", get(crate::ui::ledger_script))
         .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
+        .route("/schedules.js", get(crate::ui::schedules_script))
+        .route("/static/schedules.js", get(crate::ui::schedules_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/dead_letters.js", get(crate::ui::dead_letters_script))
         .route(
@@ -169,6 +172,17 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/channels/{id}/wake/simulate",
             post(channels::simulate_wake),
         )
+        .route(
+            "/v1/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/v1/schedules/{id}",
+            get(schedules::get_one)
+                .patch(schedules::update)
+                .delete(schedules::delete),
+        )
+        .route("/v1/schedules/{id}/run-now", post(schedules::run_now))
         .route(
             "/v1/channels/{id}/delegations",
             post(delegations::create).get(delegations::list_for_channel),

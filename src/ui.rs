@@ -15,6 +15,7 @@ const DEMO: &str = include_str!("../static/demo.html");
 const CSS: &str = include_str!("../static/app.css");
 const JS: &str = include_str!("../static/app.js");
 const TRIAGE_JS: &str = include_str!("../static/triage.js");
+const SCHEDULES_JS: &str = include_str!("../static/schedules.js");
 const AVATARS_JS: &str = include_str!("../static/avatars.js");
 const USAGE_JS: &str = include_str!("../static/usage.js");
 const LEDGER_JS: &str = include_str!("../static/ledger.js");
@@ -67,6 +68,11 @@ fn js_asset() -> &'static Asset {
 fn triage_asset() -> &'static Asset {
     static ASSET: OnceLock<Asset> = OnceLock::new();
     ASSET.get_or_init(|| identify(TRIAGE_JS.as_bytes()))
+}
+
+fn schedules_asset() -> &'static Asset {
+    static ASSET: OnceLock<Asset> = OnceLock::new();
+    ASSET.get_or_init(|| identify(SCHEDULES_JS.as_bytes()))
 }
 
 fn avatars_asset() -> &'static Asset {
@@ -153,6 +159,10 @@ fn app_html() -> &'static str {
         .replace(
             "/triage.js\"",
             &format!("/triage.js?v={}\"", triage_asset().version),
+        )
+        .replace(
+            "/schedules.js\"",
+            &format!("/schedules.js?v={}\"", schedules_asset().version),
         )
         .replace(
             "/avatars.js\"",
@@ -375,6 +385,16 @@ pub async fn script(uri: Uri, headers: HeaderMap) -> Response {
     asset(
         js_asset(),
         JS.as_bytes(),
+        "text/javascript; charset=utf-8",
+        &uri,
+        &headers,
+    )
+}
+
+pub async fn schedules_script(uri: Uri, headers: HeaderMap) -> Response {
+    asset(
+        schedules_asset(),
+        SCHEDULES_JS.as_bytes(),
         "text/javascript; charset=utf-8",
         &uri,
         &headers,

@@ -38,6 +38,7 @@
     notes: () => showNotes(),
     usage: () => showUsage(),
     ledger: () => showLedger(),
+    schedules: () => showSchedules(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -1729,6 +1730,19 @@
     await window.AgentHubUsage.show(usageHost());
   }
 
+  async function showSchedules() {
+    state.view = { kind: 'schedules' };
+    paneTitle.textContent = 'Schedules';
+    paneSub.textContent = 'Recurring agent automations';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubSchedules) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Schedules unavailable</b>The schedules module did not load.</div>';
+      return;
+    }
+    await window.AgentHubSchedules.show({ api, state, stream, esc, toast, when });
+  }
+
   async function showLedger() {
     state.view = { kind: 'ledger' };
     paneTitle.textContent = 'Trust Ledger';
@@ -2849,6 +2863,7 @@
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
+      { label: 'Schedules', kind: 'view', run: () => showSchedules() },
       { label: 'Notifications', kind: 'view', run: () => showNotifications() },
       { label: 'Agent Conversations', kind: 'view', run: () => showConversations() },
       { label: 'Work Reviews', kind: 'view', run: () => showReviews() },
@@ -3313,7 +3328,7 @@
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         notify: showNotifications,
         runs: showRuns, corrections: showCorrections, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
-        tasks: showTasks, usage: showUsage, ledger: showLedger,
+        tasks: showTasks, schedules: showSchedules, usage: showUsage, ledger: showLedger,
         conversations: showConversations, reviews: showReviews,
       })[b.dataset.view]();
     }));

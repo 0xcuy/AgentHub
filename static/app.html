@@ -588,6 +588,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3l-7.5 7.5"/><path d="M3 21l7.5-7.5"/></svg>
         <span class="rail-badge mint" id="rail-handoffs-badge" hidden></span>
       </button>
+      <button type="button" class="rail-btn" data-rail-view="schedules" title="Schedules" aria-label="Schedules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      </button>
       <button type="button" class="rail-btn" data-rail-view="usage" title="Costs &amp; Guard" aria-label="Costs and Guard">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="20" x2="12" y2="10"/><line x1="18" y1="20" x2="18" y2="4"/><line x1="6" y1="20" x2="6" y2="16"/></svg>
         <span class="rail-badge" id="rail-usage-badge" hidden>!</span>
@@ -658,6 +661,10 @@
       </button>
       <button class="item" id="add-agent" title="Register a new agent"><span class="hash">+</span> Add agent</button>
       <button class="item" id="nav-providers" title="Manage AI provider keys"><span class="hash">✦</span> AI Providers</button>
+      <button class="item" data-view="schedules">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        Schedules
+      </button>
       <button class="item" data-view="tasks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         Tasks <span class="pill-badge" id="approvals-badge" hidden>0</span>
@@ -711,6 +718,7 @@
   <!-- Rail Floating Popovers -->
   <div class="ob-popover" id="more-popover" hidden role="menu" aria-label="More workspace tools">
     <div class="ob-pop-label">Execution &amp; Reliability</div>
+    <button type="button" class="ob-pop-btn" data-pop-view="schedules">Schedules</button>
     <button type="button" class="ob-pop-btn" data-pop-view="runs">Active Runs</button>
     <button type="button" class="ob-pop-btn" data-pop-view="corrections">Live Corrections</button>
     <button type="button" class="ob-pop-btn" data-pop-view="deadletters">Saved Retries</button>
@@ -977,6 +985,7 @@
 <script src="/briefs.js"></script>
 <script src="/run_steps.js"></script>
 <script src="/triage.js"></script>
+<script src="/schedules.js"></script>
 <script src="/conversations.js"></script>
 <script src="/delegations.js"></script>
 <script src="/reviews.js"></script>
