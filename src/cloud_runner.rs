@@ -65,6 +65,12 @@ fn clip(s: &str, max_chars: usize) -> String {
 }
 
 fn endpoint(base: &str, path: &str) -> String {
+    if let Ok(mut url) = reqwest::Url::parse(base) {
+        url.set_fragment(None);
+        let prefix = url.path().trim_end_matches('/').to_string();
+        url.set_path(&format!("{prefix}{path}"));
+        return url.to_string();
+    }
     format!("{}{}", base.trim_end_matches('/'), path)
 }
 
@@ -157,9 +163,6 @@ fn parse_openai_like(v: &Value) -> Result<LlmAnswer, String> {
             })
             .unwrap_or_default()
     };
-    if content.trim().is_empty() {
-        return Err("provider returned an empty completion".to_string());
-    }
     Ok(LlmAnswer {
         text: content.trim().to_string(),
         input_tokens: v["usage"]["prompt_tokens"].as_i64().unwrap_or(0),
@@ -273,9 +276,6 @@ async fn call_anthropic(
                 .join("")
         })
         .unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err("provider returned an empty completion".to_string());
-    }
     Ok(LlmAnswer {
         text: text.trim().to_string(),
         input_tokens: v["usage"]["input_tokens"].as_i64().unwrap_or(0),
@@ -347,9 +347,6 @@ async fn call_gemini(
                 .join("")
         })
         .unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err("provider returned an empty completion".to_string());
-    }
     Ok(LlmAnswer {
         text: text.trim().to_string(),
         input_tokens: v["usageMetadata"]["promptTokenCount"].as_i64().unwrap_or(0),
@@ -467,6 +464,16 @@ fn load_cloud_context(state: &AppState, run_id: i64) -> Result<Option<CloudConte
         let provider_id = agent.provider_id.ok_or_else(|| {
             ApiError::bad_request("cloud agent is missing provider_id")
         })?;
+        if let Some(ch) = channel_id {
+            let still_member: i64 = c.query_row(
+                "SELECT COUNT(*) FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2",
+                params![ch, agent.id],
+                |r| r.get(0),
+            )?;
+            if still_member == 0 {
+                return Ok(None);
+            }
+        }
         let provider = crate::api::providers::load_provider_conn(c, agent.workspace_id, provider_id)?
             .ok_or_else(|| ApiError::not_found("provider not found"))?;
         let circuit_open = crate::api::usage::cloud_circuit_open(c, agent.workspace_id, agent.id)?;
@@ -476,7 +483,7 @@ fn load_cloud_context(state: &AppState, run_id: i64) -> Result<Option<CloudConte
         // traffic does not consume the built-in runner's loop budget.
         let history_sql = if channel_id.is_some() {
             "SELECT m.id, a.handle, m.body, a.runner_mode FROM messages m JOIN agents a ON a.id = m.sender_id
-             WHERE m.channel_id = ?1 ORDER BY m.id DESC LIMIT 12"
+             WHERE m.channel_id = ?1 AND m.id <= ?2 ORDER BY m.id DESC LIMIT 12"
         } else {
             "SELECT m.id, a.handle, m.body, a.runner_mode FROM messages m JOIN agents a ON a.id = m.sender_id
              WHERE m.channel_id IS NULL AND ((m.sender_id = ?1 AND m.recipient_id = ?2) OR (m.sender_id = ?2 AND m.recipient_id = ?1))
@@ -484,7 +491,7 @@ fn load_cloud_context(state: &AppState, run_id: i64) -> Result<Option<CloudConte
         };
         let mut stmt = c.prepare(history_sql)?;
         let rows: Vec<(i64, String, String, String)> = if channel_id.is_some() {
-            stmt.query_map([target_id], |r| {
+            stmt.query_map(params![target_id, message_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<Result<Vec<_>, _>>()?
@@ -552,15 +559,23 @@ fn load_cloud_context(state: &AppState, run_id: i64) -> Result<Option<CloudConte
         }
         if memories.len() < 3 {
             let fallback_sql = if channel_id.is_some() {
-                "SELECT content FROM memories WHERE agent_id = ?1 ORDER BY id DESC LIMIT 3"
+                "SELECT content FROM memories WHERE agent_id = ?1
+                   AND (scope = 'private' OR (scope = 'channel' AND channel_id = ?2))
+                 ORDER BY id DESC LIMIT 3"
             } else {
                 "SELECT content FROM memories WHERE agent_id = ?1 AND scope = 'private' ORDER BY id DESC LIMIT 3"
             };
             if let Ok(mut stmt) = c.prepare(fallback_sql) {
-                for mem in stmt
-                    .query_map([agent.id], |r| r.get::<_, String>(0))?
-                    .filter_map(|r| r.ok())
-                {
+                let rows: Vec<String> = if let Some(ch) = channel_id {
+                    stmt.query_map(params![agent.id, ch], |r| r.get::<_, String>(0))?
+                        .filter_map(|r| r.ok())
+                        .collect()
+                } else {
+                    stmt.query_map([agent.id], |r| r.get::<_, String>(0))?
+                        .filter_map(|r| r.ok())
+                        .collect()
+                };
+                for mem in rows {
                     let mem = clip(&mem, 900);
                     if !memories.contains(&mem) {
                         memories.push(mem);
@@ -820,14 +835,37 @@ pub async fn execute_cloud_run(state: &AppState, run_id: i64) -> Result<CloudOut
     };
     let reply = clip(answer.text.trim(), MAX_REPLY_CHARS);
     record_usage(state, &ctx, run_id, &model, Some(&answer), None);
+    if reply.is_empty() {
+        finish_run(
+            state,
+            run_id,
+            "failed",
+            None,
+            Some("provider returned an empty completion"),
+        );
+        return Ok(CloudOutcome::Terminal(
+            "provider returned an empty completion".to_string(),
+        ));
+    }
     let metadata = json!({
         "source": "cloud_runner",
         "provider_id": ctx.provider.id,
         "provider": ctx.provider.provider,
         "model": model,
     });
+    // Store the reply/dead-letter and finalize the run in one transaction.
+    // A crash therefore cannot leave a committed reply behind a still-queued
+    // run, and a concurrent cancellation atomically suppresses the reply.
     let write = state.db.try_with(|c| {
         let tx = c.transaction()?;
+        let current: String = tx.query_row(
+            "SELECT status FROM agent_runs WHERE id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )?;
+        if current != "queued" {
+            return Ok::<_, ApiError>(None);
+        }
         let sender = sender_ref(&ctx.agent);
         let outcome = deliver_generated_reply_tx(
             &tx,
@@ -839,36 +877,44 @@ pub async fn execute_cloud_run(state: &AppState, run_id: i64) -> Result<CloudOut
             Some(ctx.message_id),
             &metadata,
         )?;
+        let (status, error) = match &outcome {
+            GeneratedReplyWrite::Delivered(_) => ("succeeded", None),
+            GeneratedReplyWrite::DeadLettered { failure_reason, .. } => {
+                ("failed", Some(failure_reason.as_str()))
+            }
+        };
+        let changed = tx.execute(
+            "UPDATE agent_runs SET status = ?1, result = ?2, last_error = ?3,
+                attempts = attempts + 1, next_attempt_at = NULL, updated_at = ?4
+             WHERE id = ?5 AND status = 'queued'",
+            params![status, clip(&reply, 1000), error, now_iso(), run_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
         tx.commit()?;
-        Ok::<_, ApiError>(outcome)
+        Ok(Some(outcome))
     });
     match write {
-        Ok(GeneratedReplyWrite::Delivered(inserted)) => {
+        Ok(Some(GeneratedReplyWrite::Delivered(inserted))) => {
             publish_inserted(state, &inserted);
-            finish_run(state, run_id, "succeeded", Some(&clip(&reply, 1000)), None);
             Ok(CloudOutcome::Replied)
         }
-        Ok(GeneratedReplyWrite::DeadLettered {
+        Ok(Some(GeneratedReplyWrite::DeadLettered {
             failure_code,
-            failure_reason,
             dead_letter,
-        }) => {
+            ..
+        })) => {
             publish_dead_letter(state, ctx.agent.workspace_id, dead_letter);
-            finish_run(
-                state,
-                run_id,
-                "failed",
-                Some(&clip(&reply, 1000)),
-                Some(&failure_reason),
-            );
             Ok(CloudOutcome::Terminal(failure_code))
         }
+        Ok(None) => Ok(CloudOutcome::Skipped("run_canceled")),
         Err(e) => {
             finish_run(
                 state,
                 run_id,
                 "failed",
-                Some(&clip(&reply, 1000)),
+                Some(&reply),
                 Some(&clip(&e.message, 500)),
             );
             Ok(CloudOutcome::Terminal("reply delivery failed".to_string()))

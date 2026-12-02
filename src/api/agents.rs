@@ -423,14 +423,23 @@ pub async fn update_me(
         Some(v) => v.as_deref(),
         None => agent.system_prompt.as_deref(),
     };
-    let runner = validate_runner_config(
-        &state,
-        &agent,
-        merged_mode,
-        merged_provider,
-        merged_model,
-        merged_prompt,
-    )?;
+    let runner = if has_runner_config {
+        validate_runner_config(
+            &state,
+            &agent,
+            merged_mode,
+            merged_provider,
+            merged_model,
+            merged_prompt,
+        )?
+    } else {
+        RunnerConfig {
+            runner_mode: agent.runner_mode.clone(),
+            provider_id: agent.provider_id,
+            model: agent.model.clone(),
+            system_prompt: agent.system_prompt.clone(),
+        }
+    };
     let updated = state.db.with(|c| {
         c.query_row(
             &format!(
@@ -529,14 +538,23 @@ pub async fn update_agent(
         Some(v) => v.as_deref(),
         None => target_agent.system_prompt.as_deref(),
     };
-    let runner = validate_runner_config(
-        &state,
-        &caller,
-        merged_mode,
-        merged_provider,
-        merged_model,
-        merged_prompt,
-    )?;
+    let runner = if has_runner_config {
+        validate_runner_config(
+            &state,
+            &caller,
+            merged_mode,
+            merged_provider,
+            merged_model,
+            merged_prompt,
+        )?
+    } else {
+        RunnerConfig {
+            runner_mode: target_agent.runner_mode.clone(),
+            provider_id: target_agent.provider_id,
+            model: target_agent.model.clone(),
+            system_prompt: target_agent.system_prompt.clone(),
+        }
+    };
     let updated = state.db.with(|c| {
         c.query_row(
             &format!(

@@ -194,9 +194,8 @@ pub(crate) fn record_cloud_usage_tx(
     error_signature: Option<&str>,
 ) -> rusqlite::Result<Option<&'static str>> {
     let policy = ensure_policy(tx, workspace_id, agent_id)?;
-    if policy.circuit_state == "open" {
-        return Ok(None);
-    }
+    // Even when another concurrent invocation already opened the circuit,
+    // this provider call still happened and must remain billable/auditable.
     tx.execute(
         "INSERT INTO agent_usage_events
            (workspace_id, agent_id, run_id, model, input_tokens, output_tokens,
