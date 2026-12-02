@@ -153,6 +153,18 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0041_oauth_password_reset",
         include_str!("../migrations/0041_oauth_password_reset.sql"),
     ),
+    (
+        "0039_byok_runners",
+        include_str!("../migrations/0039_byok_runners.sql"),
+    ),
+    (
+        "0042_agent_schedules",
+        include_str!("../migrations/0042_agent_schedules.sql"),
+    ),
+    (
+        "0040_mobile_bridges_push",
+        include_str!("../migrations/0040_mobile_bridges_push.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -629,7 +641,25 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(oauth_version, canonical("0041_oauth_password_reset"));
-            assert_eq!(oauth_version, MIGRATIONS.len() as i64);
+            let byok_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0039_byok_runners'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(byok_version, canonical("0039_byok_runners"));
+            let schedules_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0042_agent_schedules'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(schedules_version, canonical("0042_agent_schedules"));
+            let mobile_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0040_mobile_bridges_push'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(mobile_version, canonical("0040_mobile_bridges_push"));
+            assert_eq!(mobile_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],

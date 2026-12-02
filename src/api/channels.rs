@@ -317,6 +317,217 @@ pub async fn remove_member(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Everything needed to atomically write one channel message and wake its
+/// targets. Shared by the public send endpoint and internal automation (the
+/// scheduler) so permissions, receipts, wake verdicts and run enqueueing can
+/// never drift apart.
+pub(crate) struct ChannelMessageWrite {
+    pub sender_id: i64,
+    pub sender_handle: String,
+    pub body: String,
+    pub idempotency_key: Option<String>,
+    pub urgent: bool,
+    pub explicit_wake: bool,
+    pub reply_to_id: Option<i64>,
+    pub attachments_json: Option<String>,
+    pub attachments: Vec<crate::models::MessageAttachment>,
+    pub trigger_type: String,
+}
+
+pub(crate) struct ChannelMessagePost {
+    pub message: Message,
+    pub run_ids: Vec<i64>,
+    pub receipts: Vec<(i64, i64)>,
+}
+
+/// Publish inbox events after the database transaction commits. Events are
+/// deliberately outside the transaction: subscribers must never observe a
+/// message that later rolls back.
+pub(crate) fn publish_channel_post(state: &AppState, post: &ChannelMessagePost) {
+    for (agent_id, receipt_id) in &post.receipts {
+        state.events.publish(LiveEvent::InboxMessage {
+            agent_id: *agent_id,
+            receipt_id: *receipt_id,
+            message: post.message.clone(),
+        });
+    }
+    if !post.run_ids.is_empty() {
+        state.outbox_notify.notify_waiters();
+    }
+}
+
+pub(crate) fn post_channel_message_tx(
+    tx: &rusqlite::Transaction,
+    workspace_id: i64,
+    channel_id: i64,
+    write: ChannelMessageWrite,
+) -> Result<ChannelMessagePost, ApiError> {
+    let body = write.body.trim();
+    if body.is_empty() {
+        return Err(ApiError::bad_request("body must not be empty"));
+    }
+    let row: (String, Option<String>, String) = match tx.query_row(
+        "SELECT post_policy,
+                (SELECT role FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2),
+                wake_mode
+         FROM channels WHERE id = ?1 AND workspace_id = ?3",
+        params![channel_id, write.sender_id, workspace_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return Err(ApiError::not_found("channel not found"))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let (post_policy, role, wake_mode) = row;
+    let Some(role) = role else {
+        return Err(ApiError::forbidden());
+    };
+    if post_policy == "admins" && role != "admin" {
+        return Err(ApiError::forbidden_msg(
+            "only channel admins can post in this channel",
+        ));
+    }
+    if let Some(key) = &write.idempotency_key {
+        // (sender_id, idempotency_key) is globally unique, so the key is
+        // only replayable inside the channel it first created a message in.
+        let existing = tx
+            .query_row(
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
+                     WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2 AND msg.channel_id = ?3"
+                ),
+                params![write.sender_id, key, channel_id],
+                map_message_row,
+            )
+            .ok();
+        if let Some(message) = existing {
+            return Ok(ChannelMessagePost {
+                message,
+                run_ids: Vec::new(),
+                receipts: Vec::new(),
+            });
+        }
+        let reused: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages WHERE sender_id = ?1 AND idempotency_key = ?2",
+            params![write.sender_id, key],
+            |r| r.get(0),
+        )?;
+        if reused > 0 {
+            return Err(ApiError::with_code(
+                StatusCode::CONFLICT,
+                "idempotency_key_reused",
+                "this Idempotency-Key was already used for a different channel",
+            ));
+        }
+    }
+    let reply_to = match write.reply_to_id {
+        Some(reply_id) => {
+            let in_channel: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1 AND channel_id = ?2",
+                params![reply_id, channel_id],
+                |r| r.get(0),
+            )?;
+            if in_channel == 0 {
+                return Err(ApiError::bad_request(
+                    "reply_to_id must reference a message in this channel",
+                ));
+            }
+            Some(tx.query_row(
+                "SELECT msg.id, a.handle, msg.body FROM messages msg
+                 JOIN agents a ON a.id = msg.sender_id WHERE msg.id = ?1",
+                params![reply_id],
+                |r| {
+                    Ok(MessageReply {
+                        id: r.get(0)?,
+                        sender_handle: r.get(1)?,
+                        body: reply_snippet(&r.get::<_, String>(2)?),
+                    })
+                },
+            )?)
+        }
+        None => None,
+    };
+    let now = now_iso();
+    let msg_id: i64 = tx.query_row(
+        "INSERT INTO messages (channel_id, sender_id, body, idempotency_key, urgent, reply_to_id, attachments, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+        params![
+            channel_id,
+            write.sender_id,
+            body,
+            write.idempotency_key,
+            write.urgent,
+            write.reply_to_id,
+            write.attachments_json,
+            now
+        ],
+        |r| r.get(0),
+    )?;
+    let message = Message {
+        id: msg_id,
+        channel_id: Some(channel_id),
+        sender_id: write.sender_id,
+        sender_handle: write.sender_handle,
+        recipient_id: None,
+        body: body.to_string(),
+        created_at: now,
+        urgent: write.urgent,
+        reply_to,
+        edited_at: None,
+        task_status: None,
+        attachments: write.attachments,
+    };
+    let recipient_ids: Vec<i64> = {
+        let mut stmt = tx.prepare(
+            "SELECT agent_id FROM channel_members WHERE channel_id = ?1 AND agent_id != ?2",
+        )?;
+        stmt.query_map(params![channel_id, write.sender_id], |r| r.get(0))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?
+    };
+    // Webhook wake: receipts always go to every member, but which member
+    // webhooks a message wakes depends on the channel's wake mode. Use the
+    // same pure wake_verdict as the dry-run simulator so live behavior and
+    // preview behavior cannot diverge.
+    let webhook_targets: Vec<i64> = if wake_mode == "all" || write.explicit_wake {
+        recipient_ids.clone()
+    } else {
+        let mut stmt = tx.prepare(
+            "SELECT cm.agent_id, a.handle FROM channel_members cm
+             JOIN agents a ON a.id = cm.agent_id
+             WHERE cm.channel_id = ?1 AND cm.agent_id != ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![channel_id, write.sender_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .filter(|(_, handle)| {
+                crate::wake::wake_verdict(&wake_mode, false, body, handle).0
+                    == crate::wake::Verdict::WouldWake
+            })
+            .map(|(agent_id, _)| agent_id)
+            .collect()
+    };
+    let mut receipts = Vec::new();
+    for rid in &recipient_ids {
+        let receipt_id: i64 = tx.query_row(
+            "INSERT INTO receipts (message_id, agent_id) VALUES (?1, ?2) RETURNING id",
+            params![message.id, rid],
+            |r| r.get(0),
+        )?;
+        receipts.push((*rid, receipt_id));
+    }
+    let run_ids = triggers::enqueue_runs(tx, message.id, &webhook_targets, &write.trigger_type)?;
+    Ok(ChannelMessagePost {
+        message,
+        run_ids,
+        receipts,
+    })
+}
+
 pub async fn send_message(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -325,10 +536,6 @@ pub async fn send_message(
 ) -> Result<impl IntoResponse, ApiError> {
     let agent = require_agent(&state, &headers)?;
     let id = extract_id(Ok(id))?;
-    if input.body.trim().is_empty() {
-        return Err(ApiError::bad_request("body must not be empty"));
-    }
-    let urgent = input.urgent.unwrap_or(false);
     let attachments_json = super::messages::validate_attachments(&input.attachments)?;
     let attachments = super::messages::map_attachments(attachments_json.clone());
     let idem_key: Option<String> = headers
@@ -336,176 +543,37 @@ pub async fn send_message(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    let (message, run_ids, receipts) = state.db.try_with(|c| {
+    let post = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let row: (String, Option<String>, String) = match tx.query_row(
-            "SELECT post_policy,
-                    (SELECT role FROM channel_members WHERE channel_id = ?1 AND agent_id = ?2),
-                    wake_mode
-             FROM channels WHERE id = ?1 AND workspace_id = ?3",
-            params![id, agent.id, agent.workspace_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ) {
-            Ok(v) => v,
-            Err(rusqlite::Error::QueryReturnedNoRows) => {
-                return Err(ApiError::not_found("channel not found"))
-            }
-            Err(e) => return Err(e.into()),
-        };
-        let (post_policy, role, wake_mode) = row;
-        let Some(role) = role else {
-            return Err(ApiError::forbidden());
-        };
-        if post_policy == "admins" && role != "admin" {
-            return Err(ApiError::forbidden_msg(
-                "only channel admins can post in this channel",
-            ));
-        }
-        if let Some(key) = &idem_key {
-            // (sender_id, idempotency_key) is globally unique, so the key is
-            // only replayable inside the channel it first created a message
-            // in. Reuse against another channel is a clear conflict instead
-            // of silently echoing the old message.
-            let existing = tx
-                .query_row(
-                    &format!(
-                        "SELECT {MESSAGE_COLUMNS} FROM messages msg {MESSAGE_JOINS}
-                         WHERE msg.sender_id = ?1 AND msg.idempotency_key = ?2 AND msg.channel_id = ?3"
-                    ),
-                    params![agent.id, key, id],
-                    map_message_row,
-                )
-                .ok();
-            if let Some(existing) = existing {
-                tx.commit()?;
-                return Ok((existing, Vec::new(), Vec::new()));
-            }
-            let reused: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM messages WHERE sender_id = ?1 AND idempotency_key = ?2",
-                params![agent.id, key],
-                |r| r.get(0),
-            )?;
-            if reused > 0 {
-                return Err(ApiError::with_code(
-                    StatusCode::CONFLICT,
-                    "idempotency_key_reused",
-                    "this Idempotency-Key was already used for a different channel",
-                ));
-            }
-        }
-        let reply_to = match input.reply_to_id {
-            Some(reply_id) => {
-                let in_channel: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM messages WHERE id = ?1 AND channel_id = ?2",
-                    params![reply_id, id],
-                    |r| r.get(0),
-                )?;
-                if in_channel == 0 {
-                    return Err(ApiError::bad_request(
-                        "reply_to_id must reference a message in this channel",
-                    ));
-                }
-                Some(tx.query_row(
-                    "SELECT msg.id, a.handle, msg.body FROM messages msg
-                     JOIN agents a ON a.id = msg.sender_id WHERE msg.id = ?1",
-                    params![reply_id],
-                    |r| {
-                        Ok(MessageReply {
-                            id: r.get(0)?,
-                            sender_handle: r.get(1)?,
-                            body: reply_snippet(&r.get::<_, String>(2)?),
-                        })
-                    },
-                )?)
-            }
-            None => None,
-        };
-        let now = now_iso();
-        let msg_id: i64 = tx.query_row(
-            "INSERT INTO messages (channel_id, sender_id, body, idempotency_key, urgent, reply_to_id, attachments, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
-            params![id, agent.id, input.body.trim(), idem_key, urgent, input.reply_to_id, attachments_json, now],
-            |r| r.get(0),
+        let post = post_channel_message_tx(
+            &tx,
+            agent.workspace_id,
+            id,
+            ChannelMessageWrite {
+                sender_id: agent.id,
+                sender_handle: agent.handle.clone(),
+                body: input.body.clone(),
+                idempotency_key: idem_key,
+                urgent: input.urgent.unwrap_or(false),
+                explicit_wake: input.wake.unwrap_or(false),
+                reply_to_id: input.reply_to_id,
+                attachments_json,
+                attachments,
+                trigger_type: "message".to_string(),
+            },
         )?;
-        let message = Message {
-            id: msg_id,
-            channel_id: Some(id),
-            sender_id: agent.id,
-            sender_handle: agent.handle.clone(),
-            recipient_id: None,
-            body: input.body.trim().to_string(),
-            created_at: now,
-            urgent,
-            reply_to,
-            edited_at: None,
-            task_status: None,
-            attachments,
-        };
-        let recipient_ids: Vec<i64> = {
-            let mut stmt = tx.prepare(
-                "SELECT agent_id FROM channel_members WHERE channel_id = ?1 AND agent_id != ?2",
-            )?;
-            stmt.query_map(params![id, agent.id], |r| r.get(0))
-                .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())?
-        };
-        // Webhook wake: receipts always go to every member, but which member
-        // webhooks a message wakes depends on the channel's wake mode.
-        // "all": every message wakes every webhook member (pre-lens-1
-        // behaviour). "mentions" (default): only members the message
-        // @-mentions, or everyone when the sender explicitly sets wake=true.
-        // Inbox/history views are unaffected either way.
-        let explicit_wake = input.wake.unwrap_or(false);
-        let webhook_targets: Vec<i64> = if wake_mode == "all" || explicit_wake {
-            recipient_ids.clone()
-        } else {
-            let body_lower = message.body.to_lowercase();
-            let mut stmt = tx.prepare(
-                "SELECT cm.agent_id, a.handle FROM channel_members cm
-                 JOIN agents a ON a.id = cm.agent_id
-                 WHERE cm.channel_id = ?1 AND cm.agent_id != ?2",
-            )?;
-            let rows = stmt
-                .query_map(params![id, agent.id], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.into_iter()
-                .filter(|(_, handle)| {
-                    // Handles are lowercase [a-z0-9_-]; the mention matcher
-                    // (src/wake.rs) requires a word boundary after the tag
-                    // so "@alphax" does not wake "alpha".
-                    crate::wake::mention_matches(&body_lower, handle)
-                })
-                .map(|(agent_id, _)| agent_id)
-                .collect()
-        };
-        let mut receipts = Vec::new();
-        for rid in &recipient_ids {
-            let receipt_id: i64 = tx.query_row(
-                "INSERT INTO receipts (message_id, agent_id) VALUES (?1, ?2) RETURNING id",
-                params![message.id, rid],
-                |r| r.get(0),
-            )?;
-            receipts.push((*rid, receipt_id));
-        }
-        let run_ids = triggers::enqueue_runs(&tx, message.id, &webhook_targets, "message")?;
         tx.commit()?;
-        Ok((message, run_ids, receipts))
+        Ok(post)
     })?;
 
-    for (agent_id, receipt_id) in &receipts {
-        state.events.publish(LiveEvent::InboxMessage {
-            agent_id: *agent_id,
-            receipt_id: *receipt_id,
-            message: message.clone(),
-        });
-    }
-    if !run_ids.is_empty() {
-        state.outbox_notify.notify_waiters();
+    publish_channel_post(&state, &post);
+    if post.message.urgent {
+        super::notify::notify_urgent_message(&state, agent.workspace_id, &post.message, false);
+        super::bridges::dispatch_urgent_message(&state, agent.workspace_id, &post.message, false);
     }
     Ok((
         StatusCode::CREATED,
-        Json(serde_json::json!({ "message": message })),
+        Json(serde_json::json!({ "message": post.message })),
     ))
 }
 
@@ -552,7 +620,8 @@ pub async fn simulate_wake(
             ));
         }
         let mut stmt = c.prepare(
-            "SELECT cm.agent_id, a.handle, a.webhook_url IS NOT NULL
+            "SELECT cm.agent_id, a.handle, a.webhook_url IS NOT NULL,
+                    a.runner_mode = 'cloud'
              FROM channel_members cm
              JOIN agents a ON a.id = cm.agent_id
              WHERE cm.channel_id = ?1 AND cm.agent_id != ?2",
@@ -563,23 +632,26 @@ pub async fn simulate_wake(
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let results: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(member_id, handle, has_webhook)| {
+            .map(|(member_id, handle, has_webhook, has_cloud_runner)| {
                 let (verdict, reason) = crate::wake::webhook_verdict(
                     &wake_mode,
                     explicit_wake,
                     &body,
                     &handle,
-                    has_webhook,
+                    has_webhook || has_cloud_runner,
                 );
                 serde_json::json!({
                     "agent_id": member_id,
                     "handle": handle,
                     "has_webhook": has_webhook,
+                    "has_cloud_runner": has_cloud_runner,
+                    "runner": if has_cloud_runner { "cloud_runner" } else if has_webhook { "webhook" } else { "none" },
                     "verdict": verdict.as_str(),
                     "reason": reason,
                 })

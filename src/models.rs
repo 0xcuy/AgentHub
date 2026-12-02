@@ -20,6 +20,10 @@ pub struct Agent {
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub last_seen_at: Option<String>,
+    pub runner_mode: String,
+    pub provider_id: Option<i64>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
 }
 
 /// Live heartbeat statuses an agent may report. `offline` is never stored —
@@ -68,6 +72,14 @@ pub struct CreateAgent {
     pub webhook_url: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub runner_mode: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<i64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +92,17 @@ pub struct UpdateAgent {
     pub role: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub runner_mode: Option<String>,
+    /// Absent = keep, null = clear, number = set.
+    #[serde(default, deserialize_with = "present_or_null_i64")]
+    pub provider_id: Option<Option<i64>>,
+    /// Absent = keep, null = clear, string = set.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub model: Option<Option<String>>,
+    /// Absent = keep, null = clear, string = set.
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub system_prompt: Option<Option<String>>,
 }
 
 pub const AVATAR_PRESETS: [&str; 8] = [
@@ -111,6 +134,17 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<String>::deserialize(d).map(Some)
+}
+
+fn present_or_null_i64<'de, D>(d: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(d).map(Some)
+}
+
+pub fn valid_runner_mode(v: &str) -> bool {
+    matches!(v, "external" | "cloud")
 }
 
 #[derive(Serialize)]
@@ -160,6 +194,66 @@ pub fn valid_wake_mode(m: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct AddMembers {
     pub agent_ids: Vec<i64>,
+}
+
+/// A recurring agent automation. `agent_id` is the agent the formatted
+/// prompt targets; `created_by_agent_id` is the sender identity of the
+/// schedule-generated channel message.
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentSchedule {
+    pub id: i64,
+    pub workspace_id: i64,
+    pub agent_id: i64,
+    pub agent_handle: String,
+    pub channel_id: i64,
+    pub channel_name: String,
+    pub created_by_agent_id: i64,
+    pub created_by_handle: String,
+    pub name: String,
+    pub cron_expr: String,
+    pub utc_offset_minutes: i64,
+    pub prompt_template: String,
+    pub wake_all: bool,
+    pub enabled: bool,
+    pub last_run_at: Option<String>,
+    pub next_run_at: String,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSchedule {
+    pub name: String,
+    pub agent_id: i64,
+    pub channel_id: i64,
+    pub cron_expr: String,
+    #[serde(default)]
+    pub utc_offset_minutes: i64,
+    pub prompt_template: String,
+    #[serde(default)]
+    pub wake_all: bool,
+    #[serde(default = "default_schedule_enabled")]
+    pub enabled: bool,
+}
+
+fn default_schedule_enabled() -> bool {
+    true
+}
+
+/// PATCH semantics: omitted fields keep their current value. Targets are
+/// immutable; delete and recreate a schedule to retarget it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSchedule {
+    pub name: Option<String>,
+    pub cron_expr: Option<String>,
+    pub utc_offset_minutes: Option<i64>,
+    pub prompt_template: Option<String>,
+    pub wake_all: Option<bool>,
+    pub enabled: Option<bool>,
 }
 
 /// The message a reply answers, trimmed to a short snippet for list views.

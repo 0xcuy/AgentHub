@@ -80,6 +80,12 @@ impl LedgerKey {
         self.source
     }
 
+    /// Internal key material for deriving separate installation-local keys.
+    /// Never serialized, logged, or exposed through an API.
+    pub(crate) fn master_bytes(&self) -> &[u8] {
+        &self.master
+    }
+
     fn env_key() -> Result<Option<Vec<u8>>, String> {
         match std::env::var("AGHUB_LEDGER_KEY") {
             Ok(raw) if !raw.trim().is_empty() => {
@@ -254,6 +260,13 @@ impl LedgerKey {
             &self.master,
             format!("aghub-ledger-v2|workspace|{workspace_id}").as_bytes(),
         )
+    }
+
+    /// Domain-separated subkey for non-ledger secrets kept in SQLite. The
+    /// master remains outside the database; every consumer uses its own
+    /// label so ciphertext keys are never reuse of a signing key.
+    pub(crate) fn scoped_key(&self, label: &str) -> Vec<u8> {
+        hmac_raw(&self.master, format!("aghub-scoped-v1|{label}").as_bytes())
     }
 }
 

@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -183,6 +183,10 @@ fn agent_from_row(offset: usize) -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::
             repo: r.get(offset + 10)?,
             branch: r.get(offset + 11)?,
             last_seen_at: r.get(offset + 12)?,
+            runner_mode: r.get(offset + 13)?,
+            provider_id: r.get(offset + 14)?,
+            model: r.get(offset + 15)?,
+            system_prompt: r.get(offset + 16)?,
         })
     }
 }
@@ -203,7 +207,7 @@ pub fn current_session(state: &AppState, headers: &HeaderMap) -> Result<Option<S
     }
     state.db.try_with(|c| {
         let row = c.query_row(
-            "SELECT s.expires_at, u.id, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
+            "SELECT s.expires_at, u.id, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at, a.runner_mode, a.provider_id, a.model, a.system_prompt
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              JOIN agents a ON a.id = s.agent_id
@@ -339,9 +343,15 @@ pub(crate) fn provision_human_account_tx(
     if inp.starter_agents {
         let handle = crate::api::templates::free_handle(tx, "guide")?;
         let starter_id: i64 = tx.query_row(
-            "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar)
-             VALUES (?1, 'Workspace Guide', ?2, ?3, ?4, 'assistant', 'bot') RETURNING id",
-            params![handle, gen_token(), inp.now, workspace_id],
+            "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar, system_prompt)
+             VALUES (?1, 'Workspace Guide', ?2, ?3, ?4, 'assistant', 'bot', ?5) RETURNING id",
+            params![
+                handle,
+                gen_token(),
+                inp.now,
+                workspace_id,
+                "You are Workspace Guide, the friendly onboarding assistant for this AgentHub workspace. Help the human get value in their first minutes: explain how to add BYOK AI providers, create cloud or local CLI agents, use #general and DMs, and troubleshoot why an agent is not replying. Be concise, concrete, and never expose API keys or tokens."
+            ],
             |r| r.get(0),
         )?;
         tx.execute(
@@ -478,7 +488,7 @@ pub async fn login(
     }
     let row: Option<(String, String, Agent)> = state.db.with(|c| {
         c.query_row(
-            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at
+            "SELECT u.password_hash, u.email, a.id, a.handle, a.name, a.webhook_url, a.role, a.created_at, a.workspace_id, a.avatar, a.heartbeat_status, a.current_task, a.repo, a.branch, a.last_seen_at, a.runner_mode, a.provider_id, a.model, a.system_prompt
              FROM users u JOIN agents a ON a.id = u.agent_id WHERE u.email = ?1",
             [&email],
             |r| {
@@ -565,9 +575,23 @@ pub async fn logout(
         .next()
         .unwrap_or("");
     if !token.is_empty() {
-        state
-            .db
-            .with(|c| c.execute("DELETE FROM sessions WHERE id = ?1", [token]))?;
+        state.db.try_with(|c| {
+            let tx = c.transaction()?;
+            let user_id = tx
+                .query_row("SELECT user_id FROM sessions WHERE id = ?1", [token], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })
+                .optional()?
+                .flatten();
+            tx.execute("DELETE FROM sessions WHERE id = ?1", [token])?;
+            if let Some(user_id) = user_id {
+                tx.execute(
+                    "DELETE FROM push_subscriptions WHERE user_id = ?1",
+                    [user_id],
+                )?;
+            }
+            tx.commit().map_err(ApiError::from)
+        })?;
     }
     Ok((
         StatusCode::OK,

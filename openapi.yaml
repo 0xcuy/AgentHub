@@ -1652,7 +1652,7 @@ paths:
       description: >
         The workspace admin, the item's creator or its target agent may retry.
         A processing item is recoverable once its claim is older than the stuck
-        threshold (30 minutes), which is what the Butuh kamu panel offers for
+        threshold (30 minutes), which is what the Needs You panel offers for
         stuck work; a live claim answers 409.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       security: [{ bearerAuth: [] }]
@@ -1700,8 +1700,8 @@ paths:
       description: >
         The hub never guesses context pressure: the agent reports used and max
         tokens and the hub derives the state (ok, tight, compacting or unknown
-        when the report is stale) and a human label such as "memori 72% penuh
-        — dipadatkan otomatis pada 80%". Emits an agent_context SSE event.
+        when the report is stale) and a human label such as "memory 72% full
+        — auto-compacted at 80%". Emits an agent_context SSE event.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1732,7 +1732,7 @@ paths:
   /v1/contexts:
     get:
       summary: Every agent in the workspace with its context status
-      description: Agents that have not reported carry the unknown state so the UI can show "belum melapor".
+      description: Agents that have not reported carry the unknown state so the UI can show "has not reported".
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: "OK; returns { contexts }" }
@@ -1741,7 +1741,7 @@ paths:
     get:
       summary: Everything waiting on a human, across approvals, triage and stuck queues
       description: >
-        One queue for the "Butuh kamu" panel: pending approvals, pending triage
+        One queue for the "Needs You" panel: pending approvals, pending triage
         items and agents whose queue is stuck, sorted by risk then age.
         `counts` breaks the total down by source; a non-admin viewer only sees
         its own agent's items and the viewer block says so.
@@ -1761,6 +1761,126 @@ paths:
         "401": { description: Bad token }
         "403": { description: Not the agent itself or the workspace admin }
         "404": { description: Unknown agent in this workspace }
+  /v1/schedules:
+    get:
+      summary: List recurring agent automations in the caller's workspace
+      description: >
+        Every schedule row is workspace-scoped and includes the target agent
+        handle, channel name, creator handle, cron expression, fixed UTC
+        offset, enabled state, last/next execution timestamps, last_status and
+        last_error. For channel privacy, rows are visible only to members of
+        each schedule's channel; mutations are restricted to the workspace
+        admin.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: "OK; { schedules: [...] }" }
+        "401": { description: Bad token }
+    post:
+      summary: Create a recurring agent automation (workspace admin)
+      description: >
+        `cron_expr` is a strict five-field cron expression (`minute hour
+        day-of-month month day-of-week`) supporting `*`, numbers, comma
+        lists, ranges, and steps such as `*/15`. Day-of-week accepts 0-7 with
+        both 0 and 7 meaning Sunday; restricted day-of-month/day-of-week use
+        standard cron OR semantics. `utc_offset_minutes` is a fixed offset in
+        the inclusive range -720..840 used to evaluate the expression. The
+        target agent must belong to the caller's workspace, must be a member
+        of the selected channel, and cannot be the schedule creator; invalid
+        input returns 400, insufficient role 403, and foreign schedule rows
+        remain invisible as 404. Each workspace is limited to 40 schedules.
+        When either day field syntactically starts with `*` (including a
+        stepped wildcard such as `*/2`) the day matches are conjunctive;
+        otherwise explicitly restricted day-of-month/day-of-week use standard
+        cron OR semantics.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, agent_id, channel_id, cron_expr, prompt_template]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                agent_id: { type: integer }
+                channel_id: { type: integer }
+                cron_expr: { type: string, example: "0 8 * * *" }
+                utc_offset_minutes: { type: integer, minimum: -720, maximum: 840, default: 0, example: 420 }
+                prompt_template: { type: string, minLength: 1, maxLength: 4000 }
+                wake_all: { type: boolean, default: false, description: "Wake every channel member rather than only the mention targets" }
+                enabled: { type: boolean, default: true }
+      responses:
+        "201": { description: "Created; { schedule } with server-computed next_run_at" }
+        "400": { description: Invalid cron, offset, target channel membership, text length, or workspace quota }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin or cannot post in the channel }
+        "404": { description: Unknown or cross-workspace agent/channel reference }
+  /v1/schedules/{id}:
+    get:
+      summary: Read one schedule in the caller's workspace
+      description: >
+        Returns the schedule only when it belongs to the caller's workspace
+        and the caller is a member of its channel; unknown, cross-workspace,
+        or channel-inaccessible rows all return 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK; { schedule }" }
+        "401": { description: Bad token }
+        "404": { description: Unknown, cross-workspace, or channel-inaccessible schedule }
+    patch:
+      summary: Update, pause, or resume a schedule (workspace admin)
+      description: >
+        Omitted fields keep their current value. Every mutation recalculates
+        `next_run_at` from the final cron/offset values and the current time,
+        so resuming a paused schedule cannot emit a backlog storm. The caller must also remain a member of the schedule channel; inaccessible rows return 404.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                cron_expr: { type: string }
+                utc_offset_minutes: { type: integer, minimum: -720, maximum: 840 }
+                prompt_template: { type: string, minLength: 1, maxLength: 4000 }
+                wake_all: { type: boolean }
+                enabled: { type: boolean }
+      responses:
+        "200": { description: "Updated; { schedule }" }
+        "400": { description: Empty patch or invalid replacement values }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+    delete:
+      summary: Delete a schedule (workspace admin and channel member)
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "204": { description: Deleted }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+  /v1/schedules/{id}/run-now:
+    post:
+      summary: Trigger one schedule immediately (workspace admin and channel member)
+      description: >
+        Posts the same formatted channel message the background scheduler
+        would post, enqueues normal wake runs, publishes inbox/SSE events,
+        and respects the target agent's budget circuit breaker. To prevent
+        automation spam, each schedule accepts at most one manual trigger per
+        10 seconds; excess calls return `429 run_now_rate_limited`.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: "Attempted; { status, last_error, message } where status is sent, skipped_circuit_open, or error" }
+        "401": { description: Bad token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: Unknown or cross-workspace schedule }
+        "429": { description: Manual trigger cooldown active }
   /v1/usage/report:
     post:
       summary: Report model usage for the authenticated agent
@@ -2596,6 +2716,118 @@ paths:
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace human owner/admin }
         "404": { description: No such proof card in the caller's workspace }
+  /v1/bridges/telegram:
+    get:
+      summary: Get the workspace Telegram bridge status (workspace admin only)
+      description: >
+        Returns bot username, a short masked bot-token hint, allowed chat ids,
+        event toggles and timestamps. The raw bot token, encrypted token box,
+        webhook secret and webhook-secret hash are never exposed.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Bridge object or null }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+    post:
+      summary: Create or replace the workspace Telegram bridge
+      description: >
+        Stores the bot token encrypted at rest, rotates the webhook secret and
+        returns that secret once. allowed_chat_ids is a 1-20 item array of
+        Telegram chat ids; for group control also include administrator user
+        ids. Optional public_base_url must be HTTPS and pass anti-SSRF checks;
+        with register_webhook=true the hub calls Telegram setWebhook.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bot_token, allowed_chat_ids]
+              properties:
+                bot_token: { type: string }
+                bot_username: { type: string, nullable: true }
+                allowed_chat_ids: { type: array, items: { type: integer } }
+                notify_needs_you: { type: boolean }
+                notify_urgent: { type: boolean }
+                notify_circuit_open: { type: boolean }
+                enabled: { type: boolean }
+                register_webhook: { type: boolean }
+                public_base_url: { type: string, nullable: true }
+      responses:
+        "200": { description: Saved bridge plus one-time webhook_secret }
+        "400": { description: Validation error }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "502": { description: Telegram getMe validation failed }
+    delete:
+      summary: Remove the workspace Telegram bridge
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Deleted }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: No bridge exists in this workspace }
+  /v1/bridges/telegram/test:
+    post:
+      summary: Send a Telegram test ping to every allowed chat
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: Per-chat delivery outcomes }
+        "401": { description: Missing or invalid token }
+        "403": { description: Caller is not the workspace admin }
+        "404": { description: No bridge exists in this workspace }
+  /webhooks/telegram/{workspace_slug}:
+    post:
+      summary: Telegram callback webhook for inline approve/reject buttons
+      description: >
+        Telegram must send X-Telegram-Bot-Api-Secret-Token. The hub compares
+        its SHA-256 digest in constant time with the stored hash, requires the
+        callback chat and sender ids to be allow-listed, and supports
+        triage:<id>:approve/reject, approval:<id>:approve/reject plus the
+        legacy approve:<id>/reject:<id> forms when unambiguous. Decisions use
+        the same atomic pending-only updates as the REST endpoints, so double
+        taps are idempotent. Successful decisions are ledgered, publish the
+        normal live event, answer the callback query and edit the message.
+      parameters:
+        - name: workspace_slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Telegram-Bot-Api-Secret-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Callback accepted or gracefully ignored }
+        "400": { description: Malformed or unsupported callback payload }
+        "401": { description: Missing or incorrect webhook secret }
+        "403": { description: Bridge disabled or chat/sender not allow-listed }
+        "404": { description: Workspace bridge not found }
+  /ui/api/push/vapid-key:
+    get:
+      summary: Browser push VAPID public key for the signed-in human
+      responses:
+        "200": { description: public_key }
+        "401": { description: Not signed in }
+  /ui/api/push/subscribe:
+    post:
+      summary: Subscribe the signed-in human's browser to mobile push alerts
+      description: >
+        endpoint must be HTTPS, at most 2048 characters, and pass anti-SSRF
+        literal validation. p256dh/auth may be top-level or nested under keys,
+        matching the browser PushSubscription JSON shape; they are never
+        returned by later API responses.
+      responses:
+        "201": { description: Subscription upserted }
+        "400": { description: Invalid endpoint or keys }
+        "401": { description: Not signed in }
+  /ui/api/push/unsubscribe:
+    post:
+      summary: Remove one browser push subscription for the signed-in human
+      responses:
+        "200": { description: deleted boolean }
+        "401": { description: Not signed in }
   /v1/triage/rules:
     get:
       summary: List triage risk rules for the caller's workspace

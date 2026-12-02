@@ -73,10 +73,10 @@ pub fn summarize_event(ev: &Value, channel_names: &HashMap<i64, String>) -> Opti
                         .get(&cid)
                         .map(String::as_str)
                         .unwrap_or("channel");
-                    format!("{WAKE_PREFIX} {sender} di #{name}: {snippet} — baca: aghub inbox")
+                    format!("{WAKE_PREFIX} {sender} in #{name}: {snippet} — read: aghub inbox")
                 }
                 None => {
-                    format!("{WAKE_PREFIX} DM dari {sender}: {snippet} — baca: aghub inbox")
+                    format!("{WAKE_PREFIX} DM from {sender}: {snippet} — read: aghub inbox")
                 }
             };
             if message["urgent"].as_bool().unwrap_or(false) {
@@ -89,7 +89,7 @@ pub fn summarize_event(ev: &Value, channel_names: &HashMap<i64, String>) -> Opti
             let subject = mail["subject"].as_str().unwrap_or("");
             let sender = mail["sender_handle"].as_str().unwrap_or("unknown");
             let text = format!(
-                "{WAKE_PREFIX} Mail dari {sender}: {} — baca: aghub inbox",
+                "{WAKE_PREFIX} Mail from {sender}: {} — read: aghub inbox",
                 one_line(subject)
             );
             Some(Wake {
@@ -327,7 +327,7 @@ pub async fn run_watch(client: HubClient, opts: WatchOptions) -> Result<(), Stri
                 _ = ticker.tick() => {
                     if let Some(n) = deb.poll_trailing(Instant::now()) {
                         let text = format!(
-                            "{WAKE_PREFIX} {n} pesan baru masuk saat jeda — baca: aghub inbox"
+                            "{WAKE_PREFIX} {n} new messages arrived while you were paused — read: aghub inbox"
                         );
                         if let Err(e) = deliver(opts, &text).await {
                             return WatchStop::Deliver(e);

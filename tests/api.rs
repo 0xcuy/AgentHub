@@ -1536,7 +1536,7 @@ async fn outbox_retries_then_fails_and_survives_restart() {
     assert_eq!(status, StatusCode::CREATED);
 
     // attempt 1: fails, run stays queued with a future next_attempt_at
-    let attempted = aghub::outbox::process_due(&state.db, true).await;
+    let attempted = aghub::outbox::process_due(&state).await;
     assert_eq!(attempted.len(), 1, "one due run should be attempted");
     let (attempts, run_status): (i64, String) = state
         .db
@@ -1553,7 +1553,7 @@ async fn outbox_retries_then_fails_and_survives_restart() {
     );
 
     // a second pass must NOT retry before next_attempt_at (jittered backoff)
-    let attempted = aghub::outbox::process_due(&state.db, true).await;
+    let attempted = aghub::outbox::process_due(&state).await;
     assert!(attempted.is_empty(), "backoff must gate the retry");
 
     // simulate the wait by rewinding next_attempt_at, retry until failed
@@ -1562,7 +1562,7 @@ async fn outbox_retries_then_fails_and_survives_restart() {
             .db
             .with(|c| c.execute("UPDATE agent_runs SET next_attempt_at = '2000-01-01'", []))
             .unwrap();
-        let attempted = aghub::outbox::process_due(&state.db, true).await;
+        let attempted = aghub::outbox::process_due(&state).await;
         assert_eq!(attempted.len(), 1);
         let (attempts, run_status): (i64, String) = state
             .db
@@ -1661,7 +1661,7 @@ async fn outbox_manual_run_not_starved_by_undeliverable_runs() {
 
     // one dispatcher pass: only the webhook-backed runs may be attempted —
     // the DM-triggered run and the manual run, never the 100 dead rows
-    let attempted = aghub::outbox::process_due(&state.db, true).await;
+    let attempted = aghub::outbox::process_due(&state).await;
     assert_eq!(
         attempted.len(),
         2,
@@ -4770,7 +4770,7 @@ async fn dm_read_receipts_and_reactions_visible_to_sender() {
         "POST",
         &format!("/v1/dms/{a2}/messages"),
         Some(&t1),
-        Some(json!({ "body": "laporan sudah dikirim" })),
+        Some(json!({ "body": "report has been sent" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -6613,7 +6613,7 @@ async fn template_charter_arrives_in_the_new_agents_inbox() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
     let token = v["token"].as_str().unwrap().to_string();
-    assert!(v["charter"].as_str().unwrap().contains("Charter kamu"));
+    assert!(v["charter"].as_str().unwrap().contains("Your charter as"));
 
     let (status, inbox) = call(&router, "GET", "/v1/inbox", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK, "{inbox}");
@@ -6628,7 +6628,7 @@ async fn template_charter_arrives_in_the_new_agents_inbox() {
         items[0]["message"]["body"]
             .as_str()
             .unwrap()
-            .contains("Charter kamu"),
+            .contains("Your charter as"),
         "{inbox}"
     );
     assert!(items[0]["receipt_id"].is_i64(), "{inbox}");

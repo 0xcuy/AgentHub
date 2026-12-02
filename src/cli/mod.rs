@@ -247,7 +247,7 @@ fn cmd_config(rest: &[String]) -> i32 {
             match Config::save(&path, &cfg) {
                 Ok(()) => {
                     println!(
-                        "config tersimpan di {} (mode 600) — token tidak ditampilkan",
+                        "config saved to {} (mode 600) — token not displayed",
                         path.display()
                     );
                     0
@@ -267,7 +267,7 @@ fn cmd_config(rest: &[String]) -> i32 {
                     Ok(cfg) => {
                         println!("path : {}", p.display());
                         println!("url  : {}", cfg.url);
-                        println!("token: tersimpan (tidak ditampilkan)");
+                        println!("token: saved (not displayed)");
                         0
                     }
                     Err(e) => {
@@ -312,7 +312,7 @@ async fn say(rest: &[String]) -> Result<(), String> {
         println!("{}", pretty(&res));
     } else {
         println!(
-            "→ #{}: terkirim (message id {})",
+            "→ #{}: sent (message id {})",
             ch["name"].as_str().unwrap_or("?"),
             res["message"]["id"]
         );
@@ -341,7 +341,7 @@ async fn preview(rest: &[String]) -> Result<(), String> {
         println!("{}", pretty(&res));
     } else {
         println!(
-            "→ #{} [wake_mode={}]: {} akan dibangunkan, {} dilewati (TIDAK ada pesan/webhook nyata)",
+            "→ #{} [wake_mode={}]: {} would be woken, {} skipped (NO real messages/webhooks)",
             ch["name"].as_str().unwrap_or("?"),
             sim["wake_mode"].as_str().unwrap_or("?"),
             sim["would_wake_count"],
@@ -357,9 +357,11 @@ async fn preview(rest: &[String]) -> Result<(), String> {
                 "  [{mark}] @{} (webhook: {}): {}",
                 r["handle"].as_str().unwrap_or("?"),
                 if r["has_webhook"].as_bool().unwrap_or(false) {
-                    "ada"
+                    "yes"
+                } else if r["has_cloud_runner"].as_bool().unwrap_or(false) {
+                    "cloud"
                 } else {
-                    "tidak"
+                    "no"
                 },
                 r["reason"].as_str().unwrap_or("?"),
             );
@@ -391,7 +393,7 @@ async fn dm(rest: &[String]) -> Result<(), String> {
         println!("{}", pretty(&res));
     } else {
         println!(
-            "→ @{}: DM terkirim (message id {})",
+            "→ @{}: DM sent (message id {})",
             to["handle"].as_str().unwrap_or("?"),
             res["message"]["id"]
         );
@@ -414,7 +416,7 @@ async fn inbox(rest: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if items.is_empty() {
-        println!("inbox kosong");
+        println!("inbox empty");
         return Ok(());
     }
     for item in &items {
@@ -439,7 +441,7 @@ async fn inbox(rest: &[String]) -> Result<(), String> {
             watch::one_line(m["body"].as_str().unwrap_or("")),
         );
     }
-    println!("(* = belum dibaca — `aghub inbox-read --ids <msg ids>`)");
+    println!("(* = unread — `aghub inbox-read --ids <msg ids>`)");
     Ok(())
 }
 
@@ -461,7 +463,7 @@ async fn inbox_read(rest: &[String]) -> Result<(), String> {
     if as_json_flag(rest) {
         println!("{}", pretty(&res));
     } else {
-        println!("{} receipt ditandai dibaca", res["updated"]);
+        println!("{} receipts marked read", res["updated"]);
     }
     Ok(())
 }
@@ -486,7 +488,7 @@ async fn recall(rest: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if memories.is_empty() {
-        println!("tidak ada memory cocok untuk {query:?}");
+        println!("no memories match {query:?}");
         return Ok(());
     }
     for m in &memories {
@@ -501,7 +503,7 @@ async fn recall(rest: &[String]) -> Result<(), String> {
             })
             .unwrap_or_default();
         println!(
-            "[{}] {} (oleh @{}, {}) {}",
+            "[{}] {} (by @{}, {}) {}",
             m["kind"].as_str().unwrap_or("?"),
             m["content"].as_str().unwrap_or(""),
             m["agent_handle"].as_str().unwrap_or("?"),
@@ -555,7 +557,7 @@ async fn status(rest: &[String]) -> Result<(), String> {
                 .unwrap_or_default()
         );
     }
-    println!("inbox    : {unread} belum dibaca");
+    println!("inbox    : {unread} unread");
     let names: Vec<String> = channels
         .iter()
         .filter_map(|c| c["name"].as_str().map(|n| format!("#{n}")))
@@ -608,19 +610,19 @@ async fn lock_cmd(rest: &[String]) -> Result<(), String> {
             let lock = &v["lock"];
             if v["refreshed"].as_bool().unwrap_or(false) {
                 println!(
-                    "lease diperpanjang: lock {} pada {}:{} — sisa {}s (pemegang: saya)",
+                    "lease renewed: lock {} on {}:{} — {}s left (holder: me)",
                     lock["id"], lock["repo"], lock["path_pattern"], lock["remaining_secs"]
                 );
             } else {
                 println!(
-                    "lock {} aktif: {}:{} — {} detik ke depan",
+                    "lock {} active: {}:{} — {} seconds remaining",
                     lock["id"], lock["repo"], lock["path_pattern"], lock["remaining_secs"]
                 );
             }
             Ok(())
         }
         Err(e) if e.status == Some(409) => Err(format!(
-            "BENTROK: {e} (lihat `aghub locks` untuk daftar lock aktif)"
+            "CONFLICT: {e} (see `aghub locks` for the list of active locks)"
         )),
         Err(e) => Err(e.to_string()),
     }
@@ -639,7 +641,7 @@ async fn unlock_cmd(rest: &[String]) -> Result<(), String> {
     if as_json_flag(rest) {
         println!("{}", pretty(&res));
     } else {
-        println!("lock {} dilepas", res["released"]);
+        println!("lock {} released", res["released"]);
     }
     Ok(())
 }
@@ -652,12 +654,12 @@ async fn locks_cmd(rest: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if locks.is_empty() {
-        println!("tidak ada lock aktif di workspace ini");
+        println!("no active locks in this workspace");
         return Ok(());
     }
     for l in &locks {
         println!(
-            "{:<6} {:<24} {:<40} oleh @{:<14} sisa {:>5}s{}",
+            "{:<6} {:<24} {:<40} by @{:<14} {:>5}s left{}",
             l["id"],
             l["repo"].as_str().unwrap_or("?"),
             l["path_pattern"].as_str().unwrap_or("?"),
@@ -722,12 +724,12 @@ async fn task_cmd(rest: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             if tasks.is_empty() {
-                println!("queue kosong");
+                println!("queue empty");
                 return Ok(());
             }
             for t in &tasks {
                 println!(
-                    "{:<6} [{:<7}] {:<40} oleh @{:<14} → {}{}",
+                    "{:<6} [{:<7}] {:<40} by @{:<14} → {}{}",
                     t["id"],
                     t["status"].as_str().unwrap_or("?"),
                     watch::one_line(t["title"].as_str().unwrap_or("")),
@@ -756,14 +758,14 @@ async fn task_cmd(rest: &[String]) -> Result<(), String> {
                         println!("{}", pretty(&v));
                     } else {
                         println!(
-                            "task {} DIKLAIM oleh saya — kerjakan sekarang, lalu `aghub task complete {}`",
+                            "task {} CLAIMED by me — work on it now, then `aghub task complete {}`",
                             v["task"]["id"], v["task"]["id"]
                         );
                     }
                     Ok(())
                 }
                 Err(e) if e.status == Some(409) => Err(format!(
-                    "KEHILANGAN RACE: {e} (cari task lain via `aghub task list --status open`)"
+                    "RACE LOST: {e} (find another task via `aghub task list --status open`)"
                 )),
                 Err(e) => Err(e.to_string()),
             }
@@ -780,7 +782,7 @@ async fn task_cmd(rest: &[String]) -> Result<(), String> {
             if as_json_flag(args) {
                 println!("{}", pretty(&res));
             } else {
-                println!("task {} selesai [done]", res["task"]["id"]);
+                println!("task {} finished [done]", res["task"]["id"]);
             }
             Ok(())
         }
@@ -845,12 +847,12 @@ async fn approval_cmd(rest: &[String]) -> Result<(), String> {
             }
             let approvals = res["approvals"].as_array().cloned().unwrap_or_default();
             if approvals.is_empty() {
-                println!("tidak ada approval request");
+                println!("no approval requests");
                 return Ok(());
             }
             for a in &approvals {
                 println!(
-                    "{:<6} [{:<8}] {:<30} oleh @{:<14} risk {}{}",
+                    "{:<6} [{:<8}] {:<30} by @{:<14} risk {}{}",
                     a["id"],
                     a["status"].as_str().unwrap_or("?"),
                     watch::one_line(a["action"].as_str().unwrap_or("")),
@@ -883,11 +885,11 @@ async fn approval_cmd(rest: &[String]) -> Result<(), String> {
                 );
                 if let Some(d) = a["decided_by_handle"].as_str() {
                     println!(
-                        "diputuskan oleh @{d} pada {}",
+                        "decided by @{d} at {}",
                         a["decided_at"].as_str().unwrap_or("?")
                     );
                 } else {
-                    println!("belum diputuskan — tunggu admin workspace");
+                    println!("not decided yet — waiting for the workspace admin");
                 }
             }
             Ok(())
@@ -964,7 +966,7 @@ async fn heartbeat_cmd(rest: &[String]) -> Result<(), String> {
         println!("{}", pretty(&res));
     } else {
         println!(
-            "status    : {} (ditandai offline setelah {}s tanpa heartbeat)",
+            "status    : {} (marked offline after {}s without a heartbeat)",
             res["status"], res["offline_after_secs"]
         );
     }
@@ -1024,11 +1026,11 @@ fn cmd_mcp_config(rest: &[String]) -> i32 {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "~/.config/aghub/config.json".to_string());
     let note = format!(
-        "\n# aghub MCP membaca URL+token dari {cfg_path} (aghub config set) —\n# token TIDAK perlu ditulis di config client di bawah.\n"
+        "\n# aghub MCP reads URL+token from {cfg_path} (aghub config set) —\n# the token does NOT need to be written into the client config below.\n"
     );
     match target {
         "gemini" => println!(
-            "# ~/.gemini/settings.json — gabungkan blok mcpServers berikut:{}\n{}",
+            "# ~/.gemini/settings.json — merge in the following mcpServers block:{}\n{}",
             note,
             pretty(&serde_json::json!({
                 "mcpServers": {
@@ -1037,11 +1039,11 @@ fn cmd_mcp_config(rest: &[String]) -> i32 {
             }))
         ),
         "vibe" => println!(
-            "# jalankan sekali (stdio MCP, config user):{}\nvibe mcp add --transport stdio --command {exe} --arg mcp aghub",
+            "# run once (stdio MCP, user config):{}\nvibe mcp add --transport stdio --command {exe} --arg mcp aghub",
             note
         ),
         "claude" | "claude-code" => println!(
-            "# jalankan sekali (project .mcp.json / user scope):\n#   claude mcp add aghub -- {exe} mcp\n# atau .mcp.json:{}\n{}",
+            "# run once (project .mcp.json / user scope):\n#   claude mcp add aghub -- {exe} mcp\n# or .mcp.json:{}\n{}",
             note,
             pretty(&serde_json::json!({
                 "mcpServers": {
@@ -1059,7 +1061,7 @@ fn cmd_mcp_config(rest: &[String]) -> i32 {
         ),
         other => {
             eprintln!(
-                "unknown target: {other} (pilih: gemini | vibe | claude | claude-code | codex | generic)"
+                "unknown target: {other} (choose: gemini | vibe | claude | claude-code | codex | generic)"
             );
             return 1;
         }

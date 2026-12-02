@@ -373,9 +373,9 @@
   }
 
   const SOURCE_LABELS = {
-    approval: 'Persetujuan',
+    approval: 'Approvals',
     triage: 'Triage',
-    queue_stuck: 'Antrean macet',
+    queue_stuck: 'Queue stuck',
   };
 
   function sourceLabel(source) {
@@ -435,7 +435,7 @@
 
     if (item.policy) {
       const why = el('p', 'faint');
-      why.textContent = `Di-gate oleh policy: ${item.policy}`;
+      why.textContent = `Gated by policy: ${item.policy}`;
       card.appendChild(why);
     }
 
@@ -485,10 +485,10 @@
     const counts = needs?.counts || {};
     const total = needs?.total ?? items.length;
     const parts = [];
-    if (counts.approvals) parts.push(`${counts.approvals} persetujuan`);
+    if (counts.approvals) parts.push(`${counts.approvals} approvals`);
     if (counts.triage) parts.push(`${counts.triage} triage`);
-    if (counts.stuck) parts.push(`${counts.stuck} antrean macet`);
-    const sec = section('Semua yang menunggu kamu', `${total} menunggu${parts.length ? ` · ${parts.join(' · ')}` : ''}`);
+    if (counts.stuck) parts.push(`${counts.stuck} stuck in queue`);
+    const sec = section('Everything waiting on you', `${total} waiting${parts.length ? ` · ${parts.join(' · ')}` : ''}`);
     if (!items.length) {
       const empty = el('div', 'triage-empty');
       empty.append(el('b', null, 'Nothing needs you right now'));

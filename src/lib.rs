@@ -1,5 +1,6 @@
 pub mod api;
 pub mod cli;
+pub mod cloud_runner;
 pub mod command_safety;
 pub mod db;
 pub mod embeddings;
@@ -10,6 +11,7 @@ pub mod memory_file;
 pub mod models;
 pub mod outbox;
 pub mod ratelimit;
+pub mod scheduler;
 pub mod state;
 pub mod triggers;
 pub mod ui;

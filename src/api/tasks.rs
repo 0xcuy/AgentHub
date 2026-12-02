@@ -249,6 +249,49 @@ fn publish_approval(state: &AppState, approval: &Approval, decided: bool) {
     state.events.publish(ev);
 }
 
+/// Atomically decide a pending approval inside an existing transaction.
+/// Returns `None` when the row is missing, belongs to another workspace, or
+/// has already been decided; callers decide whether that means 404 or 409.
+pub(crate) fn decide_approval_conn(
+    c: &rusqlite::Connection,
+    ledger_key: &crate::api::ledger::LedgerKey,
+    workspace_id: i64,
+    id: i64,
+    actor_agent_id: i64,
+    decision: &str,
+    note: Option<&str>,
+) -> Result<Option<Approval>, ApiError> {
+    let changed = c.execute(
+        "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3, decision_note = ?4
+         WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
+        params![decision, actor_agent_id, now_iso(), note, id, workspace_id],
+    )?;
+    if changed != 1 {
+        return Ok(None);
+    }
+    let approval = c.query_row(
+        &format!(
+            "SELECT {APPROVAL_COLS} FROM approvals v
+             JOIN agents a1 ON a1.id = v.agent_id
+             LEFT JOIN agents a2 ON a2.id = v.decided_by
+             WHERE v.id = ?1 AND v.workspace_id = ?2"
+        ),
+        params![id, workspace_id],
+        map_approval_row,
+    )?;
+    super::ledger::append_ledger_event_conn(
+        c,
+        ledger_key,
+        approval.workspace_id,
+        "approval.decided",
+        Some(actor_agent_id),
+        Some("approval"),
+        Some(&approval.id.to_string()),
+        serde_json::to_value(&approval).unwrap_or_default(),
+    )?;
+    Ok(Some(approval))
+}
+
 /// POST /v1/tasks — create a task in the caller's workspace.
 pub async fn create(
     State(state): State<AppState>,
@@ -550,6 +593,7 @@ pub async fn create_approval(
     // Personal (opt-in) alert for the human decision-maker; best-effort —
     // it never affects the approval row or the shared forwarder.
     super::notify::notify_approval(&state, &approval);
+    super::bridges::dispatch_approval_needed(&state, &approval);
     Ok((
         axum::http::StatusCode::CREATED,
         Json(serde_json::json!({ "approval": approval })),
@@ -647,40 +691,20 @@ pub async fn decide(
             "only the workspace admin (the human owner's agent) can approve or reject",
         ));
     }
-    let now = now_iso();
     let note = opt_trim(&input.note, "note", MAX_NOTE_CHARS)?;
     let decided = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let changed = tx.execute(
-            "UPDATE approvals SET status = ?1, decided_by = ?2, decided_at = ?3, decision_note = ?4
-             WHERE id = ?5 AND workspace_id = ?6 AND status = 'pending'",
-            params![input.decision, agent.id, now, note, id, agent.workspace_id],
-        )?;
-        if changed != 1 {
-            return Ok(None);
-        }
-        let approval = tx.query_row(
-            &format!(
-                "SELECT {APPROVAL_COLS} FROM approvals v
-                 JOIN agents a1 ON a1.id = v.agent_id
-                 LEFT JOIN agents a2 ON a2.id = v.decided_by
-                 WHERE v.id = ?1 AND v.workspace_id = ?2"
-            ),
-            params![id, agent.workspace_id],
-            map_approval_row,
-        )?;
-        super::ledger::append_ledger_event_conn(
+        let approval = decide_approval_conn(
             &tx,
             &state.ledger_key,
-            approval.workspace_id,
-            "approval.decided",
-            Some(agent.id),
-            Some("approval"),
-            Some(&approval.id.to_string()),
-            serde_json::to_value(&approval).unwrap_or_default(),
+            agent.workspace_id,
+            id,
+            agent.id,
+            &input.decision,
+            note.as_deref(),
         )?;
         tx.commit()?;
-        Ok(Some(approval))
+        Ok(approval)
     })?;
     if let Some(approval) = decided {
         publish_approval(&state, &approval, true);

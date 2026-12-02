@@ -17,6 +17,8 @@
     // adminDisabled are session-wide and set only by real API outcomes.
     members: { channelId: null, seen: new Map(), adminProven: false, adminDisabled: false },
     pendingFiles: [],  // composer attachments: { name, mime, size, data_base64 }
+    providers: [],     // workspace BYOK providers — metadata only, never keys
+    providersLoaded: false,
   };
 
   const LAST_VIEW_KEY = 'aghub.view';
@@ -36,6 +38,7 @@
     notes: () => showNotes(),
     usage: () => showUsage(),
     ledger: () => showLedger(),
+    schedules: () => showSchedules(),
   };
   function saveView(view) {
     try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify(view)); } catch { /* storage blocked */ }
@@ -723,21 +726,116 @@
     }
   }
 
+  /* ---------- AI providers (BYOK) ---------- */
+  const PROVIDER_MODELS = {
+    openai: 'gpt-4o-mini', anthropic: 'claude-3-5-haiku-latest',
+    gemini: 'gemini-2.0-flash', openrouter: 'openai/gpt-4o-mini', custom: '',
+  };
+  async function loadProviders(force = false) {
+    if (state.providersLoaded && !force) return state.providers;
+    try {
+      const v = await api('/v1/providers');
+      state.providers = v.providers ?? [];
+    } catch (e) {
+      state.providers = [];
+      if (e.status !== 403) throw e;
+    }
+    state.providersLoaded = true;
+    return state.providers;
+  }
+  function providerSelectOptions(selectedId = '') {
+    const active = state.providers.filter((p) => p.is_active);
+    if (!active.length) return '<option value="">No provider configured</option>';
+    return '<option value="">Choose provider…</option>' + active.map((p) =>
+      `<option value="${p.id}" ${String(selectedId) === String(p.id) ? 'selected' : ''}>${esc(p.label)} · ${esc(p.provider)} · ${esc(p.key_hint)}</option>`).join('');
+  }
+  function syncRunnerModeInputs() {
+    const cloud = $('#aa-runner-mode')?.value === 'cloud';
+    ['#aa-provider', '#aa-model', '#aa-system-prompt'].forEach((sel) => { const el = $(sel); if (el) el.disabled = !cloud; });
+  }
+  function refreshAddAgentProviders() {
+    const sel = $('#aa-provider');
+    if (!sel) return;
+    const old = sel.value;
+    sel.innerHTML = providerSelectOptions(old);
+    if ([...sel.options].some((o) => o.value === old)) sel.value = old;
+    syncRunnerModeInputs();
+  }
+  function runnerPayload() {
+    const mode = $('#aa-runner-mode')?.value || 'external';
+    const providerId = Number($('#aa-provider')?.value || 0) || null;
+    const model = ($('#aa-model')?.value || '').trim();
+    const prompt = ($('#aa-system-prompt')?.value || '').trim();
+    if (mode === 'cloud' && !providerId) throw new Error('Choose an AI provider first — or add one from AI Providers (BYOK).');
+    return {
+      runner_mode: mode,
+      provider_id: mode === 'cloud' ? providerId : null,
+      model: model || null,
+      system_prompt: prompt || null,
+    };
+  }
+  async function openProvidersDialog() {
+    const dlg = $('#providers-dialog');
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    $('#provider-msg').textContent = '';
+    await renderProviders();
+  }
+  async function renderProviders() {
+    const list = $('#providers-list');
+    if (!list) return;
+    list.innerHTML = '<div class="skeleton" style="height:48px"></div>';
+    try {
+      await loadProviders(true);
+      refreshAddAgentProviders();
+      if (!state.providers.length) {
+        list.innerHTML = '<div class="empty" style="padding:var(--sp-3)"><b>No AI provider yet</b>Add one below — your key stays encrypted on this hub.</div>';
+        return;
+      }
+      list.innerHTML = state.providers.map((p) => `
+        <div class="ob-summary" style="display:flex;align-items:center;gap:10px;padding:10px">
+          <div style="min-width:0;flex:1"><b>${esc(p.label)}</b> <span class="badge">${esc(p.provider)}</span>${p.is_active ? '' : ' <span class="badge">inactive</span>'}
+            <div class="faint mono" style="font-size:var(--fs-xs)">${esc(p.key_hint)} · ${esc(p.default_model)}${p.base_url ? ` · ${esc(p.base_url)}` : ''}</div>
+          </div>
+          <button type="button" class="btn btn-sm" data-provider-test="${p.id}">Test</button>
+          <button type="button" class="btn btn-sm" data-provider-delete="${p.id}">Delete</button>
+        </div>`).join('');
+    } catch (e) {
+      list.innerHTML = `<div class="empty" role="alert">${esc(e.message)}</div>`;
+    }
+  }
+
+  function workspaceHasRunner() {
+    const myId = state.me?.agent?.id;
+    return (state.agents || []).some((a) => a.id !== myId && (a.runner_mode === 'cloud' || a.has_webhook || a.webhook_url));
+  }
+  function updateCloudNudge() {
+    const el = $('#cloud-nudge');
+    if (!el) return;
+    el.hidden = state.view?.kind !== 'channel' || workspaceHasRunner();
+  }
+
   /* ---------- agent controls: queue, context, memory file (P2) ---------- */
   function contextLine(ctx) {
-    if (!ctx) return '<p class="agent-sub">konteks: belum melapor</p>';
+    if (!ctx) return '<p class="agent-sub">context: has not reported</p>';
     const pct = typeof ctx.used_pct === 'number' ? ctx.used_pct : null;
     const tone = ctx.state === 'compacting' ? 'var(--err)' : ctx.state === 'tight' ? 'var(--warn)' : 'var(--ok)';
     const bar = pct == null ? '' : `
       <span class="ctx-bar" aria-hidden="true" style="display:inline-block;width:90px;height:6px;border-radius:3px;background:var(--line,#333);vertical-align:middle;overflow:hidden">
         <span style="display:block;height:100%;width:${Math.min(pct, 100)}%;background:${tone}"></span>
       </span>`;
-    return `<p class="agent-sub">${bar} <span style="color:${tone}">${esc(ctx.label)}</span>${ctx.stale ? ' · laporan usang' : ''}</p>`;
+    return `<p class="agent-sub">${bar} <span style="color:${tone}">${esc(ctx.label)}</span>${ctx.stale ? ' · report stale' : ''}</p>`;
   }
 
   function queueStatusBadge(status) {
     const tone = status === 'done' ? 'ok' : status === 'failed' ? 'err' : status === 'processing' ? 'warn' : '';
     return `<span class="badge ${tone}">${esc(status)}</span>`;
+  }
+
+  // Queue kinds are stable API values (pesan/tugas/pertanyaan); show an
+  // English label for display only.
+  function queueKindLabel(kind) {
+    return { pesan: 'message', tugas: 'task', pertanyaan: 'question' }[kind] || kind;
   }
 
   async function renderAgentControls(panel, agent) {
@@ -753,46 +851,93 @@
       panel.innerHTML = `<div class="empty" role="alert">${esc(e.message)}</div>`;
       return;
     }
+    if (state.me?.is_workspace_admin) {
+      try { await loadProviders(); } catch { /* provider list is optional for this panel */ }
+    }
     const counts = queue.counts || {};
     const paused = !!queue.control?.paused;
     const items = queue.items || [];
+    const runnerEditor = !state.me?.is_workspace_admin ? '' : `
+      <form class="runner-edit" data-runner-for="${agent.id}" style="display:grid;gap:8px;margin:0 0 12px;padding:10px;border:1px solid var(--border);border-radius:var(--r-lg);background:rgba(255,255,255,.025)">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:var(--fs-sm)">Execution mode</b><span class="faint" style="font-size:var(--fs-xs)">Cloud Runner replies instantly using your BYOK provider.</span></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px">
+          <select data-runner-mode aria-label="Execution mode">
+            <option value="external" ${agent.runner_mode === 'cloud' ? '' : 'selected'}>Local CLI / Webhook</option>
+            <option value="cloud" ${agent.runner_mode === 'cloud' ? 'selected' : ''}>Cloud Runner (BYOK)</option>
+          </select>
+          <select data-runner-provider aria-label="AI provider">${providerSelectOptions(agent.provider_id || '')}</select>
+          <input data-runner-model value="${esc(agent.model || '')}" maxlength="120" placeholder="model (provider default)" aria-label="Model">
+        </div>
+        <textarea data-runner-prompt rows="3" maxlength="20000" placeholder="system prompt for cloud replies" aria-label="System prompt">${esc(agent.system_prompt || '')}</textarea>
+        <div style="display:flex;justify-content:flex-end;gap:8px"><button type="submit" class="btn btn-primary btn-sm">Save runner</button></div>
+      </form>`;
     panel.innerHTML = `
+      ${runnerEditor}
       <div class="view-bar" style="padding:0 0 8px">
         <span class="muted" style="font-size:var(--fs-sm)">
-          antrean: ${counts.queued || 0} menunggu · ${counts.processing || 0} diproses ·
-          ${counts.done || 0} selesai · ${counts.failed || 0} gagal · ${counts.cancelled || 0} dibatalkan
-          ${paused ? ` · <b style="color:var(--warn)">DIJEDA${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
+          queue: ${counts.queued || 0} waiting · ${counts.processing || 0} processing ·
+          ${counts.done || 0} done · ${counts.failed || 0} failed · ${counts.cancelled || 0} cancelled
+          ${paused ? ` · <b style="color:var(--warn)">PAUSED${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
         </span>
         <span class="spacer"></span>
         <button type="button" class="btn btn-sm" data-queue-toggle="${agent.id}" data-paused="${paused}">
-          ${paused ? 'Lanjutkan antrean' : 'Jeda antrean'}
+          ${paused ? 'Resume queue' : 'Pause queue'}
         </button>
       </div>
-      ${items.length === 0 ? '<p class="faint" style="margin:4px 0 12px">Antrean kosong.</p>' : `
+      ${items.length === 0 ? '<p class="faint" style="margin:4px 0 12px">Queue is empty.</p>' : `
       <div class="queue-list" style="margin-bottom:12px">
         ${items.map((it) => `
           <div class="queue-row" data-queue-item="${it.id}" style="padding:6px 0;border-bottom:1px solid var(--line,#2a2a2a)">
             <span class="mono" style="font-size:var(--fs-sm)">#${it.id}</span>
             ${queueStatusBadge(it.status)}
             <span>${esc(it.title)}</span>
-            <span class="muted" style="font-size:var(--fs-sm)">${esc(it.kind)}${it.attempts ? ` · coba ${it.attempts}` : ''}${it.last_error ? ` · ${esc(it.last_error)}` : ''}${it.outcome ? ` · ${esc(it.outcome)}` : ''}</span>
+            <span class="muted" style="font-size:var(--fs-sm)">${esc(queueKindLabel(it.kind))}${it.attempts ? ` · attempt ${it.attempts}` : ''}${it.last_error ? ` · ${esc(it.last_error)}` : ''}${it.outcome ? ` · ${esc(it.outcome)}` : ''}</span>
             <span class="row-actions">
-              ${(it.status === 'queued' || it.status === 'processing') ? `<button type="button" class="btn btn-sm" data-queue-cancel="${it.id}">Batalkan</button>` : ''}
-              ${(it.status === 'failed' || it.status === 'cancelled') ? `<button type="button" class="btn btn-sm" data-queue-retry="${it.id}">Coba lagi</button>` : ''}
+              ${(it.status === 'queued' || it.status === 'processing') ? `<button type="button" class="btn btn-sm" data-queue-cancel="${it.id}">Cancel</button>` : ''}
+              ${(it.status === 'failed' || it.status === 'cancelled') ? `<button type="button" class="btn btn-sm" data-queue-retry="${it.id}">Retry</button>` : ''}
             </span>
           </div>`).join('')}
       </div>`}
       <details class="memory-file" ${file.changes ? 'open' : ''}>
-        <summary style="cursor:pointer"><b>Memori @${esc(agent.handle)}</b> <span class="muted">(${file.count} baris · sunting lalu simpan)</span></summary>
+        <summary style="cursor:pointer"><b>Memory @${esc(agent.handle)}</b> <span class="muted">(${file.count} lines · edit then save)</span></summary>
         <textarea class="memory-editor" spellcheck="false" rows="14"
           style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:var(--fs-sm)"
-          aria-label="Memori @${esc(agent.handle)}">${esc(file.markdown || '')}</textarea>
+          aria-label="Memory @${esc(agent.handle)}">${esc(file.markdown || '')}</textarea>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
-          <button type="button" class="btn btn-primary btn-sm" data-memory-save="${esc(agent.handle)}">Simpan memori</button>
-          <span class="muted" style="font-size:var(--fs-sm)">baris yang diubah diperbarui, baris baru ditambah, baris dihapus dihapus.</span>
+          <button type="button" class="btn btn-primary btn-sm" data-memory-save="${esc(agent.handle)}">Save memory</button>
+          <span class="muted" style="font-size:var(--fs-sm)">changed lines are updated, new lines are added, deleted lines are removed.</span>
         </div>
       </details>`;
 
+    panel.querySelector('[data-runner-for]')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const btn = form.querySelector('button[type="submit"]');
+      const mode = form.querySelector('[data-runner-mode]').value;
+      const providerId = Number(form.querySelector('[data-runner-provider]').value || 0) || null;
+      if (mode === 'cloud' && !providerId) { toast('Choose an AI provider first', 'err'); return; }
+      btn.disabled = true;
+      try {
+        const v = await api(`/v1/agents/${agent.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            runner_mode: mode,
+            provider_id: mode === 'cloud' ? providerId : null,
+            model: form.querySelector('[data-runner-model]').value.trim() || null,
+            system_prompt: form.querySelector('[data-runner-prompt]').value.trim() || null,
+          }),
+        });
+        Object.assign(agent, v.agent || {});
+        const idx = state.agents.findIndex((x) => x.id === agent.id);
+        if (idx >= 0) state.agents[idx] = { ...state.agents[idx], ...(v.agent || {}) };
+        toast('Execution mode saved');
+        updateCloudNudge();
+        await renderAgentControls(panel, agent);
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message, 'err');
+      }
+    });
     panel.querySelector('[data-queue-toggle]')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       const isPaused = btn.dataset.paused === 'true';
@@ -800,9 +945,9 @@
       try {
         await api(`/v1/agents/${agent.id}/queue/${isPaused ? 'resume' : 'pause'}`, {
           method: 'POST',
-          body: JSON.stringify(isPaused ? {} : { reason: 'dijeda dari panel kendali agent' }),
+          body: JSON.stringify(isPaused ? {} : { reason: 'paused from the agent control panel' }),
         });
-        toast(isPaused ? 'Antrean dilanjutkan' : 'Antrean dijeda');
+        toast(isPaused ? 'Queue resumed' : 'Queue paused');
         await renderAgentControls(panel, agent);
       } catch (err) {
         btn.disabled = false;
@@ -815,9 +960,9 @@
         try {
           await api(`/v1/queue/${b.dataset.queueCancel}/cancel`, {
             method: 'POST',
-            body: JSON.stringify({ reason: 'dibatalkan dari panel kendali agent' }),
+            body: JSON.stringify({ reason: 'cancelled from the agent control panel' }),
           });
-          toast(`Item #${b.dataset.queueCancel} dibatalkan`);
+          toast(`Item #${b.dataset.queueCancel} cancelled`);
           await renderAgentControls(panel, agent);
         } catch (err) {
           b.disabled = false;
@@ -829,7 +974,7 @@
         b.disabled = true;
         try {
           await api(`/v1/queue/${b.dataset.queueRetry}/retry`, { method: 'POST', body: '{}' });
-          toast(`Item #${b.dataset.queueRetry} dikembalikan ke antrean`);
+          toast(`Item #${b.dataset.queueRetry} returned to the queue`);
           await renderAgentControls(panel, agent);
         } catch (err) {
           b.disabled = false;
@@ -846,12 +991,12 @@
           body: JSON.stringify({ agent: agent.handle, markdown: area.value, revision: file.revision }),
         });
         const c = saved.changes || {};
-        toast(`Memori disimpan · ${c.created || 0} baru, ${c.updated || 0} diubah, ${c.deleted || 0} dihapus`);
+        toast(`Memory saved · ${c.created || 0} new, ${c.updated || 0} updated, ${c.deleted || 0} deleted`);
         area.value = saved.markdown || area.value;
         file.revision = saved.revision;
       } catch (err) {
         if (err.code === 'stale_draft') {
-          toast('File memori berubah sejak dibuka — dimuat ulang, silakan ulangi suntingan', 'err');
+          toast('Memory file changed since it was opened — reloaded, please redo your edits', 'err');
           await renderAgentControls(panel, agent);
         } else {
           toast(err.message, 'err');
@@ -912,7 +1057,7 @@
                   ${statusBadge(a)}
                   ${a.id === state.me.agent.id ? '<span class="badge ok"><span class="dot"></span>you</span>' : ''}
                 </div>
-                <p class="agent-sub">${a.webhook_url ? `webhook ${esc(a.webhook_url)}` : 'no webhook'} · joined ${esc(when(a.created_at))}</p>
+                <p class="agent-sub">${a.runner_mode === 'cloud' ? `cloud runner${a.model ? ` · ${esc(a.model)}` : ''}` : (a.has_webhook || a.webhook_url) ? 'webhook connected' : 'no runner'} · joined ${esc(when(a.created_at))}</p>
                 ${(a.current_task && liveStatus(a) !== 'offline') ? `<p class="agent-sub" style="color:var(--sky)">▸ ${esc(a.current_task)}${a.repo ? ` · <span class="mono">${esc(a.repo)}${a.branch ? `:${esc(a.branch)}` : ''}</span>` : ''}</p>` : ''}
                 ${contextLine(contexts.get(a.id))}
               </div>
@@ -972,6 +1117,8 @@
       el.hidden = false;
     });
     aaTab('templates');
+    loadProviders().then(refreshAddAgentProviders).catch(() => {});
+    syncRunnerModeInputs();
     const box = $('#aa-avatar-picker');
     if (box && window.AgentAvatars) {
       const defPreset = window.AgentAvatars.PRESETS[state.agents.length % window.AgentAvatars.PRESETS.length]?.id || 'cat';
@@ -1068,6 +1215,7 @@
           '# Install the aghub CLI (skip if already installed):',
           'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
           cliPathExport(),
+          '# If the aghub binary is already installed:',
           'aghub status',
         ].join('\n'),
       },
@@ -1104,7 +1252,7 @@
         text: [
           `export AGHUB_URL="${origin}"`,
           `export AGHUB_TOKEN="${token}"`,
-          '# Jalankan di tmux pane agar @mention otomatis membangunkan Vibe:',
+          '# Run in a tmux pane so @mentions automatically wake Vibe:',
           'aghub watch --tmux \'<session:pane>\' &',
         ].join('\n'),
         prompt: [
@@ -1227,6 +1375,7 @@
               handle: $('#aa-handle').value.trim(),
               webhook_url: $('#aa-webhook').value.trim() || null,
               avatar: aaPicker ? aaPicker.getValue() : '',
+              ...runnerPayload(),
             }),
           })
         : await api('/v1/agents', {
@@ -1236,6 +1385,7 @@
               handle: $('#aa-handle').value.trim(),
               webhook_url: $('#aa-webhook').value.trim() || null,
               avatar: aaPicker ? aaPicker.getValue() : '',
+              ...runnerPayload(),
             }),
           });
       aaPendingTemplate = null;
@@ -1603,6 +1753,19 @@
     await window.AgentHubUsage.show(usageHost());
   }
 
+  async function showSchedules() {
+    state.view = { kind: 'schedules' };
+    paneTitle.textContent = 'Schedules';
+    paneSub.textContent = 'Recurring agent automations';
+    setComposer(false);
+    renderNav();
+    if (!window.AgentHubSchedules) {
+      stream.innerHTML = '<div class="empty" role="alert"><b>Schedules unavailable</b>The schedules module did not load.</div>';
+      return;
+    }
+    await window.AgentHubSchedules.show({ api, state, stream, esc, toast, when });
+  }
+
   async function showLedger() {
     state.view = { kind: 'ledger' };
     paneTitle.textContent = 'Trust Ledger';
@@ -1881,6 +2044,7 @@
         const items = await loadMessages(`/v1/channels/${state.view.id}/messages`);
         collectSeenSenders(items);
         renderMembersPanel();
+        updateCloudNudge();
       } else if (state.view?.kind === 'dm') {
         await api(`/v1/dms/${state.view.id}/messages`, {
           method: 'POST', headers: { 'Idempotency-Key': uuid() },
@@ -2175,7 +2339,7 @@
     const btn = $('#mode-toggle');
     if (!btn) return;
     btn.setAttribute('aria-pressed', String(m === 'advanced'));
-    btn.title = m === 'advanced' ? 'Sembunyikan fitur governance' : 'Tampilkan fitur governance (ledger, runs, handoffs)';
+    btn.title = m === 'advanced' ? 'Hide governance features' : 'Show governance features (ledger, runs, handoffs)';
     $('#mode-toggle-label').textContent = m === 'advanced' ? 'Simple mode' : 'Advanced mode';
   }
   function setMode(next) {
@@ -2214,6 +2378,7 @@
     if (startFlag('dismissed')) { card.hidden = true; return; }
     const steps = [
       { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
+      { done: workspaceHasRunner() || state.providers.some((p) => p.is_active), text: 'Connect an AI key (BYOK) or a local CLI so agents can reply.' },
       { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
       { done: startFlag('cli'), text: 'Install the aghub CLI, then connect Claude Code, Codex, or Gemini CLI with aghub init.' },
     ];
@@ -2235,6 +2400,7 @@
     list.style.gap = '6px';
     const actions = [
       () => openAddAgentDialog(),
+      () => openProvidersDialog(),
       () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
       (e) => {
         const cmd = [
@@ -2247,7 +2413,7 @@
         if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
       },
     ];
-    const btnLabels = ['+ Add teammate', 'Write in #general', 'Copy CLI setup'];
+    const btnLabels = ['+ Add teammate', 'Connect AI key', 'Write in #general', 'Copy CLI setup'];
     steps.forEach((step, idx) => {
       const row = document.createElement('div');
       row.className = 'sc-step-row';
@@ -2342,7 +2508,7 @@
     try {
       const v = await api('/v1/agents/from-template', {
         method: 'POST',
-        body: JSON.stringify({ template_id: template.id, ...overrides }),
+        body: JSON.stringify({ template_id: template.id, ...runnerPayload(), ...overrides }),
       });
       aaPendingTemplate = null;
       finishAgentCreate(v);
@@ -2357,7 +2523,7 @@
     const msg = $('#aa-desc-msg');
     const text = $('#aa-description').value.trim();
     msg.textContent = '';
-    if (!text) { msg.textContent = 'Tulis satu kalimat dulu.'; return; }
+    if (!text) { msg.textContent = 'Write one sentence first.'; return; }
     const btn = $('#aa-suggest');
     btn.disabled = true;
     try {
@@ -2409,6 +2575,65 @@
       $('#aa-handle').value = s.handle;
     }
     aaTab('manual');
+  });
+
+  $('#aa-runner-mode')?.addEventListener('change', syncRunnerModeInputs);
+  $('#pop-providers')?.addEventListener('click', () => { document.querySelectorAll('.ob-popover').forEach((p) => { p.hidden = true; }); openProvidersDialog(); });
+  $('#nav-providers')?.addEventListener('click', () => openProvidersDialog());
+  $('#providers-close')?.addEventListener('click', () => $('#providers-dialog')?.close());
+  $('#provider-kind')?.addEventListener('change', () => {
+    const kind = $('#provider-kind').value;
+    $('#provider-base-field').hidden = kind !== 'custom';
+    if (!$('#provider-model').value.trim()) $('#provider-model').value = PROVIDER_MODELS[kind] || '';
+  });
+  $('#provider-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msg = $('#provider-msg');
+    msg.textContent = '';
+    const btn = $('#provider-save');
+    btn.disabled = true;
+    try {
+      await api('/v1/providers', {
+        method: 'POST',
+        body: JSON.stringify({
+          provider: $('#provider-kind').value,
+          label: $('#provider-label').value.trim(),
+          api_key: $('#provider-key').value,
+          base_url: $('#provider-base-url').value.trim() || null,
+          default_model: $('#provider-model').value.trim(),
+        }),
+      });
+      $('#provider-form').reset();
+      $('#provider-base-field').hidden = true;
+      toast('AI provider added');
+      await renderProviders();
+      updateStartCard();
+    } catch (err) { msg.textContent = err.message; }
+    finally { btn.disabled = false; }
+  });
+  $('#providers-list')?.addEventListener('click', async (e) => {
+    const testBtn = e.target.closest('[data-provider-test]');
+    const delBtn = e.target.closest('[data-provider-delete]');
+    if (testBtn) {
+      testBtn.disabled = true; testBtn.textContent = 'Testing…';
+      try {
+        const v = await api(`/v1/providers/${testBtn.dataset.providerTest}/test`, { method: 'POST', body: '{}' });
+        toast(v.ok ? 'Provider connection works' : `Provider test failed: ${v.error || 'unknown error'}`, v.ok ? 'ok' : 'err');
+      } catch (err) { toast(err.message, 'err'); }
+      testBtn.disabled = false; testBtn.textContent = 'Test';
+    } else if (delBtn) {
+      if (!confirm('Delete this AI provider? Cloud agents using it will stop replying.')) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/v1/providers/${delBtn.dataset.providerDelete}`, { method: 'DELETE' });
+        toast('Provider deleted');
+        await renderProviders();
+      } catch (err) { toast(err.message, 'err'); delBtn.disabled = false; }
+    }
+  });
+  $('#nudge-open-providers')?.addEventListener('click', () => openProvidersDialog());
+  $('#nudge-copy-cli')?.addEventListener('click', async (e) => {
+    try { await navigator.clipboard.writeText('npx aghub init'); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: npx aghub init'); }
   });
 
   $('#add-agent').addEventListener('click', openAddAgentDialog);
@@ -2554,6 +2779,7 @@
     $('#pop-cmdk')?.addEventListener('click', () => { closePopovers(null); $('#cmdk-open')?.click(); });
     $('#pop-token')?.addEventListener('click', () => { closePopovers(null); $('#token-btn')?.click(); });
     $('#pop-mode')?.addEventListener('click', () => { closePopovers(null); $('#mode-toggle')?.click(); });
+    $('#pop-mobile-alerts')?.addEventListener('click', () => { closePopovers(null); triggerView('notify'); });
     $('#pop-quickstart')?.addEventListener('click', () => {
       closePopovers(null);
       try { localStorage.removeItem(startKey('dismissed')); } catch {}
@@ -2665,6 +2891,7 @@
       { label: 'Costs & Guard', kind: 'view', run: () => showUsage() },
       { label: 'Trust Ledger', kind: 'view', run: () => showLedger() },
       { label: 'Tasks & approvals', kind: 'view', run: () => showTasks() },
+      { label: 'Schedules', kind: 'view', run: () => showSchedules() },
       { label: 'Notifications', kind: 'view', run: () => showNotifications() },
       { label: 'Agent Conversations', kind: 'view', run: () => showConversations() },
       { label: 'Work Reviews', kind: 'view', run: () => showReviews() },
@@ -2830,14 +3057,15 @@
           <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} unread · ${items.length} total</span>
         </div>
         <div style="padding:0 12px 12px">
-          <h4 style="margin:6px 0 10px">Preferensi (off = tidak ada notifikasi)</h4>
+          <h4 style="margin:6px 0 10px">Preferences (off = no notifications)</h4>
           <div class="notify-prefs">
-            ${toggle('approvals', 'Persetujuan dibutuhkan', 'approval gate + item action_approval di Needs You')}
-            ${toggle('completions', 'Task selesai', 'toggle terpisah — bisa dimatikan sendiri')}
+            ${toggle('approvals', 'Approvals needed', 'approval gate + action_approval items in Needs You')}
+            ${toggle('completions', 'Task completed', 'separate toggle — can be turned off on its own')}
           </div>
         </div>
-        <h4 style="margin:8px 12px 6px">Riwayat</h4>
-        ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">Belum ada notifikasi. Nyalakan preferensi di atas untuk diberi tahu saat approval menunggu.</p>` : ''}
+        <div id="mobile-bridges"></div>
+        <h4 style="margin:8px 12px 6px">History</h4>
+        ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">No notifications yet. Turn on the preferences above to be notified when an approval is waiting.</p>` : ''}
         ${items.map((n) => `
         <div class="notify-row ${n.read_at ? '' : 'unread'}" data-notify="${n.id}" data-deep="${esc(n.deep_link)}">
           <span class="notify-dot" aria-hidden="true"></span>
@@ -2856,7 +3084,7 @@
               method: 'PUT',
               body: JSON.stringify({ [input.dataset.pref]: input.checked }),
             });
-            toast(`Notifikasi ${input.dataset.pref === 'approvals' ? 'persetujuan' : 'completion'} ${input.checked ? 'nyala' : 'mati'}`);
+            toast(`${input.dataset.pref === 'approvals' ? 'Approval' : 'Completion'} notifications ${input.checked ? 'on' : 'off'}`);
           } catch (e) {
             input.checked = !input.checked;
             toast(e.message, 'err');
@@ -2874,6 +3102,14 @@
           }
           openDeepLink(n.deep_link);
         }));
+      window.AgentBridges?.render({
+        root: $('#mobile-bridges'),
+        api,
+        esc,
+        toast,
+        isAdmin: !!state.me?.is_workspace_admin,
+        workspaceSlug: state.me?.workspace?.slug,
+      }).catch(() => {});
       loadNotifyBadge().catch(() => {});
     } catch (e) {
       stream.innerHTML = `<div class="empty" role="alert"><b>Couldn't load notifications</b>${esc(e.message)} <button class="btn" id="retry">Retry</button></div>`;
@@ -2932,35 +3168,35 @@
       const myPending = pending.filter((a) => a.agent_id === meId).length;
       stream.innerHTML = `<div class="listpane">
         <div class="view-bar">
-          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approval pending${myPending ? ` (${myPending} milikmu)` : ''}</span>
+          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approvals pending${myPending ? ` (${myPending} yours)` : ''}</span>
           <span class="muted" style="font-size:var(--fs-sm)">CLI: <span class="mono">aghub task list</span></span>
         </div>
         ${pending.length ? `
         <div style="padding:0 12px 12px">
-          <h4 style="margin:6px 0 10px">Menunggu keputusan ${isAdmin ? '' : '(hanya admin yang bisa memutuskan)'}</h4>
+          <h4 style="margin:6px 0 10px">Waiting for a decision ${isAdmin ? '' : '(only admins can decide)'}</h4>
           ${pending.map((a, x) => `
           <div class="approval-card enter" style="--d:${stag(x)}ms" data-approval="${a.id}">
             <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
             <div class="approval-cmd">${esc(a.command_preview)}</div>
-            <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
-            ${a.matched_policy ? `<p class="faint" style="font-size:var(--fs-sm)">Di-gate oleh policy: ${esc(a.matched_policy)}</p>` : ''}
+            <p class="task-sub">by @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${a.matched_policy ? `<p class="faint" style="font-size:var(--fs-sm)">Gated by policy: ${esc(a.matched_policy)}</p>` : ''}
             ${isAdmin ? `
             <div class="approval-actions">
-              <input class="approval-note" type="text" maxlength="500" placeholder="Alasan keputusan (opsional)…" aria-label="Alasan keputusan approval #${a.id}">
+              <input class="approval-note" type="text" maxlength="500" placeholder="Decision reason (optional)…" aria-label="Decision reason for approval #${a.id}">
               <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
               <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
             </div>
-            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Pakai balasan ini sebagai alasan">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
+            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Use this reply as the reason">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
           </div>`).join('')}
         </div>` : ''}
         <h4 style="margin:8px 12px 6px">Task queue</h4>
-        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
+        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue is empty — create one via <span class="mono">aghub task create</span>.</p>` : ''}
         ${tasks.map((t, x) => `
         <div class="task-row enter" style="--d:${stag(x)}ms" data-task="${t.id}">
           <div class="task-main">
             <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
             ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
-            <p class="task-sub">#${t.id} · oleh @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'belum di-claim'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
+            <p class="task-sub">#${t.id} · by @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'unclaimed'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
           </div>
         </div>`).join('')}
       </div>`;
@@ -3068,6 +3304,8 @@
     try {
       await loadChannels();
       await loadDirectory();
+      loadProviders().then(updateStartCard).catch(() => {});
+      updateCloudNudge();
       syncUnreadCounts();
       if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       if (window.AgentHubDeadLetters) window.AgentHubDeadLetters.refreshBadge();
@@ -3127,7 +3365,7 @@
         triage: showTriage, inbox: showInbox, mail: showMail, agents: showAgents,
         notify: showNotifications,
         runs: showRuns, corrections: showCorrections, handoffs: showHandoffs, deadletters: showDeadLetters, github: showGithub, notes: showNotes,
-        tasks: showTasks, usage: showUsage, ledger: showLedger,
+        tasks: showTasks, schedules: showSchedules, usage: showUsage, ledger: showLedger,
         conversations: showConversations, reviews: showReviews,
       })[b.dataset.view]();
     }));

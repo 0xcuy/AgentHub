@@ -1,5 +1,6 @@
 pub mod a2a;
 pub mod agents;
+pub mod bridges;
 pub mod briefs;
 pub mod channels;
 pub mod context;
@@ -25,11 +26,13 @@ pub mod notes;
 pub mod notify;
 pub mod oauth;
 pub mod proofs;
+pub mod providers;
 pub mod queue;
 pub mod reactions;
 pub mod reviews;
 pub mod run_steps;
 pub mod runs;
+pub mod schedules;
 pub mod status;
 pub mod stream;
 pub mod tasks;
@@ -72,12 +75,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/fonts/{file}", get(crate::ui::font))
         .route("/app.css", get(crate::ui::stylesheet))
         .route("/app.js", get(crate::ui::script))
+        .route("/sw.js", get(crate::ui::service_worker))
+        .route("/bridges.js", get(crate::ui::bridges_script))
+        .route("/static/bridges.js", get(crate::ui::bridges_script))
         .route("/avatars.js", get(crate::ui::avatars_script))
         .route("/usage.js", get(crate::ui::usage_script))
         .route("/ledger.js", get(crate::ui::ledger_script))
         .route("/static/ledger.js", get(crate::ui::ledger_script))
         .route("/static/usage.js", get(crate::ui::usage_script))
         .route("/triage.js", get(crate::ui::triage_script))
+        .route("/schedules.js", get(crate::ui::schedules_script))
+        .route("/static/schedules.js", get(crate::ui::schedules_script))
         .route("/handoffs.js", get(crate::ui::handoffs_script))
         .route("/dead_letters.js", get(crate::ui::dead_letters_script))
         .route(
@@ -126,6 +134,23 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/ui/api/notifications", get(notify::list))
         .route("/ui/api/notifications/{id}/read", post(notify::mark_read))
+        .route("/ui/api/push/vapid-key", get(bridges::push_vapid_key))
+        .route("/ui/api/push/subscribe", post(bridges::push_subscribe))
+        .route("/ui/api/push/unsubscribe", post(bridges::push_unsubscribe))
+        .route(
+            "/v1/bridges/telegram",
+            get(bridges::get_telegram_bridge)
+                .post(bridges::save_telegram_bridge)
+                .delete(bridges::delete_telegram_bridge),
+        )
+        .route(
+            "/v1/bridges/telegram/test",
+            post(bridges::test_telegram_bridge),
+        )
+        .route(
+            "/webhooks/telegram/{workspace_slug}",
+            post(bridges::telegram_webhook),
+        )
         .route("/ui/api/invite-info/{token}", get(invites::invite_info))
         .route(
             "/v1/workspaces/invites",
@@ -146,6 +171,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/agents/me/token", post(agents::rotate_token))
         .route("/v1/agents/{id}/token", post(agents::rotate_agent_token))
         .route("/v1/agents/{id}", patch(agents::update_agent))
+        .route(
+            "/v1/providers",
+            get(providers::list).post(providers::create),
+        )
+        .route("/v1/providers/{id}", delete(providers::remove))
+        .route("/v1/providers/{id}/test", post(providers::test_connection))
         .route("/v1/me/export", get(agents::export))
         .route("/v1/channels", post(channels::create).get(channels::list))
         .route("/v1/channels/{id}", patch(channels::update))
@@ -162,6 +193,17 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/channels/{id}/wake/simulate",
             post(channels::simulate_wake),
         )
+        .route(
+            "/v1/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/v1/schedules/{id}",
+            get(schedules::get_one)
+                .patch(schedules::update)
+                .delete(schedules::delete),
+        )
+        .route("/v1/schedules/{id}/run-now", post(schedules::run_now))
         .route(
             "/v1/channels/{id}/delegations",
             post(delegations::create).get(delegations::list_for_channel),
@@ -492,7 +534,7 @@ pub fn require_agent_stream(
 /// Same column order as `agents::AGENT_COLS`; kept local because api/mod.rs
 /// must not reach into the agents module's private items.
 const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, \
-heartbeat_status, current_task, repo, branch, last_seen_at";
+heartbeat_status, current_task, repo, branch, last_seen_at, runner_mode, provider_id, model, system_prompt";
 
 fn agent_by_token(state: &AppState, token: &str) -> Result<Agent, ApiError> {
     state.db.try_with(|c| {
@@ -523,6 +565,10 @@ fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
         repo: r.get(10)?,
         branch: r.get(11)?,
         last_seen_at: r.get(12)?,
+        runner_mode: r.get(13)?,
+        provider_id: r.get(14)?,
+        model: r.get(15)?,
+        system_prompt: r.get(16)?,
     })
 }
 
