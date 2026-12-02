@@ -123,7 +123,7 @@
     const start = new Date(startMs);
     const y = start.getUTCFullYear(), mo = start.getUTCMonth(), day = start.getUTCDate();
     const startMinute = start.getUTCHours() * 60 + start.getUTCMinutes();
-    for (let dayOffset = 0; dayOffset < 366 * 11; dayOffset++) {
+    for (let dayOffset = 0; dayOffset < 366 * 400; dayOffset++) {
       const probe = new Date(Date.UTC(y, mo, day + dayOffset, 0, 0, 0));
       if (!cronDateMatches(cron, probe)) continue;
       const earliest = dayOffset === 0 ? startMinute : 0;
@@ -135,7 +135,7 @@
         }
       }
     }
-    throw new Error('cron has no occurrence within the next 11 years');
+    throw new Error('cron has no occurrence within the next 400 years');
   }
 
   function fmtOffset(minutes) {

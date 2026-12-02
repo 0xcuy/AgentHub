@@ -24,7 +24,7 @@ const PER_WORKSPACE_TICK_LIMIT: i64 = 10;
 const CLAIM_LEASE_SECONDS: i64 = 300;
 // Eleven years covers even the 2096→2104 eight-year leap-day gap with margin,
 // while keeping pathological impossible expressions strictly bounded.
-const MAX_SCAN_DAYS: i64 = 366 * 11;
+const MAX_SCAN_DAYS: i64 = 366 * 400;
 
 #[derive(Clone, Debug)]
 pub struct CronExpression {
@@ -213,7 +213,7 @@ pub fn next_after(
             }
         }
     }
-    Err("cron expression has no occurrence within the next 11 years".to_string())
+    Err("cron expression has no occurrence within the next 400 years".to_string())
 }
 
 pub fn compute_next(
@@ -401,9 +401,10 @@ fn mark_result(
             c.execute(
                 "UPDATE agent_schedules
                  SET next_run_at = COALESCE(?2, next_run_at), last_run_at = ?3,
-                     last_status = ?4, last_error = ?5, updated_at = ?3, claimed_at = NULL
+                     last_status = ?4, last_error = ?5, updated_at = ?3,
+                     claimed_at = CASE WHEN ?6 THEN claimed_at ELSE NULL END
                  WHERE id = ?1",
-                params![due.id, next, now_iso(), status, error],
+                params![due.id, next, now_iso(), status, error, manual],
             )
         } else {
             c.execute(
@@ -424,14 +425,16 @@ fn finish_row_tx(
     next_run_at: Option<&str>,
     status: &str,
     error: Option<&str>,
+    manual: bool,
 ) -> rusqlite::Result<()> {
     let now = now_iso();
     tx.execute(
         "UPDATE agent_schedules
          SET next_run_at = COALESCE(?2, next_run_at), last_run_at = ?3,
-             last_status = ?4, last_error = ?5, updated_at = ?3, claimed_at = NULL
+             last_status = ?4, last_error = ?5, updated_at = ?3,
+             claimed_at = CASE WHEN ?6 THEN claimed_at ELSE NULL END
          WHERE id = ?1",
-        params![due.id, next_run_at, now, status, error],
+        params![due.id, next_run_at, now, status, error, manual],
     )?;
     Ok(())
 }
@@ -519,7 +522,14 @@ pub async fn execute_schedule(
         )?;
         if target_member == 0 {
             let message = "target agent is no longer a member of the schedule channel".to_string();
-            finish_row_tx(&tx, due, next_run_at.as_deref(), "error", Some(&message))?;
+            finish_row_tx(
+                &tx,
+                due,
+                next_run_at.as_deref(),
+                "error",
+                Some(&message),
+                manual,
+            )?;
             tx.commit()?;
             return Ok((None, "error".to_string(), Some(message)));
         }
@@ -540,6 +550,7 @@ pub async fn execute_schedule(
                 next_run_at.as_deref(),
                 "skipped_circuit_open",
                 reason.as_deref(),
+                manual,
             )?;
             tx.commit()?;
             return Ok((None, "skipped_circuit_open".to_string(), reason));
@@ -561,7 +572,7 @@ pub async fn execute_schedule(
                 trigger_type: trigger_type.to_string(),
             },
         )?;
-        finish_row_tx(&tx, due, next_run_at.as_deref(), "sent", None)?;
+        finish_row_tx(&tx, due, next_run_at.as_deref(), "sent", None, manual)?;
         tx.commit()?;
         Ok((Some(post), "sent".to_string(), None))
     });
@@ -720,6 +731,12 @@ mod tests {
         // April 31 is syntactically valid but impossible: the scan terminates
         // with an error instead of looping forever.
         assert!(compute_next("0 0 31 4 *", 0, utc(2025, 1, 1, 0, 0, 0)).is_err());
+        // A complete Gregorian scan still finds sparse leap-day/weekday
+        // combinations decades apart instead of disabling them at runtime.
+        assert_eq!(
+            next("0 9 29 2 */7", utc(2032, 2, 29, 9, 0, 0), 0),
+            utc(2060, 2, 29, 9, 0, 0)
+        );
     }
 
     #[test]

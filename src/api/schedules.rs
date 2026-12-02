@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const MAX_NAME_CHARS: usize = 120;
 const MAX_PROMPT_CHARS: usize = 4_000;
 const RUN_NOW_COOLDOWN: Duration = Duration::from_secs(10);
-const MAX_SCHEDULES_PER_WORKSPACE: i64 = 100;
+const MAX_SCHEDULES_PER_WORKSPACE: i64 = 40;
 
 const SCHEDULE_SELECT: &str = "SELECT s.id, s.workspace_id, s.agent_id, target.handle,
        s.channel_id, ch.name, s.created_by_agent_id, creator.handle,

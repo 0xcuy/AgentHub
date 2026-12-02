@@ -1787,7 +1787,7 @@ paths:
         target agent must belong to the caller's workspace, must be a member
         of the selected channel, and cannot be the schedule creator; invalid
         input returns 400, insufficient role 403, and foreign schedule rows
-        remain invisible as 404. Each workspace is limited to 100 schedules.
+        remain invisible as 404. Each workspace is limited to 40 schedules.
         When either day field syntactically starts with `*` (including a
         stepped wildcard such as `*/2`) the day matches are conjunctive;
         otherwise explicitly restricted day-of-month/day-of-week use standard

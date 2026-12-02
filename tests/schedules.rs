@@ -636,3 +636,40 @@ async fn removed_target_membership_records_error_for_automatic_and_manual_runs()
         "manual membership error: {v}"
     );
 }
+
+#[tokio::test]
+async fn manual_run_now_does_not_cancel_pending_automatic_claim() {
+    let (router, state, owner_token, target_id, channel_id, _) = fixture("manualclaim").await;
+    let (status, v) = create_schedule(&router, &owner_token, target_id, channel_id).await;
+    assert_eq!(status, StatusCode::CREATED, "create: {v}");
+    let schedule_id = v["schedule"]["id"].as_i64().unwrap();
+    state
+        .db
+        .with(|c| {
+            c.execute(
+                "UPDATE agent_schedules SET next_run_at = '2000-01-01T00:00:00Z' WHERE id = ?1",
+                [schedule_id],
+            )
+        })
+        .unwrap();
+    let claimed = aghub::scheduler::claim_due(&state.db, chrono::Utc::now(), 100).unwrap();
+    assert_eq!(claimed.len(), 1);
+    let manual = aghub::scheduler::execute_schedule(&state, &claimed[0], true).await;
+    assert_eq!(manual.status, "sent");
+    let still_claimed: Option<String> = state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT claimed_at FROM agent_schedules WHERE id = ?1",
+                [schedule_id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        still_claimed.is_some(),
+        "manual execution must preserve the automatic lease"
+    );
+    let automatic = aghub::scheduler::execute_schedule(&state, &claimed[0], false).await;
+    assert_eq!(automatic.status, "sent");
+}
