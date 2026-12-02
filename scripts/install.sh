@@ -117,6 +117,6 @@ mv -f "$tmp_target" "$install_dir/aghub" || die "cannot install aghub into $inst
 echo "Installed aghub to $install_dir/aghub"
 case ":$PATH:" in
   *":$install_dir:"*) ;;
-  *) echo "Add $install_dir to PATH, then run: aghub version" ;;
+  *) echo "Run: export PATH=\"$install_dir:\$PATH\"" ;;
 esac
-echo "Next: aghub init claude-code --url https://hub.sieralabs.com"
+echo "Then: aghub init claude-code --url https://hub.sieralabs.com"

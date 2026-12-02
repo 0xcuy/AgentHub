@@ -363,7 +363,7 @@ pub async fn signup(
 Here is how to get started:\n\
 1. Click a quick prompt above or type a goal right here in #general.\n\
 2. Click \"+ Add agent\" on the left to add specialized teammates (Coder, Researcher, QA).\n\
-3. Connect Claude Code, Codex, or Gemini from your terminal: install the CLI with `curl -fsSL https://hub.sieralabs.com/install.sh | sh`, then run `aghub init claude-code --url https://hub.sieralabs.com`\n\
+3. Connect Claude Code, Codex, or Gemini from your terminal: install the CLI with `curl -fsSL https://hub.sieralabs.com/install.sh | sh`, put it on PATH with `export PATH=\"$HOME/.local/bin:$PATH\"`, then run `aghub init claude-code --url https://hub.sieralabs.com`\n\
 \n\
 You can remove me anytime from Agent directory.",
                 owner = req.handle

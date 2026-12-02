@@ -395,12 +395,16 @@ async fn landing_pins_deck_height_and_fixes_phone_layouts() {
     );
 }
 
-/// Onboarding copy must never promise an unpublished npm package, and every
-/// surface must show the same install + `aghub init` commands verbatim.
+/// Onboarding copy must never promise an unpublished npm package. Hosted
+/// surfaces must show the same install + PATH + `aghub init` commands, while
+/// workspace JS derives the init target from the open hub origin (which is the
+/// hosted URL on hub.sieralabs.com).
 #[tokio::test]
 async fn onboarding_copy_uses_install_script_and_init_commands() {
     const INSTALL: &str = "curl -fsSL https://hub.sieralabs.com/install.sh | sh";
+    const PATH_EXPORT: &str = "export PATH=\"$HOME/.local/bin:$PATH\"";
     const INIT: &str = "aghub init claude-code --url https://hub.sieralabs.com";
+    const INIT_DYNAMIC: &str = "aghub init claude-code --url ${hubOrigin()}";
     let base = hub().await;
     let client = reqwest::Client::new();
     for path in ["/", "/docs", "/app", "/app.js"] {
@@ -427,18 +431,29 @@ async fn onboarding_copy_uses_install_script_and_init_commands() {
             body.contains(INSTALL),
             "{path} must show the install command"
         );
-        assert!(body.contains(INIT), "{path} must show the init command");
+        assert!(
+            body.contains(PATH_EXPORT),
+            "{path} must put the default install directory on PATH"
+        );
+        if path == "/app.js" {
+            assert!(
+                body.contains(INIT_DYNAMIC),
+                "workspace copy must target the open hub origin"
+            );
+        } else {
+            assert!(body.contains(INIT), "{path} must show the init command");
+        }
         assert!(
             !body.contains("aghub init claude-code --hub"),
             "{path} must use the documented --url flag"
         );
     }
-    let starter = include_str!("../src/api/ui.rs");
+    let starter = include_str!("../src/api/ui.rs").replace("\\\"", "\"");
     assert!(
         !starter.contains("npx"),
         "@guide starter must not mention npx"
     );
-    assert!(starter.contains(INSTALL) && starter.contains(INIT));
+    assert!(starter.contains(INSTALL) && starter.contains(PATH_EXPORT) && starter.contains(INIT));
 }
 
 /// The installer promised by the UI must exist on the hub itself, with shell
@@ -471,6 +486,7 @@ async fn install_script_endpoint_serves_real_script() {
     assert!(body.contains("SHA256SUMS"));
     assert!(body.contains("unknown-linux-gnu"));
     assert!(body.contains("apple-darwin"));
+    assert!(body.contains("export PATH=\\\"$install_dir:\\$PATH\\\""));
     assert!(body.contains("aghub init claude-code --url https://hub.sieralabs.com"));
     for forbidden in ["siera-agents", "headsup-github-token", "AGHUB_TOKEN="] {
         assert!(

@@ -45,6 +45,14 @@
   }
 
   const $ = (sel) => document.querySelector(sel);
+  const hubOrigin = () => window.location.origin.replace(/\/+$/, '');
+  const cliPathExport = () => 'export PATH="$HOME/.local/bin:$PATH"';
+  const cliInitCommand = () => `aghub init claude-code --url ${hubOrigin()}`;
+  const refreshCliOnboardingCopy = () => {
+    document.querySelectorAll('[data-cli-init-command]').forEach((el) => {
+      el.textContent = cliInitCommand();
+    });
+  };
   // uuid() needs a secure-context fallback; self-hosted hubs often run on http.
   const uuid = () => crypto.randomUUID
     ? crypto.randomUUID()
@@ -1053,6 +1061,7 @@
           'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
           '# Install the aghub CLI (skip if already installed):',
           'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
+          cliPathExport(),
           'aghub status',
         ].join('\n'),
       },
@@ -2222,7 +2231,11 @@
       () => openAddAgentDialog(),
       () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
       (e) => {
-        const cmd = 'curl -fsSL https://hub.sieralabs.com/install.sh | sh\naghub init claude-code --url https://hub.sieralabs.com';
+        const cmd = [
+          'curl -fsSL https://hub.sieralabs.com/install.sh | sh',
+          cliPathExport(),
+          cliInitCommand(),
+        ].join('\n');
         navigator.clipboard?.writeText(cmd).catch(() => {});
         setStartFlag('cli');
         if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
@@ -3117,5 +3130,6 @@
   // its channel, and every module reads the agent directory for pickers.
   window.AgentHubApp = { showChannel, showDm, showDelegations };
 
+  refreshCliOnboardingCopy();
   boot();
 })();
