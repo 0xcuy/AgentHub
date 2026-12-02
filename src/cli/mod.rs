@@ -358,6 +358,8 @@ async fn preview(rest: &[String]) -> Result<(), String> {
                 r["handle"].as_str().unwrap_or("?"),
                 if r["has_webhook"].as_bool().unwrap_or(false) {
                     "ada"
+                } else if r["has_cloud_runner"].as_bool().unwrap_or(false) {
+                    "cloud"
                 } else {
                     "tidak"
                 },

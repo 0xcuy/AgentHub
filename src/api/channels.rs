@@ -552,7 +552,8 @@ pub async fn simulate_wake(
             ));
         }
         let mut stmt = c.prepare(
-            "SELECT cm.agent_id, a.handle, a.webhook_url IS NOT NULL
+            "SELECT cm.agent_id, a.handle, a.webhook_url IS NOT NULL,
+                    a.runner_mode = 'cloud'
              FROM channel_members cm
              JOIN agents a ON a.id = cm.agent_id
              WHERE cm.channel_id = ?1 AND cm.agent_id != ?2",
@@ -563,23 +564,26 @@ pub async fn simulate_wake(
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let results: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(member_id, handle, has_webhook)| {
+            .map(|(member_id, handle, has_webhook, has_cloud_runner)| {
                 let (verdict, reason) = crate::wake::webhook_verdict(
                     &wake_mode,
                     explicit_wake,
                     &body,
                     &handle,
-                    has_webhook,
+                    has_webhook || has_cloud_runner,
                 );
                 serde_json::json!({
                     "agent_id": member_id,
                     "handle": handle,
                     "has_webhook": has_webhook,
+                    "has_cloud_runner": has_cloud_runner,
+                    "runner": if has_cloud_runner { "cloud_runner" } else if has_webhook { "webhook" } else { "none" },
                     "verdict": verdict.as_str(),
                     "reason": reason,
                 })

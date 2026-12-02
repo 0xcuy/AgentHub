@@ -279,7 +279,10 @@ async fn simulation_reports_explicit_wake_and_missing_webhook() {
     assert_eq!(by_id(beta)["verdict"], "would_wake");
     let r = by_id(gamma);
     assert_eq!(r["verdict"], "would_skip", "gamma: {r}");
-    assert!(r["reason"].as_str().unwrap().contains("no webhook_url"));
+    assert!(r["reason"]
+        .as_str()
+        .unwrap()
+        .contains("neither a webhook_url nor a cloud runner"));
 
     // "all" mode: same verdicts without any mention or explicit flag. A
     // fresh channel is patched to "all" by its admin.

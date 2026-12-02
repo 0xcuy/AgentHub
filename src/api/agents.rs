@@ -2,7 +2,7 @@ use super::{is_unique_violation, require_agent};
 use crate::error::ApiError;
 use crate::models::{
     derived_status_sql, gen_token, now_iso, valid_avatar, valid_handle, valid_heartbeat_status,
-    Agent, CreateAgent, HeartbeatInput, UpdateAgent, HEARTBEAT_OFFLINE_SECS,
+    valid_runner_mode, Agent, CreateAgent, HeartbeatInput, UpdateAgent, HEARTBEAT_OFFLINE_SECS,
 };
 use crate::state::AppState;
 use axum::extract::{Path, State};
@@ -10,27 +10,35 @@ use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
-pub(super) fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
+pub(crate) fn map_agent_row_full(r: &rusqlite::Row, offset: usize) -> rusqlite::Result<Agent> {
     Ok(Agent {
-        id: r.get(0)?,
-        handle: r.get(1)?,
-        name: r.get(2)?,
-        webhook_url: r.get(3)?,
-        role: r.get(4)?,
-        created_at: r.get(5)?,
-        workspace_id: r.get(6)?,
-        avatar: r.get(7)?,
-        heartbeat_status: r.get(8)?,
-        current_task: r.get(9)?,
-        repo: r.get(10)?,
-        branch: r.get(11)?,
-        last_seen_at: r.get(12)?,
+        id: r.get(offset)?,
+        handle: r.get(offset + 1)?,
+        name: r.get(offset + 2)?,
+        webhook_url: r.get(offset + 3)?,
+        role: r.get(offset + 4)?,
+        created_at: r.get(offset + 5)?,
+        workspace_id: r.get(offset + 6)?,
+        avatar: r.get(offset + 7)?,
+        heartbeat_status: r.get(offset + 8)?,
+        current_task: r.get(offset + 9)?,
+        repo: r.get(offset + 10)?,
+        branch: r.get(offset + 11)?,
+        last_seen_at: r.get(offset + 12)?,
+        runner_mode: r.get(offset + 13)?,
+        provider_id: r.get(offset + 14)?,
+        model: r.get(offset + 15)?,
+        system_prompt: r.get(offset + 16)?,
     })
 }
 
-pub(super) const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, heartbeat_status, current_task, repo, branch, last_seen_at";
+pub(super) fn map_agent_row(r: &rusqlite::Row) -> rusqlite::Result<Agent> {
+    map_agent_row_full(r, 0)
+}
+
+pub(crate) const AGENT_COLS: &str = "id, handle, name, webhook_url, role, created_at, workspace_id, avatar, heartbeat_status, current_task, repo, branch, last_seen_at, runner_mode, provider_id, model, system_prompt";
 
 /// The workspace admin is the agent tied to the workspace's human user
 /// account (the signup that created the workspace). Shared by everything
@@ -78,6 +86,100 @@ pub fn can_create_agents(state: &AppState, caller: &Agent) -> Result<bool, ApiEr
     Ok(flagged != 0)
 }
 
+fn clean_limited(
+    value: Option<&str>,
+    field: &str,
+    max_chars: usize,
+) -> Result<Option<String>, ApiError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(ApiError::bad_request(format!(
+            "{field} must be at most {max_chars} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+pub(crate) struct RunnerConfig {
+    pub runner_mode: String,
+    pub provider_id: Option<i64>,
+    pub model: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+/// Validate cloud-runner configuration and prove that provider_id belongs to
+/// this workspace. Cloud execution spends the workspace owner's key, so any
+/// change to these fields is workspace-admin only even though merely creating
+/// agents can be delegated to an admin-flagged agent.
+pub(crate) fn validate_runner_config(
+    state: &AppState,
+    caller: &Agent,
+    runner_mode: &str,
+    provider_id: Option<i64>,
+    model: Option<&str>,
+    system_prompt: Option<&str>,
+) -> Result<RunnerConfig, ApiError> {
+    let runner_mode = runner_mode.trim().to_ascii_lowercase();
+    if !valid_runner_mode(&runner_mode) {
+        return Err(ApiError::bad_request(
+            "runner_mode must be 'external' or 'cloud'",
+        ));
+    }
+    if let Some(id) = provider_id {
+        if id <= 0 {
+            return Err(ApiError::bad_request(
+                "provider_id must be a positive integer",
+            ));
+        }
+        let Some(provider) = crate::api::providers::load_provider(state, caller.workspace_id, id)?
+        else {
+            return Err(ApiError::not_found("provider not found"));
+        };
+        if !provider.is_active {
+            return Err(ApiError::bad_request("provider is inactive"));
+        }
+    }
+    if runner_mode == "cloud" && provider_id.is_none() {
+        return Err(ApiError::bad_request(
+            "provider_id is required when runner_mode is 'cloud'",
+        ));
+    }
+    let model = clean_limited(model, "model", 120)?;
+    let system_prompt = clean_limited(system_prompt, "system_prompt", 20_000)?;
+    Ok(RunnerConfig {
+        runner_mode,
+        provider_id,
+        model,
+        system_prompt,
+    })
+}
+
+fn runner_config_present(input: &UpdateAgent) -> bool {
+    input.runner_mode.is_some()
+        || input.provider_id.is_some()
+        || input.model.is_some()
+        || input.system_prompt.is_some()
+}
+
+fn require_runner_admin(
+    state: &AppState,
+    caller: &Agent,
+    has_runner_config: bool,
+) -> Result<(), ApiError> {
+    if has_runner_config && !is_workspace_admin(state, caller)? {
+        return Err(ApiError::forbidden_msg(
+            "only the workspace admin can configure cloud execution",
+        ));
+    }
+    Ok(())
+}
+
 /// Create an agent inside the CALLER's workspace. Authentication is required:
 /// open self-registration was a cross-workspace leak. Breaking change.
 /// Creating an agent mints a bearer token, so only the workspace owner
@@ -111,6 +213,20 @@ pub async fn create(
         crate::webhook_security::validate_webhook_url_literal(url, state.allow_private_webhooks)
             .map_err(ApiError::bad_request)?;
     }
+    let runner_mode = input.runner_mode.as_deref().unwrap_or("external");
+    let has_runner_config = input.runner_mode.is_some()
+        || input.provider_id.is_some()
+        || input.model.is_some()
+        || input.system_prompt.is_some();
+    require_runner_admin(&state, &caller, has_runner_config)?;
+    let runner = validate_runner_config(
+        &state,
+        &caller,
+        runner_mode,
+        input.provider_id,
+        input.model.as_deref(),
+        input.system_prompt.as_deref(),
+    )?;
     let token = gen_token();
     let now = now_iso();
     let agent = state
@@ -118,10 +234,10 @@ pub async fn create(
         .with(|c| {
             c.query_row(
                 &format!(
-                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id, avatar)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING {AGENT_COLS}"
+                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id, avatar, runner_mode, provider_id, model, system_prompt)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING {AGENT_COLS}"
                 ),
-                params![input.handle, input.name.trim(), token, input.webhook_url, now, caller.workspace_id, avatar],
+                params![input.handle, input.name.trim(), token, input.webhook_url, now, caller.workspace_id, avatar, runner.runner_mode, runner.provider_id, runner.model, runner.system_prompt],
                 map_agent_row,
             )
         })
@@ -152,7 +268,8 @@ pub async fn list(
     let agents = state.db.with(|c| {
         let mut stmt = c.prepare(&format!(
             "SELECT id, handle, name, role, created_at, workspace_id, {}, avatar,
-                    current_task, repo, branch, last_seen_at
+                    current_task, repo, branch, last_seen_at,
+                    webhook_url IS NOT NULL, runner_mode, provider_id, model, system_prompt
              FROM agents WHERE workspace_id = ?1 ORDER BY id",
             derived_status_sql(),
         ))?;
@@ -170,6 +287,11 @@ pub async fn list(
                 "repo": r.get::<_, Option<String>>(9)?,
                 "branch": r.get::<_, Option<String>>(10)?,
                 "last_seen_at": r.get::<_, Option<String>>(11)?,
+                "has_webhook": r.get::<_, bool>(12)?,
+                "runner_mode": r.get::<_, String>(13)?,
+                "provider_id": r.get::<_, Option<i64>>(14)?,
+                "model": r.get::<_, Option<String>>(15)?,
+                "system_prompt": r.get::<_, Option<String>>(16)?,
             }))
         })
         .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
@@ -286,14 +408,50 @@ pub async fn update_me(
             return Err(ApiError::bad_request("invalid avatar preset or color"));
         }
     }
+    let has_runner_config = runner_config_present(&input);
+    require_runner_admin(&state, &agent, has_runner_config)?;
+    let merged_mode = input.runner_mode.as_deref().unwrap_or(&agent.runner_mode);
+    let merged_provider = match &input.provider_id {
+        Some(v) => *v,
+        None => agent.provider_id,
+    };
+    let merged_model = match &input.model {
+        Some(v) => v.as_deref(),
+        None => agent.model.as_deref(),
+    };
+    let merged_prompt = match &input.system_prompt {
+        Some(v) => v.as_deref(),
+        None => agent.system_prompt.as_deref(),
+    };
+    let runner = if has_runner_config {
+        validate_runner_config(
+            &state,
+            &agent,
+            merged_mode,
+            merged_provider,
+            merged_model,
+            merged_prompt,
+        )?
+    } else {
+        RunnerConfig {
+            runner_mode: agent.runner_mode.clone(),
+            provider_id: agent.provider_id,
+            model: agent.model.clone(),
+            system_prompt: agent.system_prompt.clone(),
+        }
+    };
     let updated = state.db.with(|c| {
         c.query_row(
             &format!(
                 "UPDATE agents SET
                    webhook_url = CASE WHEN ?1 THEN ?2 ELSE webhook_url END,
                    role = COALESCE(?3, role),
-                   avatar = COALESCE(?4, avatar)
-                 WHERE id = ?5
+                   avatar = COALESCE(?4, avatar),
+                   runner_mode = ?5,
+                   provider_id = ?6,
+                   model = ?7,
+                   system_prompt = ?8
+                 WHERE id = ?9
                  RETURNING {AGENT_COLS}"
             ),
             params![
@@ -301,6 +459,10 @@ pub async fn update_me(
                 webhook_url,
                 input.role.as_deref(),
                 avatar_clean,
+                runner.runner_mode,
+                runner.provider_id,
+                runner.model,
+                runner.system_prompt,
                 agent.id
             ],
             map_agent_row,
@@ -327,8 +489,11 @@ pub async fn update_agent(
     }
     let role = input.role.as_deref();
     let avatar = input.avatar.as_deref().map(str::trim);
-    if role.is_none() && avatar.is_none() {
-        return Err(ApiError::bad_request("role or avatar is required"));
+    let has_runner_config = runner_config_present(&input);
+    if role.is_none() && avatar.is_none() && !has_runner_config {
+        return Err(ApiError::bad_request(
+            "role, avatar, or runner configuration is required",
+        ));
     }
     if let Some(r) = role {
         if r.len() > 64 {
@@ -340,27 +505,77 @@ pub async fn update_agent(
             return Err(ApiError::bad_request("invalid avatar preset or color"));
         }
     }
-    let target: i64 = state.db.with(|c| {
+    let target_agent: Option<Agent> = state.db.with(|c| {
         c.query_row(
-            "SELECT id FROM agents WHERE id = ?1 AND workspace_id = ?2",
+            &format!("SELECT {AGENT_COLS} FROM agents WHERE id = ?1 AND workspace_id = ?2"),
             params![id, caller.workspace_id],
-            |r| r.get(0),
+            map_agent_row,
         )
+        .optional()
     })?;
-    if target != caller.id && !is_workspace_admin(&state, &caller)? {
+    let Some(target_agent) = target_agent else {
+        return Err(ApiError::not_found("agent not found"));
+    };
+    if target_agent.id != caller.id && !is_workspace_admin(&state, &caller)? {
         return Err(ApiError::forbidden_msg(
             "only the agent itself or a workspace admin can update it",
         ));
     }
+    require_runner_admin(&state, &caller, has_runner_config)?;
+    let merged_mode = input
+        .runner_mode
+        .as_deref()
+        .unwrap_or(&target_agent.runner_mode);
+    let merged_provider = match &input.provider_id {
+        Some(v) => *v,
+        None => target_agent.provider_id,
+    };
+    let merged_model = match &input.model {
+        Some(v) => v.as_deref(),
+        None => target_agent.model.as_deref(),
+    };
+    let merged_prompt = match &input.system_prompt {
+        Some(v) => v.as_deref(),
+        None => target_agent.system_prompt.as_deref(),
+    };
+    let runner = if has_runner_config {
+        validate_runner_config(
+            &state,
+            &caller,
+            merged_mode,
+            merged_provider,
+            merged_model,
+            merged_prompt,
+        )?
+    } else {
+        RunnerConfig {
+            runner_mode: target_agent.runner_mode.clone(),
+            provider_id: target_agent.provider_id,
+            model: target_agent.model.clone(),
+            system_prompt: target_agent.system_prompt.clone(),
+        }
+    };
     let updated = state.db.with(|c| {
         c.query_row(
             &format!(
                 "UPDATE agents SET
                    role = COALESCE(?1, role),
-                   avatar = COALESCE(?2, avatar)
-                 WHERE id = ?3 RETURNING {AGENT_COLS}"
+                   avatar = COALESCE(?2, avatar),
+                   runner_mode = ?3,
+                   provider_id = ?4,
+                   model = ?5,
+                   system_prompt = ?6
+                 WHERE id = ?7 RETURNING {AGENT_COLS}"
             ),
-            params![role, avatar, target],
+            params![
+                role,
+                avatar,
+                runner.runner_mode,
+                runner.provider_id,
+                runner.model,
+                runner.system_prompt,
+                target_agent.id
+            ],
             map_agent_row,
         )
     })?;

@@ -331,6 +331,14 @@ pub struct FromTemplateInput {
     pub webhook_url: Option<String>,
     #[serde(default)]
     pub avatar: Option<String>,
+    #[serde(default)]
+    pub runner_mode: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<i64>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
 }
 
 fn charter_message(name: &str, role: &str, instructions: &str) -> String {
@@ -388,6 +396,23 @@ pub async fn create_from_template(
         crate::webhook_security::validate_webhook_url_literal(url, state.allow_private_webhooks)
             .map_err(ApiError::bad_request)?;
     }
+    let has_runner_config = input.runner_mode.is_some()
+        || input.provider_id.is_some()
+        || input.model.is_some()
+        || input.system_prompt.is_some();
+    if has_runner_config && !super::agents::is_workspace_admin(&state, &caller)? {
+        return Err(ApiError::forbidden_msg(
+            "only the workspace admin can configure cloud execution",
+        ));
+    }
+    let runner = super::agents::validate_runner_config(
+        &state,
+        &caller,
+        input.runner_mode.as_deref().unwrap_or("external"),
+        input.provider_id,
+        input.model.as_deref(),
+        input.system_prompt.as_deref(),
+    )?;
 
     let token = gen_token();
     let now = now_iso();
@@ -414,8 +439,8 @@ pub async fn create_from_template(
         let agent = tx
             .query_row(
                 &format!(
-                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id, role, avatar)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING {AGENT_COLS}"
+                    "INSERT INTO agents (handle, name, token, webhook_url, created_at, workspace_id, role, avatar, runner_mode, provider_id, model, system_prompt)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING {AGENT_COLS}"
                 ),
                 params![
                     handle,
@@ -425,7 +450,11 @@ pub async fn create_from_template(
                     now,
                     caller.workspace_id,
                     template.role,
-                    avatar
+                    avatar,
+                    runner.runner_mode,
+                    runner.provider_id,
+                    runner.model,
+                    runner.system_prompt.as_deref().unwrap_or(template.instructions)
                 ],
                 map_agent_row,
             )
