@@ -2633,7 +2633,7 @@
   });
   $('#nudge-open-providers')?.addEventListener('click', () => openProvidersDialog());
   $('#nudge-copy-cli')?.addEventListener('click', async (e) => {
-    try { await navigator.clipboard.writeText('npx aghub init'); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: npx aghub init'); }
+    try { await navigator.clipboard.writeText(cliInitCommand()); e.currentTarget.textContent = 'Copied — run in terminal'; } catch { toast('Run: ' + cliInitCommand()); }
   });
 
   $('#add-agent').addEventListener('click', openAddAgentDialog);
