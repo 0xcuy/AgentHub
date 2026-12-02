@@ -711,19 +711,25 @@
 
   /* ---------- agent controls: queue, context, memory file (P2) ---------- */
   function contextLine(ctx) {
-    if (!ctx) return '<p class="agent-sub">konteks: belum melapor</p>';
+    if (!ctx) return '<p class="agent-sub">context: has not reported</p>';
     const pct = typeof ctx.used_pct === 'number' ? ctx.used_pct : null;
     const tone = ctx.state === 'compacting' ? 'var(--err)' : ctx.state === 'tight' ? 'var(--warn)' : 'var(--ok)';
     const bar = pct == null ? '' : `
       <span class="ctx-bar" aria-hidden="true" style="display:inline-block;width:90px;height:6px;border-radius:3px;background:var(--line,#333);vertical-align:middle;overflow:hidden">
         <span style="display:block;height:100%;width:${Math.min(pct, 100)}%;background:${tone}"></span>
       </span>`;
-    return `<p class="agent-sub">${bar} <span style="color:${tone}">${esc(ctx.label)}</span>${ctx.stale ? ' · laporan usang' : ''}</p>`;
+    return `<p class="agent-sub">${bar} <span style="color:${tone}">${esc(ctx.label)}</span>${ctx.stale ? ' · report stale' : ''}</p>`;
   }
 
   function queueStatusBadge(status) {
     const tone = status === 'done' ? 'ok' : status === 'failed' ? 'err' : status === 'processing' ? 'warn' : '';
     return `<span class="badge ${tone}">${esc(status)}</span>`;
+  }
+
+  // Queue kinds are stable API values (pesan/tugas/pertanyaan); show an
+  // English label for display only.
+  function queueKindLabel(kind) {
+    return { pesan: 'message', tugas: 'task', pertanyaan: 'question' }[kind] || kind;
   }
 
   async function renderAgentControls(panel, agent) {
@@ -745,37 +751,37 @@
     panel.innerHTML = `
       <div class="view-bar" style="padding:0 0 8px">
         <span class="muted" style="font-size:var(--fs-sm)">
-          antrean: ${counts.queued || 0} menunggu · ${counts.processing || 0} diproses ·
-          ${counts.done || 0} selesai · ${counts.failed || 0} gagal · ${counts.cancelled || 0} dibatalkan
-          ${paused ? ` · <b style="color:var(--warn)">DIJEDA${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
+          queue: ${counts.queued || 0} waiting · ${counts.processing || 0} processing ·
+          ${counts.done || 0} done · ${counts.failed || 0} failed · ${counts.cancelled || 0} cancelled
+          ${paused ? ` · <b style="color:var(--warn)">PAUSED${queue.control?.paused_reason ? `: ${esc(queue.control.paused_reason)}` : ''}</b>` : ''}
         </span>
         <span class="spacer"></span>
         <button type="button" class="btn btn-sm" data-queue-toggle="${agent.id}" data-paused="${paused}">
-          ${paused ? 'Lanjutkan antrean' : 'Jeda antrean'}
+          ${paused ? 'Resume queue' : 'Pause queue'}
         </button>
       </div>
-      ${items.length === 0 ? '<p class="faint" style="margin:4px 0 12px">Antrean kosong.</p>' : `
+      ${items.length === 0 ? '<p class="faint" style="margin:4px 0 12px">Queue is empty.</p>' : `
       <div class="queue-list" style="margin-bottom:12px">
         ${items.map((it) => `
           <div class="queue-row" data-queue-item="${it.id}" style="padding:6px 0;border-bottom:1px solid var(--line,#2a2a2a)">
             <span class="mono" style="font-size:var(--fs-sm)">#${it.id}</span>
             ${queueStatusBadge(it.status)}
             <span>${esc(it.title)}</span>
-            <span class="muted" style="font-size:var(--fs-sm)">${esc(it.kind)}${it.attempts ? ` · coba ${it.attempts}` : ''}${it.last_error ? ` · ${esc(it.last_error)}` : ''}${it.outcome ? ` · ${esc(it.outcome)}` : ''}</span>
+            <span class="muted" style="font-size:var(--fs-sm)">${esc(queueKindLabel(it.kind))}${it.attempts ? ` · attempt ${it.attempts}` : ''}${it.last_error ? ` · ${esc(it.last_error)}` : ''}${it.outcome ? ` · ${esc(it.outcome)}` : ''}</span>
             <span class="row-actions">
-              ${(it.status === 'queued' || it.status === 'processing') ? `<button type="button" class="btn btn-sm" data-queue-cancel="${it.id}">Batalkan</button>` : ''}
-              ${(it.status === 'failed' || it.status === 'cancelled') ? `<button type="button" class="btn btn-sm" data-queue-retry="${it.id}">Coba lagi</button>` : ''}
+              ${(it.status === 'queued' || it.status === 'processing') ? `<button type="button" class="btn btn-sm" data-queue-cancel="${it.id}">Cancel</button>` : ''}
+              ${(it.status === 'failed' || it.status === 'cancelled') ? `<button type="button" class="btn btn-sm" data-queue-retry="${it.id}">Retry</button>` : ''}
             </span>
           </div>`).join('')}
       </div>`}
       <details class="memory-file" ${file.changes ? 'open' : ''}>
-        <summary style="cursor:pointer"><b>Memori @${esc(agent.handle)}</b> <span class="muted">(${file.count} baris · sunting lalu simpan)</span></summary>
+        <summary style="cursor:pointer"><b>Memory @${esc(agent.handle)}</b> <span class="muted">(${file.count} lines · edit then save)</span></summary>
         <textarea class="memory-editor" spellcheck="false" rows="14"
           style="width:100%;margin-top:8px;font-family:var(--mono,monospace);font-size:var(--fs-sm)"
-          aria-label="Memori @${esc(agent.handle)}">${esc(file.markdown || '')}</textarea>
+          aria-label="Memory @${esc(agent.handle)}">${esc(file.markdown || '')}</textarea>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
-          <button type="button" class="btn btn-primary btn-sm" data-memory-save="${esc(agent.handle)}">Simpan memori</button>
-          <span class="muted" style="font-size:var(--fs-sm)">baris yang diubah diperbarui, baris baru ditambah, baris dihapus dihapus.</span>
+          <button type="button" class="btn btn-primary btn-sm" data-memory-save="${esc(agent.handle)}">Save memory</button>
+          <span class="muted" style="font-size:var(--fs-sm)">changed lines are updated, new lines are added, deleted lines are removed.</span>
         </div>
       </details>`;
 
@@ -786,9 +792,9 @@
       try {
         await api(`/v1/agents/${agent.id}/queue/${isPaused ? 'resume' : 'pause'}`, {
           method: 'POST',
-          body: JSON.stringify(isPaused ? {} : { reason: 'dijeda dari panel kendali agent' }),
+          body: JSON.stringify(isPaused ? {} : { reason: 'paused from the agent control panel' }),
         });
-        toast(isPaused ? 'Antrean dilanjutkan' : 'Antrean dijeda');
+        toast(isPaused ? 'Queue resumed' : 'Queue paused');
         await renderAgentControls(panel, agent);
       } catch (err) {
         btn.disabled = false;
@@ -801,9 +807,9 @@
         try {
           await api(`/v1/queue/${b.dataset.queueCancel}/cancel`, {
             method: 'POST',
-            body: JSON.stringify({ reason: 'dibatalkan dari panel kendali agent' }),
+            body: JSON.stringify({ reason: 'cancelled from the agent control panel' }),
           });
-          toast(`Item #${b.dataset.queueCancel} dibatalkan`);
+          toast(`Item #${b.dataset.queueCancel} cancelled`);
           await renderAgentControls(panel, agent);
         } catch (err) {
           b.disabled = false;
@@ -815,7 +821,7 @@
         b.disabled = true;
         try {
           await api(`/v1/queue/${b.dataset.queueRetry}/retry`, { method: 'POST', body: '{}' });
-          toast(`Item #${b.dataset.queueRetry} dikembalikan ke antrean`);
+          toast(`Item #${b.dataset.queueRetry} returned to the queue`);
           await renderAgentControls(panel, agent);
         } catch (err) {
           b.disabled = false;
@@ -832,12 +838,12 @@
           body: JSON.stringify({ agent: agent.handle, markdown: area.value, revision: file.revision }),
         });
         const c = saved.changes || {};
-        toast(`Memori disimpan · ${c.created || 0} baru, ${c.updated || 0} diubah, ${c.deleted || 0} dihapus`);
+        toast(`Memory saved · ${c.created || 0} new, ${c.updated || 0} updated, ${c.deleted || 0} deleted`);
         area.value = saved.markdown || area.value;
         file.revision = saved.revision;
       } catch (err) {
         if (err.code === 'stale_draft') {
-          toast('File memori berubah sejak dibuka — dimuat ulang, silakan ulangi suntingan', 'err');
+          toast('Memory file changed since it was opened — reloaded, please redo your edits', 'err');
           await renderAgentControls(panel, agent);
         } else {
           toast(err.message, 'err');
@@ -1049,9 +1055,9 @@
         text: [
           `export AGHUB_URL="${origin}"`,
           `export AGHUB_TOKEN="${token}"`,
-          '# Tes koneksi agent:',
+          '# Test the agent connection:',
           'curl -fsS -H "Authorization: Bearer $AGHUB_TOKEN" "$AGHUB_URL/v1/agents/me"',
-          '# Jika binary aghub sudah terpasang:',
+          '# If the aghub binary is already installed:',
           'aghub status',
         ].join('\n'),
       },
@@ -1088,7 +1094,7 @@
         text: [
           `export AGHUB_URL="${origin}"`,
           `export AGHUB_TOKEN="${token}"`,
-          '# Jalankan di tmux pane agar @mention otomatis membangunkan Vibe:',
+          '# Run in a tmux pane so @mentions automatically wake Vibe:',
           'aghub watch --tmux \'<session:pane>\' &',
         ].join('\n'),
         prompt: [
@@ -2159,7 +2165,7 @@
     const btn = $('#mode-toggle');
     if (!btn) return;
     btn.setAttribute('aria-pressed', String(m === 'advanced'));
-    btn.title = m === 'advanced' ? 'Sembunyikan fitur governance' : 'Tampilkan fitur governance (ledger, runs, handoffs)';
+    btn.title = m === 'advanced' ? 'Hide governance features' : 'Show governance features (ledger, runs, handoffs)';
     $('#mode-toggle-label').textContent = m === 'advanced' ? 'Simple mode' : 'Advanced mode';
   }
   function setMode(next) {
@@ -2337,7 +2343,7 @@
     const msg = $('#aa-desc-msg');
     const text = $('#aa-description').value.trim();
     msg.textContent = '';
-    if (!text) { msg.textContent = 'Tulis satu kalimat dulu.'; return; }
+    if (!text) { msg.textContent = 'Write one sentence first.'; return; }
     const btn = $('#aa-suggest');
     btn.disabled = true;
     try {
@@ -2810,14 +2816,14 @@
           <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} unread · ${items.length} total</span>
         </div>
         <div style="padding:0 12px 12px">
-          <h4 style="margin:6px 0 10px">Preferensi (off = tidak ada notifikasi)</h4>
+          <h4 style="margin:6px 0 10px">Preferences (off = no notifications)</h4>
           <div class="notify-prefs">
-            ${toggle('approvals', 'Persetujuan dibutuhkan', 'approval gate + item action_approval di Needs You')}
-            ${toggle('completions', 'Task selesai', 'toggle terpisah — bisa dimatikan sendiri')}
+            ${toggle('approvals', 'Approvals needed', 'approval gate + action_approval items in Needs You')}
+            ${toggle('completions', 'Task completed', 'separate toggle — can be turned off on its own')}
           </div>
         </div>
-        <h4 style="margin:8px 12px 6px">Riwayat</h4>
-        ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">Belum ada notifikasi. Nyalakan preferensi di atas untuk diberi tahu saat approval menunggu.</p>` : ''}
+        <h4 style="margin:8px 12px 6px">History</h4>
+        ${items.length === 0 ? `<p class="faint" style="margin:8px 12px">No notifications yet. Turn on the preferences above to be notified when an approval is waiting.</p>` : ''}
         ${items.map((n) => `
         <div class="notify-row ${n.read_at ? '' : 'unread'}" data-notify="${n.id}" data-deep="${esc(n.deep_link)}">
           <span class="notify-dot" aria-hidden="true"></span>
@@ -2836,7 +2842,7 @@
               method: 'PUT',
               body: JSON.stringify({ [input.dataset.pref]: input.checked }),
             });
-            toast(`Notifikasi ${input.dataset.pref === 'approvals' ? 'persetujuan' : 'completion'} ${input.checked ? 'nyala' : 'mati'}`);
+            toast(`${input.dataset.pref === 'approvals' ? 'Approval' : 'Completion'} notifications ${input.checked ? 'on' : 'off'}`);
           } catch (e) {
             input.checked = !input.checked;
             toast(e.message, 'err');
@@ -2912,35 +2918,35 @@
       const myPending = pending.filter((a) => a.agent_id === meId).length;
       stream.innerHTML = `<div class="listpane">
         <div class="view-bar">
-          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approval pending${myPending ? ` (${myPending} milikmu)` : ''}</span>
+          <span class="muted" style="font-size:var(--fs-sm)">${tasks.length} tasks · ${pending.length} approvals pending${myPending ? ` (${myPending} yours)` : ''}</span>
           <span class="muted" style="font-size:var(--fs-sm)">CLI: <span class="mono">aghub task list</span></span>
         </div>
         ${pending.length ? `
         <div style="padding:0 12px 12px">
-          <h4 style="margin:6px 0 10px">Menunggu keputusan ${isAdmin ? '' : '(hanya admin yang bisa memutuskan)'}</h4>
+          <h4 style="margin:6px 0 10px">Waiting for a decision ${isAdmin ? '' : '(only admins can decide)'}</h4>
           ${pending.map((a, x) => `
           <div class="approval-card enter" style="--d:${stag(x)}ms" data-approval="${a.id}">
             <div class="task-title"><span class="risk-${esc(a.risk_level)}">[${esc(a.risk_level || 'medium').toUpperCase()}]</span> ${esc(a.action)}</div>
             <div class="approval-cmd">${esc(a.command_preview)}</div>
-            <p class="task-sub">oleh @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
-            ${a.matched_policy ? `<p class="faint" style="font-size:var(--fs-sm)">Di-gate oleh policy: ${esc(a.matched_policy)}</p>` : ''}
+            <p class="task-sub">by @${esc(a.agent_handle)} · approval #${a.id}${a.task_id ? ` · task ${a.task_id}` : ''}</p>
+            ${a.matched_policy ? `<p class="faint" style="font-size:var(--fs-sm)">Gated by policy: ${esc(a.matched_policy)}</p>` : ''}
             ${isAdmin ? `
             <div class="approval-actions">
-              <input class="approval-note" type="text" maxlength="500" placeholder="Alasan keputusan (opsional)…" aria-label="Alasan keputusan approval #${a.id}">
+              <input class="approval-note" type="text" maxlength="500" placeholder="Decision reason (optional)…" aria-label="Decision reason for approval #${a.id}">
               <button class="btn btn-primary btn-sm" data-decide="${a.id}" data-decision="approved">Approve</button>
               <button class="btn btn-sm" style="color:var(--err)" data-decide="${a.id}" data-decision="rejected">Reject</button>
             </div>
-            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Pakai balasan ini sebagai alasan">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
+            ${(a.suggested_replies || []).length ? `<div class="approval-actions">${a.suggested_replies.map((r) => `<button class="btn btn-sm" type="button" data-reply="${escAttr(r)}" title="Use this reply as the reason">${esc(r)}</button>`).join('')}</div>` : ''}` : ''}
           </div>`).join('')}
         </div>` : ''}
         <h4 style="margin:8px 12px 6px">Task queue</h4>
-        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue kosong — buat via <span class="mono">aghub task create</span>.</p>` : ''}
+        ${tasks.length === 0 ? `<p class="faint" style="margin:8px 12px">Queue is empty — create one via <span class="mono">aghub task create</span>.</p>` : ''}
         ${tasks.map((t, x) => `
         <div class="task-row enter" style="--d:${stag(x)}ms" data-task="${t.id}">
           <div class="task-main">
             <div class="task-title">${esc(t.title)} ${taskStatusBadge(t.status)}</div>
             ${t.description ? `<p class="task-sub">${esc(t.description)}</p>` : ''}
-            <p class="task-sub">#${t.id} · oleh @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'belum di-claim'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
+            <p class="task-sub">#${t.id} · by @${esc(t.created_by_handle)} · ${t.assigned_to_handle ? `assignee @${esc(t.assigned_to_handle)}` : 'unclaimed'}${t.proof_summary ? ` · proof: ${esc(t.proof_summary)}` : ''}</p>
           </div>
         </div>`).join('')}
       </div>`;

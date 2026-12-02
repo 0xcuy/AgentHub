@@ -3,7 +3,7 @@
 //! The hub never guesses how full an agent's context is: the agent reports
 //! `used_tokens` / `max_tokens` on its heartbeat-style cadence and the hub
 //! turns that into a percentage, a compaction threshold and a plain-language
-//! label the human can read ("memori 72% penuh — dipadatkan otomatis pada
+//! label the human can read ("memory 72% full — auto-compacted at
 //! 80%"). A report older than the stale window reads as unknown rather than
 //! being shown as current.
 
@@ -68,17 +68,17 @@ fn classify(used_pct: i64, compact_at_pct: i64) -> &'static str {
 
 pub fn label_for(state: &'static str, used_pct: Option<i64>, compact_at_pct: i64) -> String {
     match (state, used_pct) {
-        ("unknown", _) => "belum melapor — ukuran konteks tidak diketahui".to_string(),
+        ("unknown", _) => "has not reported — context size unknown".to_string(),
         ("compacting", Some(pct)) => {
-            format!("memori {pct}% penuh — di atas ambang {compact_at_pct}%, sedang dipadatkan")
+            format!("memory {pct}% full — above the {compact_at_pct}% threshold, compacting now")
         }
         ("tight", Some(pct)) => {
-            format!("memori {pct}% penuh — dipadatkan otomatis pada {compact_at_pct}%")
+            format!("memory {pct}% full — auto-compacted at {compact_at_pct}%")
         }
         (_, Some(pct)) => {
-            format!("memori {pct}% penuh — dipadatkan otomatis pada {compact_at_pct}%")
+            format!("memory {pct}% full — auto-compacted at {compact_at_pct}%")
         }
-        _ => "belum melapor — ukuran konteks tidak diketahui".to_string(),
+        _ => "has not reported — context size unknown".to_string(),
     }
 }
 
@@ -114,7 +114,7 @@ fn status_from(agent: &Agent, report: Option<(ContextReport, bool)>) -> ContextS
             last_compacted_at: report.last_compacted_at,
             reported_at: Some(report.reported_at),
             label: format!(
-                "laporan terakhir {pct}% sudah usang — minta agent melapor lagi",
+                "last report of {pct}% is stale — ask the agent to report again",
                 pct = report.used_pct
             ),
         },
@@ -312,10 +312,10 @@ mod tests {
     fn labels_say_the_number_and_the_threshold() {
         assert_eq!(
             label_for("tight", Some(72), 80),
-            "memori 72% penuh — dipadatkan otomatis pada 80%"
+            "memory 72% full — auto-compacted at 80%"
         );
-        assert!(label_for("compacting", Some(84), 80).contains("sedang dipadatkan"));
-        assert!(label_for("unknown", None, 80).starts_with("belum melapor"));
+        assert!(label_for("compacting", Some(84), 80).contains("compacting now"));
+        assert!(label_for("unknown", None, 80).starts_with("has not reported"));
     }
 
     #[test]

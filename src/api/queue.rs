@@ -30,6 +30,8 @@ const MAX_ITEMS_PER_AGENT: i64 = 500;
 /// table cannot grow without bound.
 const MAX_HISTORY_PER_AGENT: i64 = 500;
 const MAX_LIMIT: i64 = 200;
+/// Stable API kind values (message/task/question in English; kept as-is for
+/// wire compatibility with existing clients and the migration 0038 CHECK).
 const KINDS: &[&str] = &["pesan", "tugas", "pertanyaan"];
 
 #[derive(Clone, Debug, Serialize)]
@@ -568,7 +570,7 @@ pub async fn cancel(
 
 /// POST /v1/queue/{id}/retry — put a failed, cancelled or stuck item back in
 /// the queue. A processing item is only recoverable once its claim is older
-/// than the stuck threshold, the same rule the "Butuh kamu" queue uses.
+/// than the stuck threshold, the same rule the "Needs You" queue uses.
 pub async fn retry(
     State(state): State<AppState>,
     headers: HeaderMap,

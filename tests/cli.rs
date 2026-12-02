@@ -651,7 +651,7 @@ fn wake_summary_covers_dm_channel_mail_and_loop_guard() {
     });
     let w = watch::summarize_event(&dm, &names).unwrap();
     assert_eq!(w.receipt_id, 11);
-    assert!(w.text.starts_with("[agenthub] DM dari sekar"), "{}", w.text);
+    assert!(w.text.starts_with("[agenthub] DM from sekar"), "{}", w.text);
     assert!(w.text.contains("cek deploy sekarang"));
 
     let chan = json!({
@@ -672,7 +672,7 @@ fn wake_summary_covers_dm_channel_mail_and_loop_guard() {
         "receipt_id": 13,
         "message": {
             "id": 23, "channel_id": null, "sender_id": 2,
-            "sender_handle": "echo-bot", "body": "[agenthub] DM dari x: y", "urgent": false,
+            "sender_handle": "echo-bot", "body": "[agenthub] DM from x: y", "urgent": false,
         }
     });
     assert!(watch::summarize_event(&echo, &names).is_none());
@@ -682,7 +682,7 @@ fn wake_summary_covers_dm_channel_mail_and_loop_guard() {
         "mail": { "id": 3, "sender_id": 2, "sender_handle": "fable", "subject": "laporan mingguan" }
     });
     let w = watch::summarize_event(&mail, &names).unwrap();
-    assert!(w.text.contains("Mail dari fable"), "{}", w.text);
+    assert!(w.text.contains("Mail from fable"), "{}", w.text);
     assert_eq!(w.receipt_id, 0, "mail events are not receipt-deduped");
 }
 
@@ -820,7 +820,7 @@ fn listen_trigger_dedups_and_loop_guards() {
     });
     let echo = json!({
         "id": 8, "type": "dm", "receipt_id": 12,
-        "message": { "body": "[agenthub] DM dari x: y" }
+        "message": { "body": "[agenthub] DM from x: y" }
     });
     let task = json!({ "id": 9, "type": "task", "action": "created", "task": { "id": 1 } });
     let correction_queued = json!({

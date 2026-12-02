@@ -1652,7 +1652,7 @@ paths:
       description: >
         The workspace admin, the item's creator or its target agent may retry.
         A processing item is recoverable once its claim is older than the stuck
-        threshold (30 minutes), which is what the Butuh kamu panel offers for
+        threshold (30 minutes), which is what the Needs You panel offers for
         stuck work; a live claim answers 409.
       parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
       security: [{ bearerAuth: [] }]
@@ -1700,8 +1700,8 @@ paths:
       description: >
         The hub never guesses context pressure: the agent reports used and max
         tokens and the hub derives the state (ok, tight, compacting or unknown
-        when the report is stale) and a human label such as "memori 72% penuh
-        — dipadatkan otomatis pada 80%". Emits an agent_context SSE event.
+        when the report is stale) and a human label such as "memory 72% full
+        — auto-compacted at 80%". Emits an agent_context SSE event.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1732,7 +1732,7 @@ paths:
   /v1/contexts:
     get:
       summary: Every agent in the workspace with its context status
-      description: Agents that have not reported carry the unknown state so the UI can show "belum melapor".
+      description: Agents that have not reported carry the unknown state so the UI can show "has not reported".
       security: [{ bearerAuth: [] }]
       responses:
         "200": { description: "OK; returns { contexts }" }
@@ -1741,7 +1741,7 @@ paths:
     get:
       summary: Everything waiting on a human, across approvals, triage and stuck queues
       description: >
-        One queue for the "Butuh kamu" panel: pending approvals, pending triage
+        One queue for the "Needs You" panel: pending approvals, pending triage
         items and agents whose queue is stuck, sorted by risk then age.
         `counts` breaks the total down by source; a non-admin viewer only sees
         its own agent's items and the viewer block says so.
