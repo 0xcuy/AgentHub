@@ -440,3 +440,42 @@ async fn onboarding_copy_uses_install_script_and_init_commands() {
     );
     assert!(starter.contains(INSTALL) && starter.contains(INIT));
 }
+
+/// The installer promised by the UI must exist on the hub itself, with shell
+/// content, the standard security-header set, and no embedded credentials.
+#[tokio::test]
+async fn install_script_endpoint_serves_real_script() {
+    let base = hub().await;
+    let res = reqwest::Client::new()
+        .get(format!("{base}/install.sh"))
+        .send()
+        .await
+        .expect("GET /install.sh");
+    assert_eq!(res.status(), 200);
+    for name in SECURITY_HEADERS {
+        assert!(
+            res.headers().contains_key(name),
+            "/install.sh must carry {name}"
+        );
+    }
+    assert_eq!(
+        res.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/x-shellscript; charset=utf-8")
+    );
+    let body = res.text().await.expect("install.sh body");
+    assert_eq!(body, include_str!("../scripts/install.sh"));
+    assert!(body.starts_with("#!/bin/sh\n"));
+    assert!(body.len() > 1_000, "installer must be a real script");
+    assert!(body.contains("SHA256SUMS"));
+    assert!(body.contains("unknown-linux-gnu"));
+    assert!(body.contains("apple-darwin"));
+    assert!(body.contains("aghub init claude-code --url https://hub.sieralabs.com"));
+    for forbidden in ["siera-agents", "headsup-github-token", "AGHUB_TOKEN="] {
+        assert!(
+            !body.contains(forbidden),
+            "installer must not embed credential material or local secret names: {forbidden}"
+        );
+    }
+}

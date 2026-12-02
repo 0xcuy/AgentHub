@@ -52,7 +52,9 @@ tables = [r[0] for r in c.execute(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
 print(f"{len(tables)} tables restored")
 for t in tables:
-    print(f"  {t}: {c.execute(f'SELECT COUNT(*) FROM \"{t}\"').fetchone()[0]} rows")
+    quoted = t.replace('"', '""')
+    count = c.execute(f'SELECT COUNT(*) FROM "{quoted}"').fetchone()[0]
+    print(f"  {t}: {count} rows")
 PY
     echo "scratch restore verified; the live database was not touched"
     exit 0

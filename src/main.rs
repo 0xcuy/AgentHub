@@ -109,6 +109,7 @@ fn build_app(state: aghub::state::AppState) -> Router {
         .route("/security", get(security_page))
         .route("/about", get(about_page))
         .route("/docs", get(aghub::ui::docs_page))
+        .route("/install.sh", get(aghub::ui::install_script))
         .route("/changelog", get(aghub::ui::changelog_page))
         .route("/changelog.js", get(aghub::ui::changelog_script))
         .route("/openapi.yaml", get(aghub::ui::openapi_spec))

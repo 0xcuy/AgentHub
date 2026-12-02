@@ -121,6 +121,25 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "message post failed");
+
+    // Include a real FTS row so the backup must round-trip the FTS5 virtual
+    // table without trying to recreate its SQLite-managed shadow tables.
+    st.db
+        .with(|c| {
+            let agent_id: i64 = c.query_row("SELECT id FROM agents LIMIT 1", [], |r| r.get(0))?;
+            c.execute(
+                "INSERT INTO memories (agent_id, scope, kind, content, tags, created_at) \
+                 VALUES (?1, 'private', 'fakta', ?2, '[]', '2026-01-01T00:00:00Z')",
+                rusqlite::params![agent_id, "backup fts memory"],
+            )?;
+            let memory_id = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO memories_fts (content, memory_id) VALUES (?1, ?2)",
+                rusqlite::params!["backup fts memory", memory_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
     drop(app);
 
     let counts = |st: &aghub::state::AppState| -> (i64, i64, i64, i64, i64, i64) {
@@ -169,6 +188,7 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     let out = Command::new("bash")
         .arg("scripts/restore.sh")
         .env("AGHUB_RESTORE_TO", &restored)
+        .env("AGHUB_BIN", env!("CARGO_BIN_EXE_aghub"))
         .arg(dump.as_os_str())
         .output()
         .unwrap();
@@ -211,6 +231,14 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
         body, "backup roundtrip message",
         "restored message lost its body"
     );
+    let fts_hits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'backup'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fts_hits, 1, "restored FTS index lost the memory row");
     let sig: String = conn
         .query_row("SELECT signature_hex FROM audit_ledger LIMIT 1", [], |r| {
             r.get(0)
@@ -225,6 +253,7 @@ async fn backup_and_scratch_restore_roundtrip_in_local_mode() {
     let out = Command::new("bash")
         .arg("scripts/restore.sh")
         .env("AGHUB_RESTORE_TO", &poisoned)
+        .env("AGHUB_BIN", env!("CARGO_BIN_EXE_aghub"))
         .env("LEDGER_KEY", &wrong)
         .arg(dump.as_os_str())
         .output()

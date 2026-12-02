@@ -61,7 +61,28 @@ s = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 snap = sqlite3.connect(":memory:")
 s.backup(snap)
 s.close()
-sys.stdout.write("\n".join(snap.iterdump()) + "\n")
+# sqlite3.iterdump emits FTS5 shadow tables as ordinary tables, but SQLite
+# already creates those shadows when the CREATE VIRTUAL TABLE statement is
+# replayed. Restoring must therefore skip the shadow CREATE/INSERT lines; the
+# INSERT into the FTS virtual table itself rebuilds the index contents.
+fts_tables = [
+    row[0]
+    for row in snap.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND lower(sql) LIKE '%using fts5%'"
+    )
+]
+suffixes = ("_config", "_content", "_data", "_docsize", "_idx", "_stat")
+def fts_shadow_statement(line):
+    for table in fts_tables:
+        for suffix in suffixes:
+            shadow = table + suffix
+            if line.startswith((f"CREATE TABLE '{shadow}'", f'CREATE TABLE "{shadow}"')):
+                return True
+            if line.startswith((f"INSERT INTO '{shadow}'", f'INSERT INTO "{shadow}"')):
+                return True
+    return False
+lines = [line for line in snap.iterdump() if not fts_shadow_statement(line)]
+sys.stdout.write("\n".join(lines) + "\n")
 PY
     }
     cat_file() { cat "$1"; }
