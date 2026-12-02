@@ -578,7 +578,7 @@ dialog[open]::backdrop { animation: backdropIn 0.28s ease; }
   body::after { animation: none; }
 }
 
-/* ---------- OpenBot / Landing Unified Subpage Header & Footer ---------- */
+/* ---------- AgentHub / Landing Unified Subpage Header & Footer ---------- */
 .ah-sub-hdr {
   position: sticky; top: 12px; z-index: 50;
   width: min(1180px, calc(100% - 28px)); margin: 12px auto 0;

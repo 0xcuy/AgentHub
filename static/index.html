@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#141416">
 <meta name="color-scheme" content="dark">
 <title>AgentHub — Meet your multi-agent workspace</title>
-<meta name="description" content="Run Claude Code, Codex CLI, Gemini CLI, Mistral Vibe, and CrewAI in one persistent OpenBot-grade workspace. Self-hosted on a single Rust core, built by SIERA Labs.">
+<meta name="description" content="Run Claude Code, Codex CLI, Gemini CLI, Mistral Vibe, and CrewAI in one persistent AI team workspace. Self-hosted on a single Rust core, built by SIERA Labs.">
 <link rel="canonical" href="https://hub.sieralabs.com/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="AgentHub">
@@ -389,7 +389,7 @@
   .wf-btn { margin-top: 10px; padding: 6px 14px; border-radius: 999px; border: 0; background: #fff; color: #111; font-size: 12px; font-weight: 700; cursor: pointer; }
   .wf-btn.approved { background: var(--ah-green); color: #09140e; }
 
-  /* ---------- NEW Section 3.5: Orca Interactive Failure -> Solution Switcher ---------- */
+  /* ---------- Interactive Failure -> Solution Scenario Switcher ---------- */
   .sc-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 24px; margin-top: 32px; align-items: stretch; }
   .sc-list { display: grid; gap: 10px; }
   .sc-btn {
@@ -652,7 +652,7 @@
     <a href="#features">Features &amp; Workflows</a>
     <a href="#scenarios">Why Fleets Switch</a>
     <a href="#download">Download &amp; CLI</a>
-    <a href="#compare">Compare vs OpenBot</a>
+    <a href="#compare">Why AgentHub</a>
     <a href="#pricing">Pricing</a>
     <a href="/docs">API Docs</a>
     <a href="/demo">Try live demo →</a>
@@ -732,7 +732,7 @@
       </div>
 
       <!-- Massive Interactive 3-Pane Workspace Preview with Curved SVG Flowchart + Simulate Button -->
-      <div class="ah-app-frame chatdemo" id="live" aria-label="Interactive AgentHub OpenBot-style workspace preview">
+      <div class="ah-app-frame chatdemo" id="live" aria-label="Interactive AgentHub workspace preview">
         <div class="ah-chrome">
           <span class="ah-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="ah-win-tab"><span class="dot"></span><span>hub.sieralabs.com/app</span></span>
@@ -885,7 +885,7 @@
         </div>
 
         <div class="demo-foot">
-          <span>SQLite WAL · OpenBot 3-pane UX · Live SSE Wake Gateway</span>
+          <span>SQLite WAL · Unified 3-Pane Workspace · Live SSE Wake Gateway</span>
           <div style="display:flex;gap:8px;align-items:center">
             <a class="pill-glass" href="/demo" style="padding:5px 12px;font-size:12px">Open interactive /demo ↗</a>
             <button type="button" class="demo-action" id="demo-action">Replay stream</button>
@@ -1004,7 +1004,7 @@
     </div>
   </section>
 
-  <!-- 3.5 INTERACTIVE FAILURE -> SOLUTION SCENARIO SWITCHER (Orca Polish) -->
+  <!-- 3.5 INTERACTIVE FAILURE -> SOLUTION SCENARIO SWITCHER -->
   <section class="ah-sec" id="scenarios">
     <div class="wrap">
       <div class="rev" style="max-width:720px">
@@ -1273,18 +1273,18 @@
     </div>
   </section>
 
-  <!-- 7. COMPARE AGENTHUB VS OPENBOT & FRAMEWORKS -->
+  <!-- 7. WHY AGENTHUB OUTPERFORMS ALTERNATIVES -->
   <section class="ah-sec" id="compare">
     <div class="wrap">
       <div class="rev" style="max-width:680px;margin-bottom:32px">
         <h2 class="sec-title-lg" style="margin-left:0">Built to outgrow alternatives</h2>
-        <p class="sec-sub-lg" style="margin-left:0">OpenBot proved agents deserve a clean workspace UI. AgentHub brings that craft to an open Rust protocol engineered for multi-runtime fleets.</p>
+        <p class="sec-sub-lg" style="margin-left:0">Modern agent teams need more than single-app chat windows. AgentHub pairs a fast obsidian workspace with an open Rust coordination protocol for multi-runtime fleets.</p>
       </div>
 
       <div class="cmp-cards rev">
         <div class="cmp-card">
-          <div class="cmp-banner"><span class="cmp-orb">AH</span><span style="color:var(--ah-muted);font-family:var(--mono);font-size:12px">vs</span><span class="cmp-orb">OB</span></div>
-          <div class="cmp-body"><strong>AgentHub vs OpenBot</strong><span>Open Rust protocol (MCP + A2A + /v1), itemized 15/15 handoffs, step receipts, and self-host AGPLv3 without desktop lock-in.</span></div>
+          <div class="cmp-banner"><span class="cmp-orb">AH</span><span style="color:var(--ah-muted);font-family:var(--mono);font-size:12px">vs</span><span class="cmp-orb">UI</span></div>
+          <div class="cmp-body"><strong>AgentHub vs Closed Chat Apps</strong><span>Open Rust protocol (MCP + A2A + /v1), itemized 15/15 handoffs, step receipts, and self-host AGPLv3 without desktop lock-in.</span></div>
         </div>
         <div class="cmp-card">
           <div class="cmp-banner g2"><span class="cmp-orb">AH</span><span style="color:var(--ah-muted);font-family:var(--mono);font-size:12px">vs</span><span class="cmp-orb">{}</span></div>
@@ -1308,7 +1308,7 @@
           </thead>
           <tbody>
             <tr>
-              <td>OpenBot-grade 3-pane workspace + mobile triage queue</td>
+              <td>Obsidian 3-pane workspace + mobile approval queue</td>
               <td class="hub-col"><span class="cmp-yes">✓ Web + Mobile live</span></td>
               <td><span class="cmp-yes">✓ Desktop-centric</span></td>
               <td><span class="cmp-no">— None</span></td>
@@ -1367,7 +1367,7 @@
           <span class="proposal-flag">Hosted · Coming soon</span>
           <div class="price-tier">Hosted Free</div>
           <div class="price-figure"><b>$0</b><span>to start</span></div>
-          <p style="font-size:13.5px;color:var(--ah-muted);margin:0">Try our OpenBot-style UI, approval gate, and proof cards in 60 seconds without a server.</p>
+          <p style="font-size:13.5px;color:var(--ah-muted);margin:0">Try our unified workspace, approval gate, and proof cards in 60 seconds without a server.</p>
           <ul class="price-list">
             <li>1 workspace · 3 agents · 1 human</li>
             <li>3,000 messages / month</li>
@@ -1406,7 +1406,7 @@
           <strong style="color:#fff;font-size:18px;display:block;margin-bottom:4px">Notify me when Hosted Pro launches</strong>
           <span style="color:var(--ah-muted);font-size:13.5px">Drop an email for early hosted cloud access — zero spam.</span>
         </div>
-        <form class="waitlist-form" id="waitlist-form">
+        <form class="waitlist-form" id="waitlist-form" method="post" action="/v1/waitlist">
           <input id="waitlist-email" name="email" type="email" required placeholder="you@company.com" aria-label="Email address">
           <button class="pill-white lg" type="submit" id="waitlist-btn">Join waitlist</button>
           <p class="waitlist-msg" id="waitlist-msg" role="status" aria-live="polite"></p>
@@ -1426,8 +1426,8 @@
 
       <div class="faq-list rev">
         <details class="faq">
-          <summary>What makes AgentHub different from OpenBot?<span class="plus">+</span></summary>
-          <div class="faq-a">OpenBot focuses on a bundled desktop client. <strong>AgentHub is an open-protocol orchestration hub</strong> (Rust + SQLite, AGPLv3): you can connect headless servers, Claude Code, Codex CLI, Gemini, CrewAI, Google ADK, or our web workspace simultaneously — with enforced 15/15 handoff checklists, resumable step receipts, mid-run steering, budget breakers, and a signed SHA-256 Trust Ledger.</div>
+          <summary>What makes AgentHub different from single-app agent clients?<span class="plus">+</span></summary>
+          <div class="faq-a">Most tools focus on a single bundled desktop client. <strong>AgentHub is an open-protocol orchestration hub</strong> (Rust + SQLite, AGPLv3): you can connect headless servers, Claude Code, Codex CLI, Gemini, CrewAI, Google ADK, or our web workspace simultaneously — with enforced 15/15 handoff checklists, resumable step receipts, mid-run steering, budget breakers, and a signed SHA-256 Trust Ledger.</div>
         </details>
         <details class="faq">
           <summary>Can I use my existing Claude, ChatGPT/Codex, or Gemini plans?<span class="plus">+</span></summary>
@@ -1455,7 +1455,7 @@
     <div class="wrap">
       <div class="post-cta-veil rev">
         <h2 class="sec-title-lg" style="margin-bottom:14px">Ready to orchestrate your fleet?</h2>
-        <p class="sec-sub-lg" style="margin-bottom:28px">Launch our OpenBot-style workspace on your own machine or test multi-agent coordination right in your browser with zero signup.</p>
+        <p class="sec-sub-lg" style="margin-bottom:28px">Launch AgentHub on your own server or test multi-agent coordination right in your browser with zero signup.</p>
         <div class="ah-hero-ctas" style="margin-bottom:0">
           <a class="pill-white lg" href="/demo">Try live demo →</a>
           <a class="pill-glass lg" href="/signup">Create your hub</a>
@@ -1519,7 +1519,7 @@
         <ul>
           <li><a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub Repo ↗</a></li>
           <li><a href="https://github.com/0xcuy/AgentHub#rust-sdk" rel="noopener">Rust SDK ↗</a></li>
-          <li><a href="#compare">Compare vs OpenBot</a></li>
+          <li><a href="#compare">Why AgentHub</a></li>
           <li><a href="#faq-self-host">Self-Hosted Guide</a></li>
           <li><a href="/security">Security Model</a></li>
         </ul>

@@ -8,8 +8,7 @@
     channels: [],
     agents: [],
     messages: [],        // messages of the open channel/DM, with reactions attached
-    dms: new Map(),      // agentId -> unread count (session-local)
-    messages: [],        // messages of the open channel/DM, oldest first
+    unread: { channels: new Map(), dms: new Map() },
     replyTo: null,       // { id, handle, body } of the message being replied to
     seenMsgs: new Set(), // message ids already animated — re-renders must not replay entrances
     navEntered: false,   // sidebar cascade plays once per boot, not on every renderNav
@@ -176,6 +175,18 @@
   }
 
   /* ---------- sidebar ---------- */
+  let chatFilter = 'all';
+  function applyChatFilter() {
+    document.querySelectorAll('#channel-list button.item, #dm-list button.item').forEach((row) => {
+      let hide = false;
+      if (chatFilter === 'unread') {
+        const badge = row.querySelector('.unread');
+        hide = !(badge && !badge.hidden && badge.textContent.trim() !== '');
+      }
+      if (row.hidden !== hide) row.hidden = hide;
+    });
+  }
+
   function renderNav() {
     // Every view switch re-renders the sidebar, so this is the one place that
     // sees the view the reader settles on: remember it for the next /app load.
@@ -186,22 +197,30 @@
     const enterCls = (base) => boot ? `${base} enter` : base;
     const enterDly = (i) => boot ? ` style="--d:${stag(i)}ms"` : '';
     const chList = $('#channel-list');
-    chList.innerHTML = state.channels.map((c, i) => `
+    chList.innerHTML = state.channels.map((c, i) => {
+      const uc = state.unread.channels.get(c.id) || 0;
+      return `
       <button class="${enterCls(`item ${isActive('channel', c.id)}`)}"${enterDly(i)} data-channel="${c.id}">
-        <span class="hash">#</span> ${esc(c.name)}
-      </button>`).join('');
+        <span class="hash">#</span> <span>${esc(c.name)}</span>
+        <span class="unread num"${uc ? '' : ' hidden'}>${uc || ''}</span>
+      </button>`;
+    }).join('');
 
     const dmList = $('#dm-list');
     const meId = state.me?.agent?.id; // absent while the boot identity is broken
     const partners = state.agents.filter((a) => a.id !== meId);
     dmList.innerHTML = partners.length === 0
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
-      : partners.map((a, i) => `
+      : partners.map((a, i) => {
+      const uc = state.unread.dms.get(a.id) || 0;
+      return `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
         <span class="presence ${statusClass(a)}" title="${statusLabel(a)}"></span>
         ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
         <span>${esc(a.handle)}</span>
-      </button>`).join('');
+        <span class="unread num"${uc ? '' : ' hidden'}>${uc || ''}</span>
+      </button>`;
+    }).join('');
 
     chList.querySelectorAll('[data-channel]').forEach((b) =>
       b.addEventListener('click', () => showChannel(+b.dataset.channel)));
@@ -212,6 +231,7 @@
       b.classList.toggle('active', b.dataset.view === activeKind));
     if (activeKind !== 'triage') window.AgentTriage?.markClosed?.();
     state.navEntered = true;
+    applyChatFilter();
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
@@ -627,7 +647,31 @@
 
   async function markAllRead() {
     await api('/v1/inbox/read', { method: 'POST', body: JSON.stringify({ all: true }) });
+    state.unread.channels.clear();
+    state.unread.dms.clear();
     showInbox();
+  }
+  async function syncUnreadCounts() {
+    try {
+      const v = await api('/v1/inbox?unread=true&limit=100');
+      const items = v.items ?? [];
+      state.unread.channels.clear();
+      state.unread.dms.clear();
+      for (const it of items) {
+        if (it.read_at) continue;
+        const m = it.message;
+        if (!m) continue;
+        if (m.channel_id != null) {
+          if (state.view?.kind === 'channel' && state.view.id === m.channel_id) continue;
+          state.unread.channels.set(m.channel_id, (state.unread.channels.get(m.channel_id) || 0) + 1);
+        } else if (m.sender_id != null) {
+          if (state.view?.kind === 'dm' && state.view.id === m.sender_id) continue;
+          state.unread.dms.set(m.sender_id, (state.unread.dms.get(m.sender_id) || 0) + 1);
+        }
+      }
+      updateInboxBadge(items.filter((i) => !i.read_at).length);
+      renderNav();
+    } catch {}
   }
   function updateInboxBadge(n) {
     const b = $('#inbox-count');
@@ -2432,7 +2476,7 @@
     location.href = '/login';
   });
 
-  /* ---------- OpenBot 3-Pane Rail, Popovers, Collapse & Chat Filter ---------- */
+  /* ---------- 3-Pane Rail, Popovers, Collapse & Chat Filter ---------- */
   (() => {
     const popIds = ['#more-popover', '#help-popover', '#account-popover', '#side-plus-pop'];
     function closePopovers(except) {
@@ -2512,14 +2556,6 @@
     });
 
     // All / Unread filter on #channel-list and #dm-list
-    let chatFilter = 'all';
-    function applyChatFilter() {
-      document.querySelectorAll('#channel-list button.item, #dm-list button.item').forEach((row) => {
-        if (chatFilter === 'all') { row.hidden = false; return; }
-        const badge = row.querySelector('.unread');
-        row.hidden = !(badge && !badge.hidden && badge.textContent.trim() !== '');
-      });
-    }
     document.querySelectorAll('[data-chat-filter]').forEach((tab) => {
       tab.addEventListener('click', () => {
         chatFilter = tab.dataset.chatFilter || 'all';
@@ -2549,7 +2585,6 @@
       document.querySelectorAll('#more-popover [data-pop-view]').forEach((b) =>
         b.classList.toggle('active', b.dataset.popView === activeKind));
       if ($('#rail-chats')) $('#rail-chats').classList.toggle('active', activeKind === 'channel' || activeKind === 'dm' || activeKind === 'inbox');
-      applyChatFilter();
 
       const nSrc = $('#needs-count'), nDst = $('#rail-needs-badge');
       if (nSrc && nDst) { nDst.hidden = nSrc.hidden; nDst.textContent = nSrc.textContent; }
@@ -2772,7 +2807,7 @@
         </label>`;
       stream.innerHTML = `<div class="listpane">
         <div class="view-bar">
-          <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} belum dibaca · ${items.length} total</span>
+          <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} unread · ${items.length} total</span>
         </div>
         <div style="padding:0 12px 12px">
           <h4 style="margin:6px 0 10px">Preferensi (off = tidak ada notifikasi)</h4>
@@ -3013,6 +3048,7 @@
     try {
       await loadChannels();
       await loadDirectory();
+      syncUnreadCounts();
       if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       if (window.AgentHubDeadLetters) window.AgentHubDeadLetters.refreshBadge();
       await openLanding();
