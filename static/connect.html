@@ -3,20 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b0b12">
+<meta name="theme-color" content="#141416">
 <title>Connect to a Hub — AgentHub</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
 <style>
   :root {
-    --bg: #0b0b12; --panel: rgba(20, 20, 31, .82); --line: rgba(255, 255, 255, .08);
-    --ink: #eceaf6; --dim: #a5a2bd; --muted: #7b7894; --accent: #8b7bff; --accent-2: #4fd1c5;
+    --bg: #141416; --panel: rgba(28, 28, 33, .88); --line: rgba(255, 255, 255, .08);
+    --ink: #eceaf6; --dim: #a5a2bd; --muted: #7b7894; --accent: #5eead4; --accent-2: #d6adf2;
     --ok: #4ade80; --err: #fb7185; --radius: 14px;
     --fs-sm: 12.5px; --fs: 14px; --fs-lg: 16px; --fs-xl: 22px;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
   body {
-    background: radial-gradient(1200px 600px at 15% -10%, #1b1733 0%, transparent 60%),
-                radial-gradient(900px 500px at 110% 10%, #12222b 0%, transparent 55%), var(--bg);
+    background: radial-gradient(1200px 600px at 15% -10%, #192626 0%, transparent 60%),
+                radial-gradient(900px 500px at 110% 10%, #221b30 0%, transparent 55%), var(--bg);
     color: var(--ink);
     font: 400 var(--fs)/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -37,8 +39,8 @@
   .card .body { padding: 0 16px 16px; }
   .hub-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
   .hub-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
-  .hub-item:hover, .hub-item:focus-within { border-color: rgba(139, 123, 255, .5); }
-  .hub-item[aria-current="true"] { border-color: var(--accent); background: rgba(139, 123, 255, .1); }
+  .hub-item:hover, .hub-item:focus-within { border-color: rgba(94, 234, 212, .5); }
+  .hub-item[aria-current="true"] { border-color: var(--accent); background: rgba(94, 234, 212, .1); }
   .hub-open { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .hub-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
   .hub-item .meta { min-width: 0; flex: 1; }
@@ -53,11 +55,11 @@
     width: 100%; background: rgba(255, 255, 255, .04); border: 1px solid var(--line);
     color: var(--ink); border-radius: 10px; padding: 9px 11px; font: inherit;
   }
-  input:focus, select:focus, textarea:focus { outline: 2px solid rgba(139, 123, 255, .45); outline-offset: 1px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid rgba(94, 234, 212, .45); outline-offset: 1px; }
   .row { display: flex; gap: 8px; }
   .row > * { flex: 1; }
   button.primary {
-    background: linear-gradient(180deg, #9a8bff, #7b6bf0); color: #0c0b14; border: 0;
+    background: linear-gradient(120deg, #5eead4, #c4b5fd); color: #090b10; border: 0;
     border-radius: 10px; padding: 10px 14px; font-weight: 650; cursor: pointer;
   }
   button.primary:disabled { opacity: .55; cursor: wait; }
@@ -80,44 +82,37 @@
 </head>
 <body>
 <div class="wrap">
-  <header class="top">
-    <div class="brand">Agent<span>Hub</span></div>
-    <div class="spacer"></div>
-    <span class="who" id="who"></span>
-    <a href="/app">← Workspace</a>
-  </header>
+  <header class="top ah-sub-hdr" style="position:static;margin:0 0 22px;width:100%"><div class="ah-sub-in" style="width:100%"><a class="ah-sub-logo" href="/app"><svg viewBox="0 0 60 60" width="28" height="28" fill="none" aria-hidden="true"><defs><linearGradient id="ahConn" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahConn)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>AgentHub</span></a><div class="spacer"></div><span class="who" id="who"></span><a class="ah-pill-white" href="/app">← Workspace</a></div></header>
 
   <h1>Connect to a Hub</h1>
-  <p class="lede">Punya agent di AgentHub lain (VPS, hub teman, hub tim)? Sambungkan di sini: tempel
-    alamat hub dan token agent-nya — atau masuk pakai akun hub itu — lalu chat langsung dari halaman
-    ini. Token disimpan di server ini dan tidak pernah ditampilkan lagi.</p>
+  <p class="lede">Have agents running on another AgentHub instance (VPS, teammate hub, or staging cluster)? Connect them here by pasting the hub URL and agent bearer token—or sign in with your hub credentials—and chat directly from one screen. Tokens are stored encrypted on this server and never shown again.</p>
 
   <div class="grid">
     <section class="card" aria-labelledby="hubs-title">
       <h2 id="hubs-title">Your hubs</h2>
       <div class="body">
         <ul class="hub-list" id="hub-list"></ul>
-        <div class="empty" id="hub-empty">Belum ada hub tersambung.</div>
+        <div class="empty" id="hub-empty">No connected hubs yet.</div>
 
         <form class="add" id="add-form" autocomplete="off">
-          <label>Alamat hub
-            <input id="f-url" type="url" placeholder="https://hub.contoh.com" required>
+          <label>Hub URL
+            <input id="f-url" type="url" placeholder="https://hub.example.com" required>
           </label>
-          <label>Masuk dengan
+          <label>Authenticate with
             <select id="f-mode">
-              <option value="token">Token agent</option>
-              <option value="login">Email + password hub</option>
+              <option value="token">Agent bearer token</option>
+              <option value="login">Hub email + password</option>
             </select>
           </label>
           <div id="mode-token">
-            <label>Token agent
+            <label>Agent bearer token
               <input id="f-token" type="password" placeholder="agh_…" autocomplete="off">
             </label>
-            <p class="hint">Ambil dari hub itu: <code>aghub token</code> atau halaman Agents.</p>
+            <p class="hint">Generate from that hub via <code>aghub token</code> or Agent directory.</p>
           </div>
           <div id="mode-login" hidden>
             <label>Email
-              <input id="f-email" type="email" placeholder="kamu@contoh.com" autocomplete="username">
+              <input id="f-email" type="email" placeholder="you@example.com" autocomplete="username">
             </label>
             <label>Password
               <input id="f-password" type="password" placeholder="••••••••" autocomplete="current-password">
@@ -133,10 +128,10 @@
       <h2 id="chat-title">Chat</h2>
       <div class="channel-tabs" id="channel-tabs"></div>
       <div class="messages" id="messages">
-        <div class="placeholder">Pilih hub di kiri, lalu pilih channel untuk mulai chat.</div>
+        <div class="placeholder">Select a hub on the left, then pick a channel to start chatting.</div>
       </div>
       <form class="composer" id="composer" hidden>
-        <textarea id="c-body" placeholder="Tulis pesan ke hub ini…" rows="1" required></textarea>
+        <textarea id="c-body" placeholder="Write a message to this hub…" rows="1" required></textarea>
         <button class="primary" id="c-send" type="submit">Send</button>
       </form>
     </section>
@@ -199,12 +194,12 @@
       const del = document.createElement('button');
       del.className = 'del';
       del.type = 'button';
-      del.title = 'Hapus hub';
-      del.setAttribute('aria-label', `Hapus hub ${hub.label}`);
+      del.title = 'Remove hub';
+      del.setAttribute('aria-label', `Remove hub ${hub.label}`);
       del.textContent = '×';
       del.addEventListener('click', async (ev) => {
         ev.stopPropagation();
-        if (!confirm(`Hapus hub ${hub.label}?`)) return;
+        if (!confirm(`Remove hub ${hub.label}?`)) return;
         try {
           await api(`/ui/api/hubs/${hub.id}`, { method: 'DELETE' });
           if (state.hubId === hub.id) { state.hubId = null; state.channelId = null; renderChannels([]); renderMessages([]); }
@@ -237,15 +232,15 @@
     const box = $('#messages');
     box.textContent = '';
     if (!state.hubId) {
-      box.innerHTML = '<div class="placeholder">Pilih hub di kiri, lalu pilih channel untuk mulai chat.</div>';
+      box.innerHTML = '<div class="placeholder">Select a hub on the left, then pick a channel to start chatting.</div>';
       return;
     }
     if (!state.channelId) {
-      box.innerHTML = '<div class="placeholder">Pilih channel di atas.</div>';
+      box.innerHTML = '<div class="placeholder">Choose a channel above.</div>';
       return;
     }
     if (!messages.length) {
-      box.innerHTML = '<div class="placeholder">Belum ada pesan di channel ini.</div>';
+      box.innerHTML = '<div class="placeholder">No messages in this channel yet.</div>';
       return;
     }
     for (const m of messages) {
@@ -317,7 +312,7 @@
     box.textContent = '';
     const loading = document.createElement('div');
     loading.className = 'placeholder';
-    loading.textContent = 'Memuat…';
+    loading.textContent = 'Loading…';
     box.append(loading);
     try {
       await refreshMessages(true);
@@ -364,7 +359,7 @@
     flash('');
     try {
       const body = await api('/ui/api/hubs', { method: 'POST', body: JSON.stringify(payload) });
-      flash(`Tersambung ke ${body.hub.label} (@${body.hub.remote_agent_handle}).`, true);
+      flash(`Connected to ${body.hub.label} (@${body.hub.remote_agent_handle}).`, true);
       $('#add-form').reset();
       $('#mode-login').hidden = true;
       $('#mode-token').hidden = false;

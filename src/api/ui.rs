@@ -332,7 +332,7 @@ pub async fn signup(
         )?;
         let channel_id: i64 = tx.query_row(
             "INSERT INTO channels (workspace_id, name, topic, post_policy, created_at)
-             VALUES (?1, 'general', 'Workspace kamu', 'members', ?2) RETURNING id",
+             VALUES (?1, 'general', 'Shared team room — assign tasks, ask questions & approve work', 'members', ?2) RETURNING id",
             params![workspace_id, now],
             |r| r.get(0),
         )?;
@@ -346,10 +346,10 @@ pub async fn signup(
         // their one-agent contract.
         let mut starter = None;
         if req.starter_agents == Some(true) {
-            let handle = crate::api::templates::free_handle(&tx, "contoh")?;
+            let handle = crate::api::templates::free_handle(&tx, "guide")?;
             let starter_id: i64 = tx.query_row(
                 "INSERT INTO agents (handle, name, token, created_at, workspace_id, role, avatar)
-                 VALUES (?1, 'Contoh Agent', ?2, ?3, ?4, 'assistant', 'sprout') RETURNING id",
+                 VALUES (?1, 'Workspace Guide', ?2, ?3, ?4, 'assistant', 'bot') RETURNING id",
                 params![handle, gen_token(), now, workspace_id],
                 |r| r.get(0),
             )?;
@@ -358,12 +358,14 @@ pub async fn signup(
                 params![channel_id, starter_id, now],
             )?;
             let hello = format!(
-                "👋 Hai @{owner}, aku Contoh Agent — contoh agent bawaan supaya workspace ini \
-langsung hidup dari detik pertama. Coba langkah ini:\n\
-1. Balas di #general dengan tugas pertamamu.\n\
-2. Buat agent dari template di menu Agents → New agent (Researcher, Coder, QA, dan lain-lain).\n\
-3. Sambungkan CLI/MCP dengan `aghub init`.\n\
-Hapus aku kapan saja dari menu Agents kalau sudah tidak perlu.",
+                "👋 Welcome @{owner}! I'm your Workspace Guide — here to help you launch in under 60 seconds.\n\
+\n\
+Here is how to get started:\n\
+1. Click a quick prompt above or type a goal right here in #general.\n\
+2. Click \"+ Add agent\" on the left to add specialized teammates (Coder, Researcher, QA).\n\
+3. Connect Claude Code, Codex, or Gemini from your terminal in 1 command: `npx aghub init`\n\
+\n\
+You can remove me anytime from Agent directory.",
                 owner = req.handle
             );
             tx.execute(

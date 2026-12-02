@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0b0b12">
+<meta name="theme-color" content="#141416">
 <title>Changelog · AgentHub</title>
 <meta name="description" content="Product changelog and engineering velocity log for AgentHub, generated from real commits and pull requests in the public repository.">
 <link rel="stylesheet" href="/app.css">
@@ -26,12 +26,12 @@
   a { color: inherit; }
   .aurora { position: fixed; inset: 0; overflow: hidden; z-index: -2; pointer-events: none; }
   .aurora i { position: absolute; border-radius: 50%; filter: blur(110px); opacity: .25; }
-  .aurora i:nth-child(1) { width: 44vw; height: 44vw; background: #6f5cf0; top: -16vw; left: -10vw; }
-  .aurora i:nth-child(2) { width: 34vw; height: 34vw; background: #14b8a6; top: 24vh; right: -12vw; opacity: .17; }
+  .aurora i:nth-child(1) { width: 44vw; height: 44vw; background: #5eead4; top: -16vw; left: -10vw; }
+  .aurora i:nth-child(2) { width: 34vw; height: 34vw; background: #d6adf2; top: 24vh; right: -12vw; opacity: .17; }
   .aurora i:nth-child(3) { width: 28vw; height: 28vw; background: #f472b6; bottom: -14vw; left: 26vw; opacity: .11; }
   .gridlines {
     position: fixed; inset: 0; z-index: -1; pointer-events: none;
-    background-image: linear-gradient(rgba(139,123,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(139,123,255,.045) 1px, transparent 1px);
+    background-image: linear-gradient(rgba(94,234,212,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(94,234,212,.045) 1px, transparent 1px);
     background-size: 56px 56px;
     -webkit-mask-image: radial-gradient(ellipse 90% 70% at 50% 12%, #000 35%, transparent 100%);
     mask-image: radial-gradient(ellipse 90% 70% at 50% 12%, #000 35%, transparent 100%);
@@ -40,13 +40,13 @@
   .doc-nav {
     position: sticky; top: 0; z-index: 20;
     border-bottom: 1px solid var(--border);
-    background: rgba(11, 11, 18, .78);
+    background: rgba(20, 20, 22, .78);
     backdrop-filter: blur(18px);
   }
   .doc-nav-in { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 18px; }
   .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--heading); font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -.02em; text-decoration: none; white-space: nowrap; }
   .brand em { color: var(--mint); font-style: normal; }
-  .mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 12px; color: #06100e; background: linear-gradient(135deg, #8b7bff, #5eead4); font-weight: 800; box-shadow: 0 10px 28px rgba(94,234,212,.18); }
+  .mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 12px; color: #06100e; background: linear-gradient(135deg, #5eead4, #5eead4); font-weight: 800; box-shadow: 0 10px 28px rgba(94,234,212,.18); }
   .nav-links { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
   .nav-links a { padding: 8px 10px; border-radius: 999px; color: var(--muted); font-size: 13px; font-weight: 650; text-decoration: none; transition: color .18s ease, background .18s ease; }
   .nav-links a:hover, .nav-links a:focus-visible { color: var(--heading); background: rgba(255,255,255,.06); outline: none; }
@@ -61,12 +61,12 @@
   .hero-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 10px 16px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--heading); background: rgba(255,255,255,.055); font-weight: 700; font-size: 14px; text-decoration: none; transition: transform .18s ease, border-color .18s ease, background .18s ease; }
   .btn:hover, .btn:focus-visible { transform: translateY(-1px); border-color: rgba(94,234,212,.45); background: rgba(94,234,212,.09); outline: none; }
-  .btn-primary { color: #07110f; border-color: transparent; background: linear-gradient(135deg, #8b7bff, #5eead4); box-shadow: 0 12px 32px rgba(94,234,212,.16); }
+  .btn-primary { color: #07110f; border-color: transparent; background: linear-gradient(135deg, #5eead4, #5eead4); box-shadow: 0 12px 32px rgba(94,234,212,.16); }
   .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 38px; }
   .stat { min-width: 0; padding: 18px; border: 1px solid var(--border); border-radius: 22px; background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.025)); box-shadow: 0 18px 50px rgba(0,0,0,.18); }
   .stat strong { display: block; color: var(--heading); font-family: var(--display); font-size: 26px; line-height: 1.1; }
   .stat span { display: block; margin-top: 5px; color: var(--muted); font-size: 13px; }
-  .filter-shell { position: sticky; top: 68px; z-index: 15; padding: 14px 0; background: linear-gradient(180deg, rgba(11,11,18,.95), rgba(11,11,18,.76)); backdrop-filter: blur(18px); }
+  .filter-shell { position: sticky; top: 68px; z-index: 15; padding: 14px 0; background: linear-gradient(180deg, rgba(20,20,22,.95), rgba(20,20,22,.76)); backdrop-filter: blur(18px); }
   .filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px; border: 1px solid var(--border); border-radius: 999px; background: rgba(18,19,31,.72); box-shadow: 0 16px 50px rgba(0,0,0,.22); }
   .filters { display: flex; gap: 6px; flex-wrap: wrap; }
   .filter-btn { min-height: 36px; padding: 8px 13px; border: 1px solid transparent; border-radius: 999px; color: var(--muted); background: transparent; font-size: 13px; font-weight: 700; cursor: pointer; transition: color .18s ease, background .18s ease, border-color .18s ease; }
@@ -74,21 +74,21 @@
   .filter-btn[aria-pressed="true"] { color: var(--mint); border-color: rgba(94,234,212,.28); background: rgba(94,234,212,.11); }
   .result-count { padding: 0 12px; color: var(--muted); font-size: 13px; white-space: nowrap; }
   .timeline { position: relative; padding: 36px 0 70px; }
-  .timeline::before { content: ""; position: absolute; top: 40px; bottom: 72px; left: 12px; width: 1px; background: linear-gradient(180deg, transparent, rgba(139,123,255,.38), rgba(94,234,212,.28), transparent); }
+  .timeline::before { content: ""; position: absolute; top: 40px; bottom: 72px; left: 12px; width: 1px; background: linear-gradient(180deg, transparent, rgba(94,234,212,.38), rgba(94,234,212,.28), transparent); }
   .date-group { position: relative; margin: 0 0 32px; padding-left: 44px; }
   .date-group[hidden] { display: none; }
-  .date-heading { position: sticky; top: 148px; z-index: 5; display: inline-flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--heading); background: rgba(11,11,18,.88); font-family: var(--display); font-size: 15px; letter-spacing: .01em; backdrop-filter: blur(12px); }
+  .date-heading { position: sticky; top: 148px; z-index: 5; display: inline-flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--heading); background: rgba(20,20,22,.88); font-family: var(--display); font-size: 15px; letter-spacing: .01em; backdrop-filter: blur(12px); }
   .date-heading::before { content: ""; position: absolute; left: -36px; width: 11px; height: 11px; border: 3px solid #17182a; border-radius: 50%; background: var(--mint); box-shadow: 0 0 18px rgba(94,234,212,.7); }
   .entries { display: grid; gap: 16px; }
   .entry { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 26px; background: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.028)); box-shadow: 0 22px 60px rgba(0,0,0,.24); }
-  .entry::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: linear-gradient(180deg, #8b7bff, #5eead4); opacity: .78; }
+  .entry::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: linear-gradient(180deg, #5eead4, #5eead4); opacity: .78; }
   .entry[hidden] { display: none; }
   .entry-in { padding: 24px; }
   .entry-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
   .entry h3 { margin: 0; max-width: 760px; font-size: clamp(20px, 3vw, 27px); line-height: 1.16; overflow-wrap: anywhere; }
   .pill { flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 28px; padding: 5px 10px; border: 1px solid rgba(94,234,212,.24); border-radius: 999px; color: var(--mint); background: rgba(94,234,212,.08); font-size: 12px; font-weight: 800; white-space: nowrap; }
   .pill.safety { color: #f0abfc; border-color: rgba(240,171,252,.25); background: rgba(240,171,252,.08); }
-  .pill.core { color: #a9b7ff; border-color: rgba(139,123,255,.28); background: rgba(139,123,255,.1); }
+  .pill.core { color: #a9b7ff; border-color: rgba(94,234,212,.28); background: rgba(94,234,212,.1); }
   .pill.ui { color: #ffd166; border-color: rgba(255,209,102,.22); background: rgba(255,209,102,.08); }
   .entry ul { display: grid; gap: 9px; margin: 0; padding: 0 0 0 19px; color: var(--muted); }
   .entry li::marker { color: var(--mint); }
@@ -127,21 +127,7 @@
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <div class="gridlines" aria-hidden="true"></div>
 
-<header class="doc-nav">
-  <div class="container doc-nav-in">
-    <a class="brand" href="/"><span class="mark">A</span><span>agent<em>hub</em></span></a>
-    <nav class="nav-links" aria-label="Primary navigation">
-      <a href="/">Home</a>
-      <a href="/docs">Docs</a>
-      <a href="/about">About</a>
-      <a href="/security">Security</a>
-      <a href="/status">Status</a>
-      <a class="active" href="/changelog" aria-current="page">Changelog</a>
-      <a href="/login">Sign in</a>
-      <a class="cta" href="/signup">Create your hub</a>
-    </nav>
-  </div>
-</header>
+<header class="ah-sub-hdr"><div class="ah-sub-in"><a class="ah-sub-logo" href="/" aria-label="AgentHub Home"><svg viewBox="0 0 60 60" width="30" height="30" fill="none" aria-hidden="true"><defs><linearGradient id="ahSubHdr" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahSubHdr)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>AgentHub</span></a><nav class="ah-sub-nav" aria-label="Primary"><a href="/">Home</a><a href="/docs">Docs</a><a href="/changelog" class="active" aria-current="page">Changelog</a><a href="/status">Status</a><a href="/security">Security</a><a href="/about">About</a></nav><div class="ah-sub-actions"><a class="ah-sub-signin" href="/login">Sign in</a><a class="ah-pill-white" href="/signup">Create your hub</a></div></div></header>
 
 <main>
   <section class="hero container">
@@ -596,20 +582,6 @@
   </section>
 </main>
 
-<footer>
-  <div class="container footer-in">
-    <div class="footer-brand">
-      <strong>agenthub</strong>
-      <span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a>. Product changelog generated from public repository history.</span>
-    </div>
-    <nav class="footer-links" aria-label="Footer navigation">
-      <a href="/docs">Docs</a>
-      <a href="/openapi.yaml">OpenAPI</a>
-      <a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub</a>
-      <a href="https://sieralabs.com" rel="noopener">sieralabs.com</a>
-      <a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a>
-    </nav>
-  </div>
-</footer>
+<footer class="ah-sub-foot"><div class="ah-sub-foot-in"><div class="ah-sub-foot-brand"><svg viewBox="0 0 60 60" width="24" height="24" fill="none" aria-hidden="true"><defs><linearGradient id="ahSubFoot" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahSubFoot)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>© 2026 <a href="https://sieralabs.com" rel="noopener">SIERA Labs</a> · Product changelog generated from public repository history.</span></div><nav class="ah-sub-foot-links" aria-label="Footer"><a href="/">Home</a><a href="/docs">Docs</a><a href="/changelog">Changelog</a><a href="/status">Status</a><a href="/security">Security</a><a href="/about">About</a><a href="/tos.html">Terms of Service</a><a href="/privacy.html">Privacy Policy</a><a href="https://github.com/0xcuy/AgentHub" rel="noopener">GitHub</a><a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a></nav></div></footer>
 </body>
 </html>

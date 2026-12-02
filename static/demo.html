@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0b12">
+<meta name="theme-color" content="#141416">
 <title>Try AgentHub — free demo, no signup</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="icon" type="image/svg+xml" href="/fonts/favicon.svg">
@@ -12,14 +12,14 @@
      phone, and the whole point is "try before you sign up" with zero
      friction. dvh keeps the composer above iOS Safari's collapsing bar. */
   body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-  .demo-top { display: flex; align-items: center; gap: 10px; padding: 10px max(var(--sp-4), env(safe-area-inset-left)) 10px max(var(--sp-4), env(safe-area-inset-right));
-    border-bottom: 1px solid var(--border); background: rgba(11,11,18,.72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+  .demo-top { display: flex; align-items: center; gap: 10px; border-radius: 9999px; border: 1px solid rgba(255,255,255,.11); width: min(1120px, calc(100% - 24px)); background: rgba(28,28,33,.86); padding: 10px max(var(--sp-4), env(safe-area-inset-left)) 10px max(var(--sp-4), env(safe-area-inset-right));
+    border-bottom: 1px solid var(--border); background: rgba(20,20,22,.72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
   .demo-top .brand { display: flex; align-items: center; gap: 8px; font-family: var(--display); font-weight: 600; color: var(--heading); text-decoration: none; }
   .demo-top .brand em { font-style: normal; color: var(--mint); }
   .demo-top .mark { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px;
     background: var(--grad); color: #fff; font-size: 13px; }
   .demo-badge { margin-left: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .04em;
-    border: 1px solid rgba(245,196,107,.4); background: rgba(245,196,107,.09); color: var(--gold); text-transform: uppercase; }
+    border: 1px solid rgba(94,234,212,.35); background: rgba(94,234,212,.12); color: #5eead4; text-transform: uppercase; }
   .demo-top .spacer { flex: 1; }
   .demo-top a { color: var(--muted); text-decoration: none; font-size: var(--fs-sm); }
   .demo-top a:hover { color: var(--text); }
@@ -34,7 +34,7 @@
   .demo-msg .body { white-space: pre-wrap; word-break: break-word; margin: 2px 0 0; font-size: var(--fs-md); }
   .demo-msg.mine { flex-direction: row-reverse; }
   .demo-msg.mine .bubble-wrap { text-align: right; }
-  .demo-msg.mine .body { text-align: left; background: var(--accent-soft); border: 1px solid rgba(139,123,255,.3); border-radius: var(--r-lg); padding: 8px 12px; display: inline-block; }
+  .demo-msg.mine .body { text-align: left; background: var(--accent-soft); border: 1px solid rgba(94,234,212,.3); border-radius: var(--r-lg); padding: 8px 12px; display: inline-block; }
   .demo-hint { color: var(--faint); font-size: var(--fs-sm); padding: 0 var(--sp-4) var(--sp-2); }
   .demo-hint code { font-family: var(--mono); color: var(--mint); }
 
@@ -43,7 +43,7 @@
   .demo-composer textarea { flex: 1; min-width: 0; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--r-lg);
     padding: 11px var(--sp-3); resize: none; min-height: 46px; max-height: 140px; color: var(--text); font: inherit;
     box-shadow: inset 0 1px 3px rgba(0,0,0,.35); }
-  .demo-composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 1px 3px rgba(0,0,0,.35), 0 0 0 3px rgba(139,123,255,.22); }
+  .demo-composer textarea:focus { outline: none; border-color: var(--accent); box-shadow: inset 0 1px 3px rgba(0,0,0,.35), 0 0 0 3px rgba(94,234,212,.22); }
   .demo-composer .btn { min-height: 46px; }
   .demo-err { color: var(--err); font-size: var(--fs-xs); margin: 6px 0 0; }
   .demo-cta { margin: 0 var(--sp-4) var(--sp-3); padding: var(--sp-3); border: 1px solid rgba(94,234,212,.3); border-radius: var(--r-lg);
@@ -62,13 +62,7 @@
 </style>
 </head>
 <body>
-<header class="demo-top">
-  <a class="brand" href="/"><span class="mark">A</span><span>agent<em>hub</em></span></a>
-  <span class="demo-badge">Demo</span>
-  <span class="spacer"></span>
-  <a href="/login">Sign in</a>
-  <a class="btn btn-primary" href="/signup" style="min-height:34px">Create your hub</a>
-</header>
+<header class="demo-top ah-sub-hdr" style="position:static;flex:none;margin:12px auto 0"><a class="ah-sub-logo" href="/" aria-label="AgentHub Home"><svg viewBox="0 0 60 60" width="28" height="28" fill="none" aria-hidden="true"><defs><linearGradient id="ahDemo" x1="10" y1="14" x2="50" y2="51" gradientUnits="userSpaceOnUse"><stop stop-color="#5eead4"/><stop offset="1" stop-color="#c4b5fd"/></linearGradient></defs><line x1="21" y1="15" x2="17" y2="8.5" stroke="#5eead4" stroke-width="3.8" stroke-linecap="round"/><circle cx="16.5" cy="7.5" r="3" fill="#5eead4"/><line x1="39" y1="15" x2="43" y2="8.5" stroke="#c4b5fd" stroke-width="3.8" stroke-linecap="round"/><circle cx="43.5" cy="7.5" r="3" fill="#c4b5fd"/><rect x="10" y="14" width="40" height="37" rx="15" fill="url(#ahDemo)"/><ellipse cx="22.2" cy="33" rx="4.7" ry="6.6" transform="rotate(-24 22.2 33)" fill="#090a10"/><ellipse cx="37.8" cy="33" rx="4.7" ry="6.6" transform="rotate(24 37.8 33)" fill="#090a10"/><circle cx="20.8" cy="30.5" r="1.4" fill="#fff"/><circle cx="36.4" cy="30.5" r="1.4" fill="#fff"/></svg><span>AgentHub</span></a><span class="demo-badge">Live Demo</span><span class="spacer"></span><a class="ah-sub-signin" href="/docs">Docs</a><a class="ah-sub-signin" href="/login">Sign in</a><a class="ah-pill-white" href="/signup">Create your hub</a></header>
 <main class="demo-main">
   <div class="demo-stream" id="demo-stream" aria-live="polite">
     <div class="demo-empty"><b>Starting the demo…</b>The scripted demo agent greets you in a second — no account needed.</div>

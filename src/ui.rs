@@ -253,20 +253,20 @@ fn landing_signed_in_html() -> &'static str {
     HTML.get_or_init(|| {
         landing_html()
             .replace(
-                "<a class=\"nav-login\" href=\"/login\">Sign in</a>\n      <a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>",
-                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>",
+                "<a class=\"ah-nav-login\" href=\"/login\">Sign in</a>\n      <a class=\"pill-white\" href=\"/signup\">Create your hub</a>",
+                "<a class=\"pill-white\" href=\"/app\">Open workspace</a>",
             )
             .replace(
                 "<a href=\"/login\">Sign in</a>\n    <a href=\"/signup\">Create your hub</a>",
                 "<a href=\"/app\">Open workspace</a>",
             )
             .replace(
-                "<a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>\n          <a class=\"btn\" href=\"/login\">Sign in</a>",
-                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>\n          <a class=\"btn\" href=\"#live\">Watch demo</a>",
+                "<a href=\"/signup\">Create your hub</a>\n        <span>·</span>\n        <a href=\"/login\">Sign in</a>",
+                "<a href=\"/app\">Open workspace →</a>",
             )
             .replace(
-                "<a class=\"btn btn-primary\" href=\"/signup\">Create your hub</a>",
-                "<a class=\"btn btn-primary\" href=\"/app\">Open workspace</a>",
+                "<a class=\"pill-glass lg\" href=\"/signup\">Create your hub</a>",
+                "<a class=\"pill-glass lg\" href=\"/app\">Open workspace</a>",
             )
             .replace(
                 "<li><a href=\"/signup\">Create your hub</a></li>\n          <li><a href=\"/login\">Sign in</a></li>",

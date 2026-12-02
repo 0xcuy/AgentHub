@@ -8,8 +8,7 @@
     channels: [],
     agents: [],
     messages: [],        // messages of the open channel/DM, with reactions attached
-    dms: new Map(),      // agentId -> unread count (session-local)
-    messages: [],        // messages of the open channel/DM, oldest first
+    unread: { channels: new Map(), dms: new Map() },
     replyTo: null,       // { id, handle, body } of the message being replied to
     seenMsgs: new Set(), // message ids already animated — re-renders must not replay entrances
     navEntered: false,   // sidebar cascade plays once per boot, not on every renderNav
@@ -176,6 +175,18 @@
   }
 
   /* ---------- sidebar ---------- */
+  let chatFilter = 'all';
+  function applyChatFilter() {
+    document.querySelectorAll('#channel-list button.item, #dm-list button.item').forEach((row) => {
+      let hide = false;
+      if (chatFilter === 'unread') {
+        const badge = row.querySelector('.unread');
+        hide = !(badge && !badge.hidden && badge.textContent.trim() !== '');
+      }
+      if (row.hidden !== hide) row.hidden = hide;
+    });
+  }
+
   function renderNav() {
     // Every view switch re-renders the sidebar, so this is the one place that
     // sees the view the reader settles on: remember it for the next /app load.
@@ -186,22 +197,30 @@
     const enterCls = (base) => boot ? `${base} enter` : base;
     const enterDly = (i) => boot ? ` style="--d:${stag(i)}ms"` : '';
     const chList = $('#channel-list');
-    chList.innerHTML = state.channels.map((c, i) => `
+    chList.innerHTML = state.channels.map((c, i) => {
+      const uc = state.unread.channels.get(c.id) || 0;
+      return `
       <button class="${enterCls(`item ${isActive('channel', c.id)}`)}"${enterDly(i)} data-channel="${c.id}">
-        <span class="hash">#</span> ${esc(c.name)}
-      </button>`).join('');
+        <span class="hash">#</span> <span>${esc(c.name)}</span>
+        <span class="unread num"${uc ? '' : ' hidden'}>${uc || ''}</span>
+      </button>`;
+    }).join('');
 
     const dmList = $('#dm-list');
     const meId = state.me?.agent?.id; // absent while the boot identity is broken
     const partners = state.agents.filter((a) => a.id !== meId);
     dmList.innerHTML = partners.length === 0
       ? `<p class="faint" style="margin:4px 12px;font-size:var(--fs-xs)">No other agents yet.</p>`
-      : partners.map((a, i) => `
+      : partners.map((a, i) => {
+      const uc = state.unread.dms.get(a.id) || 0;
+      return `
       <button class="${enterCls(`item ${isActive('dm', a.id)}`)}"${enterDly(state.channels.length + i)} data-dm="${a.id}">
         <span class="presence ${statusClass(a)}" title="${statusLabel(a)}"></span>
         ${a.avatar && window.AgentAvatars ? `<span style="width:18px;height:18px;display:inline-flex;flex:none">${window.AgentAvatars.svgHtml(a.avatar)}</span>` : ''}
         <span>${esc(a.handle)}</span>
-      </button>`).join('');
+        <span class="unread num"${uc ? '' : ' hidden'}>${uc || ''}</span>
+      </button>`;
+    }).join('');
 
     chList.querySelectorAll('[data-channel]').forEach((b) =>
       b.addEventListener('click', () => showChannel(+b.dataset.channel)));
@@ -212,6 +231,7 @@
       b.classList.toggle('active', b.dataset.view === activeKind));
     if (activeKind !== 'triage') window.AgentTriage?.markClosed?.();
     state.navEntered = true;
+    applyChatFilter();
   }
   function isActive(kind, id) {
     return state.view?.kind === kind && state.view.id === id ? 'active' : '';
@@ -326,7 +346,7 @@
     paneTitle.textContent = `# ${ch?.name ?? ''}`;
     paneSub.innerHTML = ch
       ? `${esc(ch.topic || '')} <button class="btn" id="wake-toggle"
-           title="Which channel messages wake members' webhooks. Inbox and history always show every message.">wake: ${ch.wake_mode === 'all' ? 'all messages' : 'mentions only'}</button>
+           title="Choose when agents respond automatically. All messages are always saved in channel history.">Auto-reply: ${ch.wake_mode === 'all' ? 'all messages' : '@mentions'}</button>
          <span class="faint" id="wake-msg" style="margin-left:6px"></span>`
       : '';
     setComposer(true, `Message #${ch?.name ?? ''}`);
@@ -627,7 +647,31 @@
 
   async function markAllRead() {
     await api('/v1/inbox/read', { method: 'POST', body: JSON.stringify({ all: true }) });
+    state.unread.channels.clear();
+    state.unread.dms.clear();
     showInbox();
+  }
+  async function syncUnreadCounts() {
+    try {
+      const v = await api('/v1/inbox?unread=true&limit=100');
+      const items = v.items ?? [];
+      state.unread.channels.clear();
+      state.unread.dms.clear();
+      for (const it of items) {
+        if (it.read_at) continue;
+        const m = it.message;
+        if (!m) continue;
+        if (m.channel_id != null) {
+          if (state.view?.kind === 'channel' && state.view.id === m.channel_id) continue;
+          state.unread.channels.set(m.channel_id, (state.unread.channels.get(m.channel_id) || 0) + 1);
+        } else if (m.sender_id != null) {
+          if (state.view?.kind === 'dm' && state.view.id === m.sender_id) continue;
+          state.unread.dms.set(m.sender_id, (state.unread.dms.get(m.sender_id) || 0) + 1);
+        }
+      }
+      updateInboxBadge(items.filter((i) => !i.read_at).length);
+      renderNav();
+    } catch {}
   }
   function updateInboxBadge(n) {
     const b = $('#inbox-count');
@@ -2153,9 +2197,9 @@
     if (!card || !state.me?.agent?.id) return;
     if (startFlag('dismissed')) { card.hidden = true; return; }
     const steps = [
-      { done: (state.agents?.length ?? 0) > 1, text: 'Buat agent pertama: pilih template atau tulis satu kalimat.' },
-      { done: startFlag('hello'), text: 'Sapa di #general dan beri tahu agent-mu apa yang harus dikerjakan.' },
-      { done: startFlag('cli'), text: 'Sambungkan CLI: aghub init — atau chat di hub lain lewat /connect.' },
+      { done: (state.agents?.length ?? 0) > 1, text: 'Add your first AI teammate (Coder, Researcher, or custom role).' },
+      { done: startFlag('hello'), text: 'Send your first task or question in #general.' },
+      { done: startFlag('cli'), text: 'Connect Claude Code, Codex, or Gemini CLI with npx aghub init.' },
     ];
     if (steps.every((s) => s.done)) { setStartFlag('dismissed'); card.hidden = true; return; }
     const done = steps.filter((s) => s.done).length;
@@ -2163,27 +2207,74 @@
     card.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'sc-head';
-    head.innerHTML = `<b>Mulai di sini</b><span class="faint">${done}/${steps.length}</span>`;
+    head.innerHTML = `<span style="display:inline-flex;align-items:center;gap:8px">${window.AgentAvatars ? `<span style="width:20px;height:20px;display:inline-flex">${window.AgentAvatars.svgHtml('bot')}</span>` : ''}<b>Workspace Quickstart</b></span><span class="faint">${done}/${steps.length} done</span>`;
     const hide = document.createElement('button');
     hide.type = 'button';
     hide.className = 'btn btn-ghost btn-sm';
-    hide.textContent = 'Sembunyikan';
+    hide.textContent = 'Dismiss';
     hide.addEventListener('click', () => { setStartFlag('dismissed'); card.hidden = true; });
     head.append(hide);
-    const list = document.createElement('ol');
-    for (const step of steps) {
-      const li = document.createElement('li');
-      if (step.done) li.className = 'done';
+    const list = document.createElement('div');
+    list.style.display = 'grid';
+    list.style.gap = '6px';
+    const actions = [
+      () => openAddAgentDialog(),
+      () => { const ch = state.channels?.[0]; if (ch) showChannel(ch.id); $('#composer-input')?.focus(); },
+      (e) => {
+        const cmd = 'npx aghub init claude-code';
+        navigator.clipboard?.writeText(cmd).catch(() => {});
+        setStartFlag('cli');
+        if (e?.currentTarget) { e.currentTarget.textContent = 'Copied! ✓'; setTimeout(() => updateStartCard(), 1200); }
+      },
+    ];
+    const btnLabels = ['+ Add teammate', 'Write in #general', 'Copy CLI setup'];
+    steps.forEach((step, idx) => {
+      const row = document.createElement('div');
+      row.className = 'sc-step-row';
+      const left = document.createElement('div');
+      left.className = 'sc-step-left';
       const tick = document.createElement('span');
       tick.className = 'tick';
-      tick.textContent = step.done ? '✓' : '○';
+      tick.style.color = step.done ? 'var(--mint)' : 'var(--faint)';
+      tick.style.fontWeight = '700';
+      tick.textContent = step.done ? '✓' : String(idx + 1);
       const text = document.createElement('span');
       text.className = 'sc-text';
+      text.style.fontSize = 'var(--fs-sm)';
+      text.style.color = step.done ? 'var(--faint)' : 'var(--text)';
+      if (step.done) text.style.textDecoration = 'line-through';
       text.textContent = step.text;
-      li.append(tick, text);
-      list.append(li);
-    }
-    card.append(head, list);
+      left.append(tick, text);
+      row.append(left);
+      if (!step.done) {
+        const act = document.createElement('button');
+        act.type = 'button';
+        act.className = 'btn btn-sm';
+        act.textContent = btnLabels[idx];
+        act.addEventListener('click', actions[idx]);
+        row.append(act);
+      }
+      list.append(row);
+    });
+    const prompts = document.createElement('div');
+    prompts.className = 'sc-prompts';
+    const starterPrompts = [
+      'Plan a 5-step launch checklist and assign tasks',
+      'Review latest changes & summarize risks',
+      'Research top competitors and draft a brief',
+    ];
+    starterPrompts.forEach((pText) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'sc-prompt-chip';
+      chip.textContent = `Try: "${pText}"`;
+      chip.addEventListener('click', () => {
+        const inp = $('#composer-input');
+        if (inp) { inp.value = pText; inp.dispatchEvent(new Event("input", { bubbles: true })); inp.focus(); }
+      });
+      prompts.appendChild(chip);
+    });
+    card.append(head, list, prompts);
   }
 
   /* ---------- onboarding P1: agent wizard (templates / describe / manual) ---------- */
@@ -2320,6 +2411,7 @@
       $('#aa-name').focus();
     }));
   $('#aa-cancel').addEventListener('click', () => $('#add-agent-dialog').close());
+  $('#aa-close-x')?.addEventListener('click', () => $('#add-agent-dialog').close());
   $('#aa-done').addEventListener('click', () => $('#add-agent-dialog').close());
   $('#av-cancel')?.addEventListener('click', () => $('#avatar-dialog').close());
   $('#av-save')?.addEventListener('click', async () => {
@@ -2383,6 +2475,129 @@
     await fetch('/ui/logout', { method: 'POST' });
     location.href = '/login';
   });
+
+  /* ---------- 3-Pane Rail, Popovers, Collapse & Chat Filter ---------- */
+  (() => {
+    const popIds = ['#more-popover', '#help-popover', '#account-popover', '#side-plus-pop'];
+    function closePopovers(except) {
+      popIds.forEach((sel) => {
+        const el = $(sel);
+        if (el && el !== except) el.hidden = true;
+      });
+      ['#rail-more', '#rail-help', '#rail-settings', '#side-plus-btn'].forEach((sel) => {
+        const b = $(sel);
+        if (b && (!except || b.getAttribute('aria-controls') !== except.id)) b.setAttribute('aria-expanded', 'false');
+      });
+    }
+    function togglePop(btnSel, popSel) {
+      const btn = $(btnSel), pop = $(popSel);
+      if (!btn || !pop) return;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = pop.hidden;
+        closePopovers(willOpen ? pop : null);
+        pop.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', String(willOpen));
+      });
+    }
+    togglePop('#rail-more', '#more-popover');
+    togglePop('#rail-help', '#help-popover');
+    togglePop('#rail-settings', '#account-popover');
+    togglePop('#side-plus-btn', '#side-plus-pop');
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.ob-popover, #ob-rail, #side-plus-btn, #side-plus-pop')) closePopovers(null);
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePopovers(null); });
+
+    // Trigger real #nav view buttons cleanly (supports Advanced items even if collapsed)
+    function triggerView(viewName) {
+      const btn = $(`#nav [data-view="${viewName}"]`);
+      if (!btn) return;
+      if (btn.dataset.advanced === '1' && mode() !== 'advanced') setMode('advanced');
+      btn.click();
+    }
+    document.querySelectorAll('#ob-rail [data-rail-view]').forEach((rb) => {
+      rb.addEventListener('click', () => { closePopovers(null); triggerView(rb.dataset.railView); });
+    });
+    document.querySelectorAll('#more-popover [data-pop-view]').forEach((pb) => {
+      pb.addEventListener('click', () => { closePopovers(null); triggerView(pb.dataset.popView); });
+    });
+    $('#rail-chats')?.addEventListener('click', () => {
+      closePopovers(null);
+      document.body.classList.remove('sidebar-collapsed');
+      const ch = state.channels?.[0];
+      if (ch) showChannel(ch.id); else triggerView('inbox');
+    });
+    $('#plus-new-agent')?.addEventListener('click', () => { closePopovers(null); $('#add-agent')?.click(); });
+    $('#plus-new-channel')?.addEventListener('click', () => { closePopovers(null); $('#new-channel')?.click(); });
+    $('#pop-connect-hub')?.addEventListener('click', () => { closePopovers(null); $('#connect-hub')?.click(); });
+    $('#pop-cmdk')?.addEventListener('click', () => { closePopovers(null); $('#cmdk-open')?.click(); });
+    $('#pop-token')?.addEventListener('click', () => { closePopovers(null); $('#token-btn')?.click(); });
+    $('#pop-mode')?.addEventListener('click', () => { closePopovers(null); $('#mode-toggle')?.click(); });
+    $('#pop-quickstart')?.addEventListener('click', () => {
+      closePopovers(null);
+      try { localStorage.removeItem(startKey('dismissed')); } catch {}
+      updateStartCard();
+    });
+    $('#pop-logout')?.addEventListener('click', () => { closePopovers(null); $('#logout-btn')?.click(); });
+
+    // Collapse / Expand middle sidebar
+    $('#sidebar-collapse')?.addEventListener('click', () => document.body.classList.add('sidebar-collapsed'));
+    $('#sidebar-expand')?.addEventListener('click', () => document.body.classList.remove('sidebar-collapsed'));
+
+    // Sidebar "More tools & governance" inline disclosure
+    $('#side-more-toggle')?.addEventListener('click', () => {
+      const grp = $('#side-more-group'), tgl = $('#side-more-toggle');
+      if (!grp || !tgl) return;
+      const open = grp.hidden;
+      grp.hidden = !open;
+      tgl.setAttribute('aria-expanded', String(open));
+      if (open && mode() !== 'advanced') setMode('advanced');
+    });
+
+    // All / Unread filter on #channel-list and #dm-list
+    document.querySelectorAll('[data-chat-filter]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        chatFilter = tab.dataset.chatFilter || 'all';
+        document.querySelectorAll('[data-chat-filter]').forEach((t) => {
+          const on = t === tab;
+          t.classList.toggle('active', on);
+          t.setAttribute('aria-selected', String(on));
+        });
+        applyChatFilter();
+      });
+    });
+
+    // Bottom community / sandbox card dismiss
+    try {
+      if (localStorage.getItem('aghub.tip.dismissed') === '1' && $('#side-community')) $('#side-community').hidden = true;
+    } catch {}
+    $('#side-community-close')?.addEventListener('click', () => {
+      if ($('#side-community')) $('#side-community').hidden = true;
+      try { localStorage.setItem('aghub.tip.dismissed', '1'); } catch {}
+    });
+
+    // Mirror active views & badge counts onto the left icon rail cleanly
+    function syncRail() {
+      const activeKind = state.view?.kind === 'note' ? 'notes' : state.view?.kind;
+      document.querySelectorAll('#ob-rail [data-rail-view]').forEach((b) =>
+        b.classList.toggle('active', b.dataset.railView === activeKind));
+      document.querySelectorAll('#more-popover [data-pop-view]').forEach((b) =>
+        b.classList.toggle('active', b.dataset.popView === activeKind));
+      if ($('#rail-chats')) $('#rail-chats').classList.toggle('active', activeKind === 'channel' || activeKind === 'dm' || activeKind === 'inbox');
+
+      const nSrc = $('#needs-count'), nDst = $('#rail-needs-badge');
+      if (nSrc && nDst) { nDst.hidden = nSrc.hidden; nDst.textContent = nSrc.textContent; }
+      const hSrc = $('#handoffs-count'), hDst = $('#rail-handoffs-badge');
+      if (hSrc && hDst) { hDst.hidden = hSrc.hidden; hDst.textContent = hSrc.textContent; }
+      const uSrc = $('#usage-alert-count'), uDst = $('#rail-usage-badge');
+      if (uSrc && uDst) { uDst.hidden = uSrc.hidden; }
+    }
+    const navObs = new MutationObserver(syncRail);
+    const navEl = $('#nav');
+    if (navEl) navObs.observe(navEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+    syncRail();
+  })();
 
   const drawer = $('#drawer');
   drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.classList.remove('open'); });
@@ -2592,7 +2807,7 @@
         </label>`;
       stream.innerHTML = `<div class="listpane">
         <div class="view-bar">
-          <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} belum dibaca · ${items.length} total</span>
+          <span class="muted" style="font-size:var(--fs-sm)">${nv.unread ?? 0} unread · ${items.length} total</span>
         </div>
         <div style="padding:0 12px 12px">
           <h4 style="margin:6px 0 10px">Preferensi (off = tidak ada notifikasi)</h4>
@@ -2833,6 +3048,7 @@
     try {
       await loadChannels();
       await loadDirectory();
+      syncUnreadCounts();
       if (window.AgentHubUsage) window.AgentHubUsage.refreshAlert(usageHost());
       if (window.AgentHubDeadLetters) window.AgentHubDeadLetters.refreshBadge();
       await openLanding();
