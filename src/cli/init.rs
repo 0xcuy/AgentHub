@@ -28,6 +28,32 @@ fn has(rest: &[String], name: &str) -> bool {
     rest.iter().any(|a| a == name)
 }
 
+const INIT_USAGE: &str = "usage: aghub init <claude|claude-code|codex|devin|vibe|gemini> [--url URL | --hub URL] [--token TOKEN] [--project-dir DIR] [--config-dir DIR] [--global] [--dry-run] [--no-test] [--json]";
+
+/// Maps a user-supplied runtime name (including aliases) to its canonical name.
+pub fn normalize_runtime(runtime: &str) -> Option<&'static str> {
+    Some(match runtime {
+        "claude" | "claude-code" => "claude",
+        "codex" => "codex",
+        "devin" => "devin",
+        "vibe" => "vibe",
+        "gemini" => "gemini",
+        _ => return None,
+    })
+}
+
+/// Resolves the hub URL flag: `--hub` is an alias for `--url`. Supplying both
+/// is accepted only when they name the same hub (ignoring trailing slashes).
+pub fn flag_hub_url(rest: &[String]) -> Result<Option<String>, String> {
+    match (opt(rest, "--url"), opt(rest, "--hub")) {
+        (Some(url), Some(hub)) if !urls_match(&url, &hub) => Err(format!(
+            "conflicting hub URLs: --url {url} and --hub {hub}; pass only one"
+        )),
+        (Some(url), _) => Ok(Some(url)),
+        (None, hub) => Ok(hub),
+    }
+}
+
 fn absolutize(path: PathBuf) -> Result<PathBuf, String> {
     if path.is_absolute() {
         Ok(path)
@@ -431,7 +457,7 @@ fn runtime_target(
         }
         other => {
             return Err(format!(
-                "unsupported runtime {other}; choose claude, codex, devin, vibe, or gemini"
+                "unsupported runtime {other}; choose claude, claude-code, codex, devin, vibe, or gemini"
             ));
         }
     })
@@ -497,10 +523,17 @@ fn token_for_url(
 }
 
 pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
-    let runtime = rest.first().map(String::as_str).unwrap_or("");
-    if !matches!(runtime, "claude" | "codex" | "devin" | "vibe" | "gemini") {
-        return Err("usage: aghub init <claude|codex|devin|vibe|gemini> [--url URL] [--token TOKEN] [--project-dir DIR] [--config-dir DIR] [--global] [--dry-run] [--no-test] [--json]".into());
-    }
+    let requested = rest.first().map(String::as_str).unwrap_or("");
+    let Some(runtime) = normalize_runtime(requested) else {
+        return Err(if requested.is_empty() || requested.starts_with('-') {
+            INIT_USAGE.to_string()
+        } else {
+            format!(
+                "unsupported runtime {requested}; choose claude, claude-code, codex, devin, vibe, or gemini\n{INIT_USAGE}"
+            )
+        });
+    };
+    let flag_url = flag_hub_url(rest)?;
     let dry_run = has(rest, "--dry-run");
     let no_test = has(rest, "--no-test") || dry_run;
     let json_out = has(rest, "--json");
@@ -522,7 +555,6 @@ pub async fn run(rest: &[String]) -> Result<InitOutcome, String> {
     ensure_not_symlink(&config_path)?;
     let existing = Config::read_from(&config_path).ok();
 
-    let flag_url = opt(rest, "--url");
     let flag_token = opt(rest, "--token");
     let env_url = std::env::var("AGHUB_URL")
         .ok()

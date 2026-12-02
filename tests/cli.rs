@@ -544,6 +544,61 @@ async fn mcp_task_queue_and_approval_gate() {
     assert_eq!(res["result"]["isError"], false);
 }
 
+// ---- init flag normalization ----
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn init_normalizes_claude_code_alias() {
+    use aghub::cli::init::normalize_runtime;
+    assert_eq!(normalize_runtime("claude-code"), Some("claude"));
+    assert_eq!(normalize_runtime("claude"), Some("claude"));
+    for runtime in ["codex", "devin", "vibe", "gemini"] {
+        assert_eq!(normalize_runtime(runtime), Some(runtime));
+    }
+    for invalid in ["", "claude_code", "Claude-Code", "claude-codex", "--hub"] {
+        assert_eq!(normalize_runtime(invalid), None, "{invalid}");
+    }
+}
+
+#[test]
+fn init_hub_flag_aliases_url_and_rejects_conflicts() {
+    use aghub::cli::init::flag_hub_url;
+    let hub = "https://hub.example.com";
+    assert_eq!(
+        flag_hub_url(&strings(&["claude-code", "--hub", hub])).unwrap(),
+        Some(hub.to_string())
+    );
+    assert_eq!(
+        flag_hub_url(&strings(&["claude", "--url", hub])).unwrap(),
+        Some(hub.to_string())
+    );
+    assert_eq!(flag_hub_url(&strings(&["claude"])).unwrap(), None);
+    assert_eq!(
+        flag_hub_url(&strings(&[
+            "claude",
+            "--url",
+            hub,
+            "--hub",
+            "https://hub.example.com/"
+        ]))
+        .unwrap(),
+        Some(hub.to_string()),
+        "identical values (ignoring a trailing slash) are accepted"
+    );
+    let err = flag_hub_url(&strings(&[
+        "claude",
+        "--url",
+        hub,
+        "--hub",
+        "https://other.example.com",
+    ]))
+    .unwrap_err();
+    assert!(err.contains("conflicting hub URLs"), "{err}");
+}
+
 // ---- config ----
 
 #[test]
