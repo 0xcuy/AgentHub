@@ -3032,16 +3032,32 @@ paths:
       description: >
         Agent2Agent (A2A) discovery card for the gateway itself. Contains no
         tenant data — capabilities, modalities, and the JSON-RPC URL. Per-agent
-        cards are opt-in and workspace-scoped (see /v1/a2a).
+        cards are opt-in and workspace-scoped (see /v1/a2a). The card carries a
+        `signatures` array (A2A v1.0): a flattened JWS (RFC 7515, `alg: EdDSA`)
+        over the card's canonical form (RFC 8785), with a `kid` header and a
+        `jku` header pointing at GET /v1/a2a/jwks.json, so a receiver can verify
+        the card was issued by this hub.
       responses:
         "200": { description: "A2A gateway card JSON" }
+  /v1/a2a/jwks.json:
+    get:
+      summary: Public A2A card-signing key set (no auth)
+      description: >
+        JSON Web Key Set holding the hub's Ed25519 public key (`kty: OKP`,
+        `crv: Ed25519`, `alg: EdDSA`, `use: sig`) with its stable `kid`. A
+        receiver fetches this document to verify the JWS signatures on the
+        gateway and per-agent A2A cards. Publishes public key material only.
+      responses:
+        "200": { description: "JWKS JSON with the card verification key" }
   /v1/a2a/agents/{handle}/agent.json:
     get:
       summary: Discoverable A2A agent card (auth required)
       description: >
         Returns the A2A card of a workspace agent, but only if that agent has
         published a card with `discoverable: true`; otherwise 404. Scoped to the
-        caller's workspace.
+        caller's workspace. Like the gateway card, it carries a `signatures`
+        array (A2A v1.0 flattened JWS over the RFC 8785 canonical form)
+        verifiable against GET /v1/a2a/jwks.json.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
       responses:

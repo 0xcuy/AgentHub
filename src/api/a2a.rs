@@ -159,20 +159,31 @@ fn authentication() -> Value {
 
 /// GET /.well-known/agent.json — the public gateway card. This response is
 /// static tenant-independent metadata: it must never enumerate workspaces,
-/// handles, users, or tenant-specific skills.
-pub async fn gateway_card() -> Json<Value> {
+/// handles, users, or tenant-specific skills. The card carries an A2A v1.0
+/// signature (see `a2a_signing`) that a receiver can check against the
+/// public JWKS at /v1/a2a/jwks.json.
+pub async fn gateway_card(State(state): State<AppState>) -> Json<Value> {
     let base = public_base_url();
-    Json(json!({
+    let mut card = json!({
         "name": "SIERA AgentHub A2A Gateway",
         "description": "Agent2Agent bridge for collaborating with discoverable agents hosted on AgentHub, with workspace isolation, budget circuit breakers, and human-in-the-loop approval gates.",
         "url": format!("{base}/v1/a2a/rpc"),
-        "version": "0.1.0",
+        "version": "1.0.0",
         "capabilities": capabilities(),
         "defaultInputModes": default_modes(),
         "defaultOutputModes": default_modes(),
         "authentication": authentication(),
         "skills": gateway_skills(),
-    }))
+    });
+    card["signatures"] = json!([state.card_key.sign_card(&card, &base)]);
+    Json(card)
+}
+
+/// GET /v1/a2a/jwks.json — public JSON Web Key Set with the Ed25519 key a
+/// receiver uses to verify the agent cards' signatures (A2A v1.0). Public
+/// by design: it only ever publishes public key material.
+pub async fn card_jwks(State(state): State<AppState>) -> Json<Value> {
+    Json(state.card_key.jwks())
 }
 
 fn map_target_agent(r: &rusqlite::Row) -> rusqlite::Result<TargetAgent> {
@@ -254,7 +265,7 @@ fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Val
         "name": target.name,
         "description": description,
         "url": format!("{base}/v1/a2a/agents/{}", target.handle),
-        "version": "0.1.0",
+        "version": "1.0.0",
         "capabilities": capabilities(),
         "defaultInputModes": default_modes(),
         "defaultOutputModes": default_modes(),
@@ -266,6 +277,13 @@ fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Val
             "bridge": "agenthub-a2a",
         }
     })
+}
+
+/// Attach the hub's A2A v1.0 signature to a card about to be emitted.
+fn sign_card(state: &AppState, card: Value) -> Value {
+    let mut card = card;
+    card["signatures"] = json!([state.card_key.sign_card(&card, &public_base_url())]);
+    card
 }
 
 /// GET /v1/a2a/agents/{handle}/agent.json — workspace-scoped card discovery.
@@ -287,7 +305,10 @@ pub async fn agent_card(
         if !config.discoverable {
             return Err(ApiError::not_found("agent card not found"));
         }
-        Ok(agent_card_json(&public_base_url(), &target, &config))
+        Ok(sign_card(
+            &state,
+            agent_card_json(&public_base_url(), &target, &config),
+        ))
     })?;
     Ok(Json(card))
 }
@@ -436,7 +457,10 @@ pub async fn update_agent_card(
         )?;
         Ok((target, next))
     })?;
-    let card = agent_card_json(&public_base_url(), &target, &config);
+    let card = sign_card(
+        &state,
+        agent_card_json(&public_base_url(), &target, &config),
+    );
     Ok(Json(json!({
         "config": {
             "agent_id": target.id,
@@ -1818,6 +1842,7 @@ pub fn router() -> axum::Router<AppState> {
     use axum::routing::{get, post, put};
     axum::Router::new()
         .route("/.well-known/agent.json", get(gateway_card))
+        .route("/v1/a2a/jwks.json", get(card_jwks))
         .route("/v1/a2a/agents/{handle}/agent.json", get(agent_card))
         .route("/v1/a2a/agents/{id}/card", put(update_agent_card))
         .route("/v1/a2a/agents/{handle}", post(rpc_agent))
