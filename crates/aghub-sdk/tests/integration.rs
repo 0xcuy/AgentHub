@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! Integration tests: every test spins up a REAL AgentHub server in-process
 //! (the same router, migrations and trust-ledger key flow `main` uses), bound
 //! to an ephemeral localhost port with its own throwaway SQLite database,

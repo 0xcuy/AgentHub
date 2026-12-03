@@ -1,4 +1,5 @@
-# cargo-deny: license + dependency policy for AgentHub (AGPL-3.0).
+# cargo-deny: license + dependency policy for AgentHub (hub: BUSL-1.1,
+# SDK: Apache-2.0).
 # Allowlist below = the exact SPDX licenses present in the dependency tree
 # on 2026-11-30 (verified with `cargo-deny list`). Anything not listed is
 # denied. Vulnerability advisories are covered by `cargo audit` (CI job
@@ -6,7 +7,7 @@
 
 [licenses]
 allow = [
-    "AGPL-3.0-or-later",
+    "BUSL-1.1",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",

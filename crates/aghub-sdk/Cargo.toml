@@ -3,7 +3,7 @@ name = "aghub-sdk"
 version = "0.1.0"
 edition = "2021"
 description = "Async Rust client SDK for the AgentHub HTTP API (agents, DMs, channels, memory, locks, handoffs, trust ledger, A2A bridge, wake gateway)."
-license = "AGPL-3.0"
+license = "Apache-2.0"
 readme = "README.md"
 
 [lib]

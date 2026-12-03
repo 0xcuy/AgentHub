@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! The AgentHub HTTP API client.
 
 use serde::de::DeserializeOwned;

@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! Example: send a DM to a workspace peer and show the reply context.
 //!
 //! Run against a local hub:
