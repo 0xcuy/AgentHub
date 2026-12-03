@@ -165,6 +165,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0040_mobile_bridges_push",
         include_str!("../migrations/0040_mobile_bridges_push.sql"),
     ),
+    (
+        "0043_shared_memory",
+        include_str!("../migrations/0043_shared_memory.sql"),
+    ),
 ];
 
 const MIGRATION_ALIASES: &[(&str, &str)] = &[("0009_waitlist", "0008_waitlist")];
@@ -659,7 +663,13 @@ mod tests {
                 |r| r.get(0),
             )?;
             assert_eq!(mobile_version, canonical("0040_mobile_bridges_push"));
-            assert_eq!(mobile_version, MIGRATIONS.len() as i64);
+            let shared_memory_version: i64 = c.query_row(
+                "SELECT version FROM schema_migrations WHERE name = '0043_shared_memory'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(shared_memory_version, canonical("0043_shared_memory"));
+            assert_eq!(shared_memory_version, MIGRATIONS.len() as i64);
             let run_step_version: i64 = c.query_row(
                 "SELECT version FROM schema_migrations WHERE name = '0035_run_step_receipts'",
                 [],
