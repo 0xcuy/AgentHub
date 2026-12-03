@@ -157,6 +157,18 @@ fn authentication() -> Value {
     json!({ "schemes": ["Bearer"] })
 }
 
+/// The v1.0 `supportedInterfaces` entry both cards declare. The hub's
+/// JSON-RPC bridge speaks the 0.3 method names (`message/send`,
+/// `tasks/get`), so the interface honestly declares that protocol version
+/// alongside the legacy `url` field kept for older clients.
+fn supported_interfaces(url: String) -> Value {
+    json!([{
+        "url": url,
+        "protocolBinding": "JSONRPC",
+        "protocolVersion": "0.3",
+    }])
+}
+
 /// GET /.well-known/agent.json — the public gateway card. This response is
 /// static tenant-independent metadata: it must never enumerate workspaces,
 /// handles, users, or tenant-specific skills. The card carries an A2A v1.0
@@ -168,6 +180,7 @@ pub async fn gateway_card(State(state): State<AppState>) -> Json<Value> {
         "name": "SIERA AgentHub A2A Gateway",
         "description": "Agent2Agent bridge for collaborating with discoverable agents hosted on AgentHub, with workspace isolation, budget circuit breakers, and human-in-the-loop approval gates.",
         "url": format!("{base}/v1/a2a/rpc"),
+        "supportedInterfaces": supported_interfaces(format!("{base}/v1/a2a/rpc")),
         "version": "1.0.0",
         "capabilities": capabilities(),
         "defaultInputModes": default_modes(),
@@ -265,6 +278,7 @@ fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Val
         "name": target.name,
         "description": description,
         "url": format!("{base}/v1/a2a/agents/{}", target.handle),
+        "supportedInterfaces": supported_interfaces(format!("{base}/v1/a2a/agents/{}", target.handle)),
         "version": "1.0.0",
         "capabilities": capabilities(),
         "defaultInputModes": default_modes(),

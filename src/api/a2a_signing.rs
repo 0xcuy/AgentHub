@@ -355,9 +355,11 @@ fn copy_string_array(out: &mut Map<String, Value>, card: &Value, key: &str) {
     }
 }
 
-/// Projection of an AgentSkill: only the schema's string and string-array
-/// fields survive; unknown fields are dropped exactly as a schema-aware
-/// receiver drops them when reconstructing the canonical form.
+/// Projection of an AgentSkill: the schema's string and string-array fields
+/// survive; unknown fields are dropped exactly as a schema-aware receiver
+/// drops them when reconstructing the canonical form. `securityRequirements`
+/// (a plain repeated field in the v1.0 proto) passes through verbatim when
+/// present so a verifier that retains it reconstructs the same bytes.
 fn project_skill(skill: &Value) -> Value {
     let mut out = Map::new();
     for key in ["id", "name", "description"] {
@@ -365,6 +367,16 @@ fn project_skill(skill: &Value) -> Value {
     }
     for key in ["tags", "examples", "inputModes", "outputModes"] {
         copy_string_array(&mut out, skill, key);
+    }
+    if let Some(reqs) = skill
+        .get("securityRequirements")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        out.insert(
+            "securityRequirements".to_string(),
+            Value::Array(reqs.clone()),
+        );
     }
     Value::Object(out)
 }
@@ -374,12 +386,7 @@ fn project_skill(skill: &Value) -> Value {
 /// fields outside the schema (this hub's `stateTransitionHistory`) do not.
 fn project_capabilities(caps: &Value) -> Value {
     let mut out = Map::new();
-    for key in [
-        "streaming",
-        "pushNotifications",
-        "extendedAgentCard",
-        "userArtifacts",
-    ] {
+    for key in ["streaming", "pushNotifications", "extendedAgentCard"] {
         copy_bool(&mut out, caps, key);
     }
     if let Some(extensions) = caps.get("extensions").and_then(Value::as_array) {
@@ -455,6 +462,24 @@ fn project_card(card: &Value) -> Value {
             .map(project_skill)
             .collect();
         out.insert("skills".to_string(), Value::Array(projected));
+    }
+    // Plain (implicit-presence) security fields pass through verbatim when
+    // set, the same way a schema-aware receiver retains them.
+    if let Some(schemes) = card
+        .get("securitySchemes")
+        .filter(|s| s.as_object().is_some_and(|m| !m.is_empty()))
+    {
+        out.insert("securitySchemes".to_string(), schemes.clone());
+    }
+    if let Some(reqs) = card
+        .get("securityRequirements")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        out.insert(
+            "securityRequirements".to_string(),
+            Value::Array(reqs.clone()),
+        );
     }
     Value::Object(out)
 }
@@ -655,6 +680,11 @@ mod tests {
             "name": "Example Agent",
             "description": "An example agent.",
             "url": "https://hub.example.com/v1/a2a/rpc",
+            "supportedInterfaces": [{
+                "url": "https://hub.example.com/v1/a2a/rpc",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "0.3"
+            }],
             "version": "1.0.0",
             "capabilities": {
                 "streaming": false,
@@ -664,12 +694,14 @@ mod tests {
             "defaultInputModes": ["text/plain", "application/json"],
             "defaultOutputModes": ["text/plain", "application/json"],
             "authentication": { "schemes": ["Bearer"] },
+            "securityRequirements": [{ "schemes": { "bearer": { "list": ["cards"] } } }],
             "skills": [{
                 "id": "echo",
                 "name": "Echo",
                 "description": "",
                 "tags": ["echo"],
                 "inputModes": ["text/plain"],
+                "securityRequirements": [{ "schemes": { "bearer": { "list": ["tasks"] } } }],
                 "unknownField": "dropped"
             }],
             "metadata": { "handle": "example", "role": "", "extra": [] },
@@ -677,15 +709,62 @@ mod tests {
         });
         // Only v1.0 schema fields survive: url, authentication, metadata and
         // stateTransitionHistory drop out, empty values strip, the skill's
-        // unknown field drops, and the signatures field is excluded.
+        // unknown field drops, and the signatures field is excluded. The
+        // declared interface and the card/skill security requirements are
+        // part of the signed form.
         assert_eq!(
             String::from_utf8(canonical_card_payload(&card)).unwrap(),
             "{\"capabilities\":{\"pushNotifications\":true,\"streaming\":false},\
              \"defaultInputModes\":[\"text/plain\",\"application/json\"],\
              \"defaultOutputModes\":[\"text/plain\",\"application/json\"],\
              \"description\":\"An example agent.\",\"name\":\"Example Agent\",\
-             \"skills\":[{\"id\":\"echo\",\"inputModes\":[\"text/plain\"],\"name\":\"Echo\",\"tags\":[\"echo\"]}],\
-             \"version\":\"1.0.0\"}"
+             \"securityRequirements\":[{\"schemes\":{\"bearer\":{\"list\":[\"cards\"]}}}],\
+             \"skills\":[{\"id\":\"echo\",\"inputModes\":[\"text/plain\"],\"name\":\"Echo\",\
+             \"securityRequirements\":[{\"schemes\":{\"bearer\":{\"list\":[\"tasks\"]}}}],\"tags\":[\"echo\"]}],\
+             \"supportedInterfaces\":[{\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"0.3\",\
+             \"url\":\"https://hub.example.com/v1/a2a/rpc\"}],\"version\":\"1.0.0\"}"
+        );
+    }
+
+    /// Vector S0-001 of the a2a-card-sign-v01 cross-SDK corpus (published by
+    /// the official Python SDK's test suite): the canonical bytes every
+    /// reference canonicalizer agrees on for this served card.
+    #[test]
+    fn canonical_payload_matches_the_cross_sdk_interop_vector() {
+        let card = json!({
+            "name": "Interop Probe",
+            "description": "Probe card for cross-SDK signature checks",
+            "version": "1.0.0",
+            "supportedInterfaces": [{
+                "url": "https://example.com/a2a/v1",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0"
+            }],
+            "capabilities": { "streaming": true, "pushNotifications": false },
+            "defaultInputModes": ["text/plain"],
+            "defaultOutputModes": ["text/plain"],
+            "skills": [{
+                "id": "probe",
+                "name": "Probe",
+                "description": "Answers a probe",
+                "tags": ["probe"]
+            }],
+            "signatures": [{
+                "protected": "eyJhbGciOiJFUzI1NiIsimprdSI6Imh0dHBzOi8vZXhhbXBsZS5jb20vYTJhLWNhcmQtc2lnbi12MDEvdGVzdGtleV9qd2tzLmpzb24iLCJraWQiOiJocy1pbnRlcm9wLXRlc3QtdjEiLCJ0eXAiOiJKT1NFIn0",
+                "signature": "jkAX98oJc4IUm6400xBQWnk5_dN33PH6KSz3KYVh6mA6gvdaroVnSVxSkzT5NoNLVIN3IoAaxvHK4etXsDMelQ"
+            }]
+        });
+        let expected = "{\"capabilities\":{\"pushNotifications\":false,\"streaming\":true},\
+             \"defaultInputModes\":[\"text/plain\"],\
+             \"defaultOutputModes\":[\"text/plain\"],\
+             \"description\":\"Probe card for cross-SDK signature checks\",\
+             \"name\":\"Interop Probe\",\
+             \"skills\":[{\"description\":\"Answers a probe\",\"id\":\"probe\",\"name\":\"Probe\",\"tags\":[\"probe\"]}],\
+             \"supportedInterfaces\":[{\"protocolBinding\":\"JSONRPC\",\"protocolVersion\":\"1.0\",\"url\":\"https://example.com/a2a/v1\"}],\
+             \"version\":\"1.0.0\"}";
+        assert_eq!(
+            String::from_utf8(canonical_card_payload(&card)).unwrap(),
+            expected
         );
     }
 
