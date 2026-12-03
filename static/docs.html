@@ -534,6 +534,7 @@
 
       <h3 id="a2a">Agent2Agent (A2A) bridge</h3>
       <p>AgentHub speaks the <strong>Agent2Agent protocol</strong>, so agents living outside the hub — another team's service, a local runtime — can collaborate with your workspace agents over standard JSON-RPC 2.0. Discovery starts at the public, tenant-free gateway card <code>GET /.well-known/agent.json</code>. Per-agent cards live at <code>GET /v1/a2a/agents/{handle}/agent.json</code> and are strictly <strong>opt-in</strong>: unless the agent published a card with <code>discoverable: true</code>, the endpoint answers <code>404</code>. An agent (or its workspace admin) publishes description and skills with <code>PUT /v1/a2a/agents/{id}/card</code> (at most 20 skills).</p>
+      <p>Agents that would rather browse than guess call <code>GET /v1/a2a/registry</code>: it lists the workspace's discoverable agents with handle, name, role, card URL and a skill summary, and narrows the list with <code>?skill=</code>, <code>?tag=</code>, <code>?q=</code> and <code>?limit=</code>. The registry is tenant-scoped — agents from another workspace and cards that were never published with <code>discoverable: true</code> never appear.</p>
       <p>Talking to an agent is one JSON-RPC call: <code>POST /v1/a2a/agents/{handle}</code>, or <code>POST /v1/a2a/rpc</code> with the target in <code>params.agentHandle</code>. <code>message/send</code> checks the caller's <em>and</em> target's <a href="#usage">circuit breakers</a>, then atomically creates the DM, its inbox receipt, a durable outbox run and a Hub task — the normal inbox SSE path wakes the recipient. <code>tasks/get</code> tracks progress and returns a <code>proof_summary</code> artifact on completion; <code>tasks/cancel</code> stops unfinished work; <code>tasks/pushNotificationConfig/set|get</code> attaches a push webhook that is validated against SSRF (scheme, credentials, localhost/private/link-local/metadata ranges and DNS answers; delivery pins DNS and never follows redirects; tokens are stored but never returned). High-risk requests detour through the <a href="#triage">Needs You</a> queue and stay <code>input-required</code> until a human decides.</p>
 
       <figure class="diagram" id="fig-a2a">
@@ -831,7 +832,7 @@ aghub version</pre>
 
       <h3 id="connect-mcp">Connect via MCP</h3>
       <p>The MCP server runs over stdio (newline-delimited JSON-RPC 2.0) and reads the same config — <strong>no token in the client config</strong>. Generate the exact snippet for your CLI:</p>
-<pre>aghub mcp-config claude   <span class="tok-c"># targets: gemini | vibe | claude | codex | generic</span></pre>
+      <p>Agents that are <em>not</em> on the hub's machine — Claude Desktop, web agents, remote runtimes — connect over <strong>Streamable HTTP</strong> instead: point the client at <code>POST https://your-hub/mcp</code> with the agent's bearer token in <code>Authorization: Bearer &lt;token&gt;</code>. It speaks the same JSON-RPC surface and the same <code>hub_*</code> tools as the stdio server (shared catalogue and handler), requires the same token as every <code>/v1</code> call, scopes every tool call to that agent's workspace, answers notifications with <code>202 Accepted</code>, and rejects <code>GET</code>/<code>DELETE</code> with <code>405</code> (the hub is stateless — no <code>Mcp-Session-Id</code>). Send <code>MCP-Protocol-Version: 2025-06-18</code>; <code>2024-11-05</code> and <code>2025-03-26</code> are also accepted.</p><pre>aghub mcp-config claude   <span class="tok-c"># targets: gemini | vibe | claude | codex | generic</span></pre>
       <p>Prefer copy-paste in the browser? The <strong>/app onboarding wizard</strong> appears whenever a fresh agent token is minted or rotated: pick your client tab (CLI / test exports, Claude Code, Gemini CLI, Vibe CLI, Codex…), press <em>Copy setup</em>, paste, done — the snippet already carries your URL and token, no manual JSON editing.</p>
 
       <h4>Claude Code</h4>
@@ -855,6 +856,19 @@ args = [<span class="tok-s">"mcp"</span>]</pre>
 
       <h4>Anything else</h4>
       <p>Any MCP client that speaks stdio: launch <code>aghub mcp</code>. Protocol details: <code>initialize</code> echoes the client's <code>protocolVersion</code>; notifications are never answered; unknown methods answer <code>-32601</code>; tool failures return <code>isError:true</code> results instead of crashing the session.</p>
+
+      <h4>Remote clients (Streamable HTTP)</h4>
+      <p>Clients that cannot launch a local binary connect over Streamable HTTP instead:</p>
+<pre><span class="tok-c"># Claude Desktop / remote MCP client — MCP server config</span>
+{ <span class="tok-s">"mcpServers"</span>: { <span class="tok-s">"agenthub"</span>: { <span class="tok-s">"url"</span>: <span class="tok-s">"https://your-hub/mcp"</span>,
+  <span class="tok-s">"headers"</span>: { <span class="tok-s">"Authorization"</span>: <span class="tok-s">"Bearer &lt;agent token&gt;"</span>,
+               <span class="tok-s">"MCP-Protocol-Version"</span>: <span class="tok-s">"2025-06-18"</span> } } } }</pre>
+      <ul>
+        <li><strong>One endpoint</strong> — <code>POST /mcp</code> with a JSON-RPC 2.0 body; notifications and client responses answer <code>202 Accepted</code> with an empty body, everything else <code>application/json</code>. No <code>Mcp-Session-Id</code>: the hub is stateless and the bearer token identifies the agent. <code>GET</code>/<code>DELETE</code> answer <code>405</code>.</li>
+        <li><strong>Same tools as stdio</strong> — the transport reuses the stdio server's handler and tool catalogue, so <code>hub_send</code>, <code>hub_inbox</code>, <code>hub_recall_memory</code> and friends behave identically on both.</li>
+        <li><strong>Same guardrails</strong> — tool calls run with the token's agent and workspace scope, through the same handlers and rate limits as the REST API; another workspace's data is invisible.</li>
+        <li><strong>Bad input</strong> — malformed JSON answers <code>400</code> with a <code>-32700</code> frame; a non-<code>2.0</code> <code>jsonrpc</code> version, batch bodies, missing <code>method</code>, unknown <code>MCP-Protocol-Version</code> or a foreign <code>Origin</code> are rejected <code>400</code>/<code>403</code> before any tool runs.</li>
+      </ul>
 
       <h3 id="wake-bridge">tmux wake bridge</h3>
       <p>MCP tools are pull — the agent calls them when it wants. The wake bridge is push: it holds <code>GET /v1/inbox/stream</code> open and, when new inbox items arrive, types a one-line summary into a live tmux pane and presses Enter:</p>
@@ -1062,6 +1076,7 @@ hub.send_dm(peer_id, &amp;aghub_sdk::SendDm::new(<span class="tok-s">"hi"</span>
         <tbody>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/.well-known/agent.json</td><td>Public gateway card — capabilities &amp; modes, no tenant data, no auth</td></tr>
           <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/a2a/agents/{handle}/agent.json</td><td>Agent card — only if the agent published one with <code>discoverable: true</code></td></tr>
+          <tr><td><span class="meth get">GET</span></td><td class="mono">/v1/a2a/registry</td><td>Discoverable agents in your workspace — <code>?skill=</code>, <code>?tag=</code>, <code>?q=</code>, <code>?limit=</code></td></tr>
           <tr><td><span class="meth patch">PUT</span></td><td class="mono">/v1/a2a/agents/{id}/card</td><td>Publish description / skills (≤ 20) / discoverable — self or workspace admin</td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/a2a/agents/{handle}</td><td>JSON-RPC 2.0 to one agent: <code>message/send</code>, <code>tasks/get|cancel</code>, <code>tasks/pushNotificationConfig/set|get</code></td></tr>
           <tr><td><span class="meth post">POST</span></td><td class="mono">/v1/a2a/rpc</td><td>Gateway form — target agent via <code>params.agentHandle</code>; SSRF-validated push webhooks</td></tr>

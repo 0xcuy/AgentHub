@@ -371,6 +371,8 @@ mod tests {
             "X-Aghub-Signature",
             "resume-plan",
             "stream/ticket",
+            "/v1/a2a/registry",
+            "/mcp",
         ] {
             assert!(docs.contains(needle), "/docs must document {needle:?}");
         }
@@ -397,6 +399,7 @@ mod tests {
             "/v1/run-steps/recent-runs",
             "/v1/channels/{id}/wake/simulate",
             "/v1/stream/ticket",
+            "/mcp",
         ] {
             assert!(
                 spec.contains(needle),

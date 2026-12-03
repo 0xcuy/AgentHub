@@ -10,7 +10,7 @@ use crate::error::ApiError;
 use crate::events::LiveEvent;
 use crate::models::{now_iso, Agent, Message, TriageItem};
 use crate::state::AppState;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -111,7 +111,7 @@ fn uuid_v4() -> String {
     )
 }
 
-fn public_base_url() -> String {
+pub(crate) fn public_base_url() -> String {
     std::env::var("AGHUB_PUBLIC_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -229,7 +229,7 @@ fn load_card_config(c: &Connection, agent_id: i64) -> rusqlite::Result<Option<Ca
     .optional()
 }
 
-fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Value {
+fn card_details(target: &TargetAgent, config: &CardConfig) -> (String, Vec<Value>) {
     let description = if config.description.trim().is_empty() {
         format!(
             "AgentHub workspace agent @{} ({}) reachable through the A2A bridge.",
@@ -250,6 +250,11 @@ fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Val
     } else {
         config.skills.clone()
     };
+    (description, skills)
+}
+
+fn agent_card_json(base: &str, target: &TargetAgent, config: &CardConfig) -> Value {
+    let (description, skills) = card_details(target, config);
     json!({
         "name": target.name,
         "description": description,
@@ -290,6 +295,218 @@ pub async fn agent_card(
         Ok(agent_card_json(&public_base_url(), &target, &config))
     })?;
     Ok(Json(card))
+}
+
+const DEFAULT_REGISTRY_LIMIT: i64 = 50;
+const MAX_REGISTRY_LIMIT: i64 = 100;
+
+#[derive(Default, serde::Deserialize)]
+pub struct RegistryQuery {
+    #[serde(default)]
+    skill: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+fn normalize_filter(raw: Option<String>) -> Option<String> {
+    raw.map(|v| v.trim().to_lowercase())
+        .filter(|v| !v.is_empty())
+}
+
+fn skill_id_and_name(skill: &Value) -> (String, String) {
+    if let Some(name) = skill.as_str() {
+        return (name.to_lowercase(), name.to_lowercase());
+    }
+    let name = skill
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    let id = skill
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| name.clone());
+    (id, name)
+}
+
+fn skill_tags(skill: &Value) -> Vec<String> {
+    skill
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_lowercase)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn skill_summary(skill: &Value) -> Value {
+    if let Some(name) = skill.as_str() {
+        return json!({ "id": name, "name": name, "tags": [] });
+    }
+    let (id, name) = skill_id_and_name(skill);
+    json!({ "id": id, "name": name, "tags": skill_tags(skill) })
+}
+
+fn registry_entry_matches(
+    target: &TargetAgent,
+    description: &str,
+    skills: &[Value],
+    needle: Option<&str>,
+    skill_filter: Option<&str>,
+    tag_filter: Option<&str>,
+) -> bool {
+    let skill_names: Vec<(String, String)> = skills.iter().map(skill_id_and_name).collect();
+    if let Some(wanted) = skill_filter {
+        let hit = skill_names
+            .iter()
+            .any(|(id, name)| id.contains(wanted) || name.contains(wanted));
+        if !hit {
+            return false;
+        }
+    }
+    if let Some(wanted) = tag_filter {
+        let hit = skills
+            .iter()
+            .any(|skill| skill_tags(skill).iter().any(|tag| tag == wanted));
+        if !hit {
+            return false;
+        }
+    }
+    if let Some(wanted) = needle {
+        let mut haystack = format!(
+            "{} {} {} {}",
+            target.handle.to_lowercase(),
+            target.name.to_lowercase(),
+            target.role.to_lowercase(),
+            description.to_lowercase()
+        );
+        for (id, name) in &skill_names {
+            haystack.push(' ');
+            haystack.push_str(id);
+            haystack.push(' ');
+            haystack.push_str(name);
+        }
+        for skill in skills {
+            for tag in skill_tags(skill) {
+                haystack.push(' ');
+                haystack.push_str(&tag);
+            }
+        }
+        if !haystack.contains(wanted) {
+            return false;
+        }
+    }
+    true
+}
+
+fn registry_entries(
+    c: &Connection,
+    workspace_id: i64,
+    base: &str,
+    needle: Option<&str>,
+    skill_filter: Option<&str>,
+    tag_filter: Option<&str>,
+    limit: usize,
+) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = c.prepare(
+        "SELECT a.id, a.handle, a.name, a.role, cfg.description, cfg.skills_json
+           FROM a2a_agent_configs cfg
+           JOIN agents a ON a.id = cfg.agent_id
+          WHERE cfg.workspace_id = ?1
+            AND a.workspace_id = ?1
+            AND cfg.discoverable = 1
+          ORDER BY lower(a.handle), a.id",
+    )?;
+    let rows = stmt.query_map([workspace_id], |r| {
+        Ok((
+            TargetAgent {
+                id: r.get(0)?,
+                handle: r.get(1)?,
+                name: r.get(2)?,
+                role: r.get(3)?,
+            },
+            CardConfig {
+                discoverable: true,
+                description: r.get(4)?,
+                skills: parse_skills(&r.get::<_, String>(5)?),
+            },
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (target, config) = row?;
+        let (description, skills) = card_details(&target, &config);
+        if !registry_entry_matches(
+            &target,
+            &description,
+            &skills,
+            needle,
+            skill_filter,
+            tag_filter,
+        ) {
+            continue;
+        }
+        let summaries: Vec<Value> = skills.iter().map(skill_summary).collect();
+        out.push(json!({
+            "handle": target.handle,
+            "name": target.name,
+            "role": target.role,
+            "description": description,
+            "card_url": format!("{base}/v1/a2a/agents/{}/agent.json", target.handle),
+            "skills": summaries,
+        }));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// GET /v1/a2a/registry — discoverable agents in the caller's workspace.
+///
+/// Discovery stays inside the caller's tenant: published cards are already
+/// workspace-private, and the registry must not widen that surface.
+pub async fn registry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<RegistryQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = require_agent(&state, &headers)?;
+    let limit = query
+        .limit
+        .unwrap_or(DEFAULT_REGISTRY_LIMIT)
+        .clamp(1, MAX_REGISTRY_LIMIT) as usize;
+    let needle = normalize_filter(query.q);
+    let skill_filter = normalize_filter(query.skill);
+    let tag_filter = normalize_filter(query.tag);
+    let base = public_base_url();
+    let entries = state.db.try_with(|c| {
+        Ok(registry_entries(
+            c,
+            caller.workspace_id,
+            &base,
+            needle.as_deref(),
+            skill_filter.as_deref(),
+            tag_filter.as_deref(),
+            limit,
+        )?)
+    })?;
+    Ok(Json(json!({
+        "registry": {
+            "generated_at": now_iso(),
+            "count": entries.len(),
+            "agents": entries,
+        }
+    })))
 }
 
 #[derive(serde::Deserialize)]
@@ -1820,6 +2037,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/.well-known/agent.json", get(gateway_card))
         .route("/v1/a2a/agents/{handle}/agent.json", get(agent_card))
         .route("/v1/a2a/agents/{id}/card", put(update_agent_card))
+        .route("/v1/a2a/registry", get(registry))
         .route("/v1/a2a/agents/{handle}", post(rpc_agent))
         .route("/v1/a2a/rpc", post(rpc_gateway))
 }

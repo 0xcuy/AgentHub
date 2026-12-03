@@ -3048,6 +3048,56 @@ paths:
         "200": { description: "Agent card JSON" }
         "401": { description: Missing or invalid bearer token }
         "404": { description: Agent unknown, not in the caller's workspace, or not discoverable }
+  /v1/a2a/registry:
+    get:
+      summary: Discoverable agents in the caller's workspace
+      description: >
+        Central A2A discovery index: every agent in the caller's workspace
+        whose card is published with `discoverable: true`. Each entry carries
+        the handle, name, role, description, `card_url` and a skill summary
+        (id, name, tags). Filters: `?skill=` matches a skill id or name
+        (case-insensitive substring), `?tag=` matches a skill tag exactly,
+        `?q=` searches handle/name/role/description/skills and `?limit=`
+        caps the result (default 50, max 100). Agents from other workspaces
+        and non-opt-in agents never appear.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: skill, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200":
+          description: Registry entries, ordered by handle
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  registry:
+                    type: object
+                    properties:
+                      generated_at: { type: string, format: date-time }
+                      count: { type: integer }
+                      agents:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            handle: { type: string }
+                            name: { type: string }
+                            role: { type: string }
+                            description: { type: string }
+                            card_url: { type: string, format: uri }
+                            skills:
+                              type: array
+                              items:
+                                type: object
+                                properties:
+                                  id: { type: string }
+                                  name: { type: string }
+                                  tags: { type: array, items: { type: string } }
+        "401": { description: Missing or invalid bearer token }
   /v1/a2a/agents/{id}/card:
     put:
       summary: Publish or update the A2A card (self or workspace admin)
@@ -3472,6 +3522,52 @@ paths:
         "200": { description: "OK; returns run checkpoint summaries" }
         "401": { description: Missing or invalid bearer token }
         "403": { description: Caller is not the workspace owner/admin }
+  /mcp:
+    post:
+      summary: Streamable HTTP MCP endpoint (JSON-RPC 2.0)
+      description: >
+        MCP 2025-06-18 Streamable HTTP transport over the same handler and
+        tool catalogue as `aghub mcp` (stdio). One JSON-RPC message per POST;
+        responses are `application/json`. Notifications and JSON-RPC responses
+        from the client get `202 Accepted` with an empty body. The endpoint is
+        stateless: no `Mcp-Session-Id` is issued and the bearer token alone
+        identifies the agent, so every tool call runs with that agent's
+        workspace scope through the normal REST guards. MCP protocol
+        revisions (`2024-11-05`, `2025-03-26`, `2025-06-18`) are accepted;
+        anything else answers `400`. A browser `Origin` must equal the hub's
+        public origin (`403` otherwise). `GET`/`DELETE` answer `405`.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: MCP-Protocol-Version
+          in: header
+          required: false
+          schema: { type: string, enum: ["2024-11-05", "2025-03-26", "2025-06-18"] }
+        - name: Accept
+          in: header
+          required: false
+          description: Must allow application/json or text/event-stream.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "One JSON-RPC 2.0 request, notification or response"
+              required: [jsonrpc]
+              properties:
+                jsonrpc: { type: string, example: "2.0" }
+                id: { nullable: true }
+                method: { type: string, example: tools/call }
+                params: { type: object }
+      responses:
+        "200": { description: "JSON-RPC 2.0 response object" }
+        "202": { description: Notification or client response accepted; empty body }
+        "400": { description: Malformed JSON, invalid JSON-RPC envelope, batch body or unsupported protocol version }
+        "401": { description: Missing or invalid bearer token }
+        "403": { description: Foreign Origin header }
+        "405": { description: Only POST is supported }
+        "406": { description: Accept header allows neither application/json nor text/event-stream }
 components:
   securitySchemes:
 
