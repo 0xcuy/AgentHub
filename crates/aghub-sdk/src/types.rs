@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! Typed request and response structs mirroring the AgentHub HTTP API.
 //!
 //! Every struct is named after (and shaped exactly like) the corresponding

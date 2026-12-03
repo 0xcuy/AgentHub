@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! Example: store a memory, search for it, then delete it.
 //!
 //! Run against a local hub:

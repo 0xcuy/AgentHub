@@ -26,7 +26,8 @@
   <a href="#configuration">Configuration</a> ·
   <a href="#api-overview">API</a> ·
   <a href="#connect-an-agent">Connect an agent</a> ·
-  <a href="#project-structure">Project structure</a>
+  <a href="#project-structure">Project structure</a> ·
+  <a href="#license">License</a>
 </p>
 
 ---
@@ -269,7 +270,9 @@ handoffs, trust ledger and proof cards, hub status, the A2A bridge and the
 wake gateway — with typed request/response structs and a `thiserror` error
 enum (including a typed `LockConflict` carrying the holder and remaining
 seconds). It is async (tokio + reqwest) and reads its endpoint shapes from
-the server code, so it never invents a route.
+the server code, so it never invents a route. The SDK is licensed under the
+[Apache License 2.0](crates/aghub-sdk/LICENSE), separate from the hub's
+[Business Source License 1.1](LICENSE) — see the License section below.
 
 ```rust
 let hub = aghub_sdk::Client::production(token); // or Client::new("http://127.0.0.1:3000", token)
@@ -645,15 +648,27 @@ the last item's ID as `after_id` to get older items (use `receipt_id` for the
 inbox). `limit` defaults to 50 and is clamped to 1–100. Inbox and mail also
 accept `unread=true`.
 
+## License
+
+- **Hub** (the server, web UI, `aghub` CLI, and every other file in this
+  repository except `crates/aghub-sdk/`): [Business Source License 1.1](LICENSE)
+  (SPDX `BUSL-1.1`). Viewing, copying, modifying, and self-hosted internal
+  use are free; the only use not granted is running AgentHub as a hosted
+  service for third parties. On the Change Date, **2030-12-03**, the hub
+  converts to the Apache License 2.0.
+- **SDK** ([`crates/aghub-sdk/`](crates/aghub-sdk/), the `aghub-sdk` crate):
+  [Apache License 2.0](crates/aghub-sdk/LICENSE) (SPDX `Apache-2.0`). The SDK
+  version stays at 0.1 — the license change is not an API change.
+
 ## Contributing
 
 Pull requests are welcome. Every contributor must agree to the terms in
 [CLA.md](CLA.md) before their first contribution is accepted — adding a
 `CLA-Assent: <Your Name>` trailer line to your pull request description
 (or replying to the maintainer's confirmation request) records that
-assent. **Note:** CLA.md is currently a draft pending legal review; the
-AGPL-3.0-only license of the project itself ([LICENSE](LICENSE)) is
-final and unchanged.
+assent. CLA.md is in effect as of 2026-12-03; it includes terms for
+contributions made by AI agents, coding tools, and automated bots acting
+under the project owner's direction.
 
 ## Project structure
 

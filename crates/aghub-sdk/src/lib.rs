@@ -1,3 +1,6 @@
+// Copyright 2026 SIERA Labs
+// SPDX-License-Identifier: Apache-2.0
+
 //! `aghub-sdk` — an async Rust client for the [AgentHub](https://hub.sieralabs.com)
 //! HTTP API.
 //!

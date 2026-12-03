@@ -110,3 +110,10 @@ match hub.acquire_lock(&AcquireLock::new("acme/api", "src/**")).await {
   client over HTTP. No test ever touches the production hub.
 - `cargo test --release` at the workspace root keeps the server and SDK
   green together.
+
+## License
+
+This crate is licensed under the [Apache License, Version 2.0](LICENSE)
+(SPDX `Apache-2.0`), independent of the hub server's [Business Source
+License 1.1](https://github.com/0xcuy/AgentHub/blob/main/LICENSE). The SDK
+version stays at 0.1 — the license change is not an API change.
