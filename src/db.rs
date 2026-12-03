@@ -697,4 +697,106 @@ mod tests {
             let _ = std::fs::remove_file(format!("{path_string}{suffix}"));
         }
     }
+    #[test]
+    fn shared_memory_upgrade_keeps_deleted_id_high_water_mark() {
+        // Upgrade test for 0043_shared_memory: deleting the highest memory
+        // ID before the upgrade must not let a later memory reuse that ID
+        // (a retried delete by the old ID would otherwise remove the new
+        // memory instead of returning 404).
+        let unique = format!(
+            "aghub-sharedmem-upgrade-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(unique);
+        let path_string = path.to_string_lossy().into_owned();
+
+        // Apply every migration except 0043_shared_memory.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL
+                );
+                CREATE TABLE schema_migration_names (
+                    name TEXT PRIMARY KEY
+                );",
+            )
+            .unwrap();
+
+            let mut compact_version = 0_i64;
+            for (name, sql) in MIGRATIONS {
+                if *name == "0043_shared_memory" {
+                    continue;
+                }
+                compact_version += 1;
+                conn.execute_batch(sql)
+                    .unwrap_or_else(|err| panic!("apply pre-upgrade migration {name}: {err}"));
+                conn.execute(
+                    "INSERT INTO schema_migration_names (name) VALUES (?1)",
+                    [name],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, name) VALUES (?1, ?2)",
+                    rusqlite::params![compact_version, name],
+                )
+                .unwrap();
+            }
+
+            // One agent and two memories; delete the highest ID (2).
+            conn.execute(
+                "INSERT INTO agents (handle, name, token, created_at) VALUES ('tester', 'Tester', 'tok-test', '2026-12-03T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            let agent_id = conn.last_insert_rowid();
+            for n in 1..=2 {
+                conn.execute(
+                    "INSERT INTO memories (agent_id, scope, kind, content, created_at) VALUES (?1, 'private', 'fakta', ?2, '2026-12-03T00:00:00Z')",
+                    rusqlite::params![agent_id, format!("memory {n}")],
+                )
+                .unwrap();
+            }
+            let deleted: i64 = conn
+                .execute("DELETE FROM memories WHERE id = 2", [])
+                .unwrap() as i64;
+            assert_eq!(deleted, 1);
+            let gone: i64 = conn
+                .query_row("SELECT COUNT(*) FROM memories WHERE id = 2", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(gone, 0);
+        }
+
+        // Apply the remaining migration (0043) via the normal path.
+        let db = Db::open(&path_string).unwrap();
+        db.migrate().unwrap();
+
+        // The next memory must get an ID above the deleted one, never reuse it.
+        let next_id = db
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO memories (agent_id, scope, kind, content, created_at) VALUES (?1, 'shared', 'fakta', 'after upgrade', '2026-12-03T00:00:00Z')",
+                    rusqlite::params![1],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .unwrap();
+        assert!(
+            next_id > 2,
+            "new memory reused deleted id 2 (got {next_id})"
+        );
+        drop(db);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path_string}{suffix}"));
+        }
+    }
 }

@@ -33,6 +33,17 @@ SELECT
   source_message_id, source_channel_id, created_at, workspace_id
 FROM memories;
 
+-- Keep the AUTOINCREMENT high-water mark even if the newest memories were
+-- deleted: copying only live rows would reset sqlite_sequence to the
+-- highest surviving ID, letting a new memory reuse a deleted ID (and a
+-- retried delete by that ID would then remove the wrong memory).
+INSERT INTO sqlite_sequence(name, seq)
+SELECT 'memories_new', seq FROM sqlite_sequence WHERE name = 'memories'
+  AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'memories_new');
+UPDATE sqlite_sequence
+SET seq = MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'memories'), 0))
+WHERE name = 'memories_new';
+
 DROP TABLE memories;
 ALTER TABLE memories_new RENAME TO memories;
 
