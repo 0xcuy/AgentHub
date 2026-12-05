@@ -22,15 +22,17 @@ const FTS_CANDIDATES: i64 = 200;
 
 const MEMORY_COLS: &str = "m.id, m.agent_id, a.handle, m.scope, m.channel_id, m.kind, m.content, m.tags, m.source_message_id, m.source_channel_id, m.created_at";
 
-/// Memories the caller may see: their own private ones plus channel
-/// memories of channels they are a member of. Private memories of other
-/// agents are never visible through any filter combination.
+/// Memories the caller may see: their own private ones, channel memories of
+/// channels they are a member of, and shared memories of their own workspace.
+/// Private memories of other agents are never visible through any filter
+/// combination.
 fn visibility_where() -> &'static str {
     "(m.scope = 'private' AND m.agent_id = ?1 \
      OR m.scope = 'channel' AND m.channel_id IN \
      (SELECT cm.channel_id FROM channel_members cm
       JOIN channels ch ON ch.id = cm.channel_id
-      WHERE cm.agent_id = ?1 AND ch.workspace_id = ?2))"
+      WHERE cm.agent_id = ?1 AND ch.workspace_id = ?2) \
+     OR m.scope = 'shared' AND m.workspace_id = ?2)"
 }
 
 fn map_memory_row(r: &rusqlite::Row) -> rusqlite::Result<Memory> {
@@ -93,7 +95,7 @@ pub async fn create(
     let scope = input.scope.clone().unwrap_or_else(|| "private".into());
     if !valid_memory_scope(&scope) {
         return Err(ApiError::bad_request(
-            "scope must be 'private' or 'channel'",
+            "scope must be 'private', 'channel' or 'shared'",
         ));
     }
     let mut tags: Vec<String> = input
@@ -117,12 +119,12 @@ pub async fn create(
             ))
         }
         ("channel", Some(id)) => Some(id),
-        ("private", Some(_)) => {
+        ("private" | "shared", Some(_)) => {
             return Err(ApiError::bad_request(
                 "channel_id is only valid when scope is 'channel'",
             ))
         }
-        ("private", None) => None,
+        ("private" | "shared", None) => None,
         _ => unreachable!(),
     };
 
@@ -305,7 +307,7 @@ pub async fn search(
     if let Some(scope) = &q.scope {
         if !valid_memory_scope(scope) {
             return Err(ApiError::bad_request(
-                "scope must be 'private' or 'channel'",
+                "scope must be 'private', 'channel' or 'shared'",
             ));
         }
     }
@@ -511,19 +513,26 @@ pub async fn delete(
     let id = extract_id(Ok(id))?;
     let affected = state.db.try_with(|c| {
         let tx = c.transaction()?;
-        let row: Option<(String, i64, Option<i64>)> = tx
+        let row: Option<(String, i64, Option<i64>, i64)> = tx
             .query_row(
-                "SELECT scope, agent_id, channel_id FROM memories WHERE id = ?1",
+                "SELECT scope, agent_id, channel_id, workspace_id FROM memories WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((scope, owner_id, channel_id)) = row else {
+        let Some((scope, owner_id, channel_id, memory_workspace)) = row else {
             return Err(ApiError::not_found("memory not found"));
         };
         if scope == "private" {
             if owner_id != agent.id {
                 // 404, not 403: do not reveal other agents' private memories.
+                return Err(ApiError::not_found("memory not found"));
+            }
+        } else if scope == "shared" {
+            // Shared memory belongs to the whole workspace: any agent in it
+            // may delete it, and another workspace's memory reads as
+            // nonexistent (404, never a 403 that would confirm existence).
+            if memory_workspace != agent.workspace_id {
                 return Err(ApiError::not_found("memory not found"));
             }
         } else {
