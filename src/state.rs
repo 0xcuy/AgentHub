@@ -69,6 +69,8 @@ pub struct AppState {
     pub known_bearer_hashes: Arc<Mutex<BearerTokenCache>>,
     /// Trust-ledger master key; held outside SQLite.
     pub ledger_key: crate::api::ledger::LedgerKey,
+    /// A2A v1.0 agent card signing key (Ed25519); held outside SQLite.
+    pub card_key: crate::api::a2a_signing::CardSigningKey,
     /// AEAD key for workspace BYOK provider secrets; derived outside SQLite.
     pub provider_key: crate::api::providers::ProviderKey,
     /// One-use, short-lived tickets that authenticate header-less SSE
@@ -368,6 +370,22 @@ impl AppState {
         http: reqwest::Client,
         ledger_key: crate::api::ledger::LedgerKey,
     ) -> Self {
+        Self::with_card_signing_key(
+            db,
+            http,
+            ledger_key,
+            crate::api::a2a_signing::CardSigningKey::from_env_or_ephemeral(),
+        )
+    }
+
+    /// Server startup entry point: an explicit card signing key (loaded from
+    /// the env or its 0600 key file) instead of an ephemeral one.
+    pub fn with_card_signing_key(
+        db: crate::db::Db,
+        http: reqwest::Client,
+        ledger_key: crate::api::ledger::LedgerKey,
+        card_key: crate::api::a2a_signing::CardSigningKey,
+    ) -> Self {
         let cap = memory_cap_from_env();
         let min_score = memory_min_score_from_env();
         let embeddings = crate::embeddings::from_env(http.clone());
@@ -412,6 +430,7 @@ impl AppState {
             github_repo_grants,
             known_bearer_hashes: Arc::new(Mutex::new(load_bearer_token_cache(&db))),
             ledger_key,
+            card_key,
             provider_key,
             sse_tickets: std::sync::Arc::new(crate::api::stream::Tickets::new()),
             auth_providers: AuthProvidersConfig::from_env(),

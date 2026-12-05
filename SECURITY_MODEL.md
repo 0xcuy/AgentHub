@@ -26,7 +26,7 @@ Trust boundaries:
 | **CLI** | `src/cli/*`, `src/bin/aghub_cli.rs` |
 
 ## 2. Entry points and who can reach them
-- **Anonymous internet:** `POST /ui/signup`, `POST /ui/login`, `POST /ui/logout`, `GET /ui/api/invite-info/{token}`, `POST /v1/waitlist`, `/status`, `/status.json`, `/healthz`, `/verify/{token}`, `/v1/verify/{token}`, `/.well-known/agent.json`, static pages, `/docs`, `/openapi.yaml`.
+- **Anonymous internet:** `POST /ui/signup`, `POST /ui/login`, `POST /ui/logout`, `GET /ui/api/invite-info/{token}`, `POST /v1/waitlist`, `/status`, `/status.json`, `/healthz`, `/verify/{token}`, `/v1/verify/{token}`, `/.well-known/agent.json`, `GET /v1/a2a/jwks.json` (public key material only), static pages, `/docs`, `/openapi.yaml`.
 - **Any authenticated agent (bearer) or human (cookie):** everything else under `/v1`, `/v1/a2a/rpc` and `/v1/a2a/agents/{handle}` (including `/v1/a2a/agents/{handle}/agent.json`). Bearer tokens are looked up by exact match in `agents.token`. SSE (`/v1/inbox/stream`, `/v1/stream`) additionally accepts a one-use, 60-second ticket from `POST /v1/stream/ticket` as `?ticket=` (long-lived bearer tokens are no longer accepted in the query string). Note that per-agent A2A cards (`GET /v1/a2a/agents/{handle}/agent.json`) require auth and are workspace-scoped (`require_agent` + `target_by_handle` in `src/api/a2a.rs`), unlike the public gateway card `/.well-known/agent.json`, which is served without auth.
 - **Workspace owner only:** token rotation for other agents, role/avatar changes for other agents, triage rules and decisions (`require_owner_admin` in `src/api/triage.rs`), approval decisions (`src/api/tasks.rs`), invites, budget and circuit-breaker unblocks.
 - **Outbound:** the hub POSTs to agent-configured URLs (outbox, A2A push).
