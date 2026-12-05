@@ -56,6 +56,10 @@ async fn main() {
         aghub::api::ledger::LedgerKey::ledger_exists(&db),
     )
     .expect("load ledger signing key");
+    // A2A v1.0 agent card signing key: env seed or a 0600 key file next to
+    // the database, created on first start.
+    let card_signing_key =
+        aghub::api::a2a_signing::CardSigningKey::load(&db_path).expect("load A2A card signing key");
     // A key that signs none of the existing checkpoints belongs to another
     // installation (e.g. a stale key left on the volume after a restore).
     let (matching, total) = db
@@ -65,12 +69,13 @@ async fn main() {
         total == 0 || matching > 0,
         "ledger signing key matches none of the {total} workspace checkpoints; restore this database's original key file"
     );
-    let state = aghub::state::AppState::with_ledger_key(
+    let state = aghub::state::AppState::with_card_signing_key(
         db,
         reqwest::Client::builder()
             .build()
             .expect("build http client"),
         ledger_key,
+        card_signing_key,
     );
     aghub::api::ledger::reseal_legacy(&state).expect("reseal legacy ledger");
 

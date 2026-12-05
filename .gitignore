@@ -12,5 +12,7 @@ vibe-redeploy*/
 # ledger-key sidecar into backup/ by default — never let those land in git.
 backup/
 *.ledger.key
+# A2A card-signing key sidecar (same scheme as the ledger key above).
+*.a2a-card.key
 # Node workers persist their "already seen" state next to themselves.
 scripts/*.state.json

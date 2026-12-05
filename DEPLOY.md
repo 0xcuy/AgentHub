@@ -70,6 +70,14 @@ The server refuses to start when the database has a signed ledger and the key
 is missing, so it never silently replaces the key and invalidates every proof
 link.
 
+Separately, the A2A agent-card signing key is kept in
+`/data/aghub.db.a2a-card.key` (mode 0600), created on first start, unless you
+set `AGHUB_CARD_SIGNING_KEY` or `AGHUB_CARD_SIGNING_KEY_FILE`. It is not part
+of the backup/restore scripts and does not need to be: cards are signed on the
+fly, so losing the key only rotates the `kid` published at
+`GET /v1/a2a/jwks.json` (receivers re-fetch it); no stored signature depends
+on the old key.
+
 ### systemd (non-Docker) deployments
 
 `backup.sh` and `restore.sh` also work when the service runs from systemd (or

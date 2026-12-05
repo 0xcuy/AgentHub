@@ -433,7 +433,7 @@ pub struct MemoryQuery {
 }
 
 pub const MEMORY_KINDS: &[&str] = &["fakta", "keputusan", "preferensi"];
-pub const MEMORY_SCOPES: &[&str] = &["private", "channel"];
+pub const MEMORY_SCOPES: &[&str] = &["private", "channel", "shared"];
 
 pub fn valid_memory_kind(k: &str) -> bool {
     MEMORY_KINDS.contains(&k)
@@ -682,4 +682,18 @@ pub const PULL_STATES: &[&str] = &["open", "closed", "all"];
 
 pub fn valid_pull_state(s: &str) -> bool {
     PULL_STATES.contains(&s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_memory_scope;
+
+    #[test]
+    fn shared_is_a_valid_memory_scope() {
+        assert!(valid_memory_scope("private"));
+        assert!(valid_memory_scope("channel"));
+        assert!(valid_memory_scope("shared"));
+        assert!(!valid_memory_scope("global"));
+        assert!(!valid_memory_scope(""));
+    }
 }

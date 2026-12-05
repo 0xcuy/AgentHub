@@ -1,4 +1,5 @@
 pub mod a2a;
+pub mod a2a_signing;
 pub mod agents;
 pub mod bridges;
 pub mod briefs;

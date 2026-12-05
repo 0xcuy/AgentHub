@@ -203,6 +203,134 @@ async fn gateway_card_public_and_agent_card_workspace_scoped() {
     );
 }
 
+/// Decode the `x` field of the JWKS entry into the raw Ed25519 public key.
+fn jwks_public_key(jwks: &Value) -> Vec<u8> {
+    use base64::Engine;
+    let entry = &jwks["keys"][0];
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(entry["x"].as_str().expect("jwks x field"))
+        .expect("jwks x is base64url")
+}
+
+/// Decode the signature entry's protected header.
+fn protected_header(card: &Value) -> Value {
+    use base64::Engine;
+    let protected = card["signatures"][0]["protected"]
+        .as_str()
+        .expect("signature protected header");
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(protected)
+        .expect("protected header is base64url");
+    serde_json::from_slice(&raw).expect("protected header is JSON")
+}
+
+#[tokio::test]
+async fn signed_agent_cards_verify_against_the_public_jwks() {
+    let app = test_app("signed-cards");
+    let (_owner_id, owner) = signup(&app, "a2a-sig-owner").await;
+    let (target_id, target) = add_agent(&app, &owner, "a2a-sig-target").await;
+
+    // The JWKS is public and exposes only the Ed25519 verification key.
+    let (status, jwks) = call(&app, "GET", "/v1/a2a/jwks.json", None, None).await;
+    assert_eq!(status, StatusCode::OK, "jwks: {jwks}");
+    let entry = &jwks["keys"][0];
+    assert_eq!(entry["kty"], "OKP");
+    assert_eq!(entry["crv"], "Ed25519");
+    assert_eq!(entry["alg"], "EdDSA");
+    assert_eq!(entry["use"], "sig");
+    let public = jwks_public_key(&jwks);
+    assert_eq!(public.len(), 32, "Ed25519 public key is 32 bytes");
+
+    // The gateway card declares its v1.0 interface and carries a signature
+    // that verifies with that key.
+    let (status, card) = call(&app, "GET", "/.well-known/agent.json", None, None).await;
+    assert_eq!(status, StatusCode::OK, "gateway card: {card}");
+    assert_eq!(card["version"], "1.0.0");
+    assert_eq!(card["supportedInterfaces"][0]["protocolBinding"], "JSONRPC");
+    assert!(
+        card["supportedInterfaces"][0]["url"]
+            .as_str()
+            .expect("interface url")
+            .ends_with("/v1/a2a/rpc"),
+        "interface url points at the JSON-RPC endpoint: {card}"
+    );
+    let header = protected_header(&card);
+    assert_eq!(header["alg"], "EdDSA");
+    assert_eq!(header["kid"], entry["kid"], "kid matches the JWKS entry");
+    assert!(
+        header["jku"]
+            .as_str()
+            .expect("jku header")
+            .ends_with("/v1/a2a/jwks.json"),
+        "jku points at the public JWKS: {header}"
+    );
+    aghub::api::a2a_signing::verify_card_signature(&card, &public)
+        .expect("gateway card verifies with the hub public key");
+
+    // Tampering the declared interface (what a v1.0 client connects to)
+    // breaks verification, so the signature covers the routing data.
+    let mut hijacked = card.clone();
+    hijacked["supportedInterfaces"][0]["url"] = json!("https://evil.example.com/a2a");
+    assert!(
+        aghub::api::a2a_signing::verify_card_signature(&hijacked, &public).is_err(),
+        "a rewritten supportedInterfaces entry must fail verification"
+    );
+
+    // A tampered card no longer verifies.
+    let mut tampered = card.clone();
+    tampered["description"] = json!("tampered description");
+    let err = aghub::api::a2a_signing::verify_card_signature(&tampered, &public)
+        .expect_err("tampered card must fail verification");
+    assert!(err.contains("signature mismatch"), "{err}");
+
+    // A legacy unsigned card is rejected by verification (receivers treat it
+    // as unverified rather than failing to parse it).
+    let mut legacy = card.clone();
+    legacy["signatures"] = json!([]);
+    let err = aghub::api::a2a_signing::verify_card_signature(&legacy, &public)
+        .expect_err("unsigned card must not verify");
+    assert!(err.contains("no signatures"), "{err}");
+
+    // Discoverable agent cards are signed with the same key.
+    let (status, v) = call(
+        &app,
+        "PUT",
+        &format!("/v1/a2a/agents/{target_id}/card"),
+        Some(&target),
+        Some(json!({
+            "description": "Rust systems and protocol implementation agent",
+            "discoverable": true,
+            "skills": [
+                { "id": "rust-systems", "name": "Rust systems", "description": "Builds Rust protocol infrastructure" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "card update: {v}");
+    let (status, agent_card) = call(
+        &app,
+        "GET",
+        "/v1/a2a/agents/a2a-sig-target/agent.json",
+        Some(&owner),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "agent card: {agent_card}");
+    let header = protected_header(&agent_card);
+    assert_eq!(header["kid"], entry["kid"], "agent card kid matches JWKS");
+    aghub::api::a2a_signing::verify_card_signature(&agent_card, &public)
+        .expect("agent card verifies with the hub public key");
+
+    // Tampering the served card (e.g. after a man-in-the-middle rewrite)
+    // breaks verification the same way.
+    let mut tampered = agent_card.clone();
+    tampered["skills"][0]["name"] = json!("Skill you can trust");
+    assert!(
+        aghub::api::a2a_signing::verify_card_signature(&tampered, &public).is_err(),
+        "tampered agent card must fail verification"
+    );
+}
+
 #[tokio::test]
 async fn message_send_creates_dm_task_and_syncs_completion() {
     let app = test_app("sendSync");
