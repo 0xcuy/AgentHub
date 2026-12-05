@@ -1186,3 +1186,194 @@ async fn created_memories_carry_the_callers_workspace_id() {
         .unwrap();
     assert_eq!(n, 2, "both memories must exist");
 }
+
+// --- shared (workspace-wide) memory ---
+
+#[tokio::test]
+async fn shared_memory_is_visible_to_the_workspace_and_no_other() {
+    let (router, _state) = test_app_with_state("shared-mem");
+    let (_admin, t_admin) = register(&router, "sharedadmin").await;
+    let (_peer, t_peer) = add_agent(&router, &t_admin, "sharedpeer").await;
+    let (_outsider, t_other) = register(&router, "sharedoutsider").await;
+
+    let (status, v) = remember(
+        &router,
+        &t_admin,
+        json!({ "content": "runbook lives in /srv/runbook", "kind": "fakta", "scope": "shared" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    assert_eq!(v["memory"]["scope"], "shared");
+    assert_eq!(v["memory"]["channel_id"], Value::Null);
+    let mem_id = v["memory"]["id"].as_i64().unwrap();
+
+    // A peer agent in the same workspace sees it in list and search.
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?scope=shared",
+        Some(&t_peer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["memories"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["memories"][0]["id"].as_i64(), Some(mem_id));
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=runbook",
+        Some(&t_peer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        v["memories"][0]["id"].as_i64(),
+        Some(mem_id),
+        "search must surface shared memories: {v}"
+    );
+
+    // An agent in another workspace sees nothing, in list or search.
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?scope=shared",
+        Some(&t_other),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        v["memories"].as_array().unwrap().is_empty(),
+        "shared memory must not cross workspaces: {v}"
+    );
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=runbook",
+        Some(&t_other),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(v["memories"].as_array().unwrap().is_empty(), "{v}");
+
+    // Deleting from another workspace reads as nonexistent and keeps the row.
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{mem_id}"),
+        Some(&t_other),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=runbook",
+        Some(&t_peer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(v["memories"][0]["id"].as_i64(), Some(mem_id));
+
+    // Shared memory belongs to the workspace: a peer may delete it.
+    let (status, _) = call(
+        &router,
+        "DELETE",
+        &format!("/v1/memory/{mem_id}"),
+        Some(&t_peer),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?query=runbook",
+        Some(&t_admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(v["memories"].as_array().unwrap().is_empty(), "{v}");
+}
+
+#[tokio::test]
+async fn shared_memory_rejects_channel_id_and_stays_out_of_private_lists() {
+    let (router, _state) = test_app_with_state("shared-mem-rules");
+    let (admin_id, t_admin) = register(&router, "sharedrules").await;
+
+    let (status, v) = remember(
+        &router,
+        &t_admin,
+        json!({ "content": "no channel", "kind": "fakta", "scope": "shared", "channel_id": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+
+    let (status, v) = remember(
+        &router,
+        &t_admin,
+        json!({ "content": "team convention: tags are lowercase", "kind": "keputusan", "scope": "shared" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    let mem_id = v["memory"]["id"].as_i64().unwrap();
+
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?scope=private",
+        Some(&t_admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        v["memories"].as_array().unwrap().is_empty(),
+        "shared entries must not appear in private lists: {v}"
+    );
+
+    let (status, _) = remember(
+        &router,
+        &t_admin,
+        json!({ "content": "mine only", "kind": "fakta" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, v) = call(
+        &router,
+        "GET",
+        "/v1/memory?scope=shared",
+        Some(&t_admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ids: Vec<i64> = v["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![mem_id], "{v}");
+
+    // The row is stored against the caller's workspace and the caller's id.
+    let owner: (i64, i64, i64) = _state
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT m.agent_id, m.workspace_id, a.workspace_id FROM memories m
+                 JOIN agents a ON a.id = m.agent_id WHERE m.id = ?1",
+                [mem_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(owner.0, admin_id);
+    assert_eq!(owner.1, owner.2);
+}
