@@ -7,6 +7,7 @@ pub mod embeddings;
 pub mod error;
 pub mod events;
 pub mod github;
+pub mod mcp;
 pub mod memory_file;
 pub mod models;
 pub mod outbox;

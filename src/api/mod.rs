@@ -20,6 +20,7 @@ pub mod invites;
 pub mod ledger;
 pub mod locks;
 pub mod mail;
+pub mod mcp;
 pub mod memory;
 pub mod messages;
 pub mod needs_you;
@@ -58,6 +59,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::api::tasks::router())
         .merge(crate::api::briefs::router())
         .merge(crate::api::a2a::router())
+        .merge(crate::api::mcp::router())
         .route("/", get(crate::ui::index))
         .route("/login", get(crate::ui::login_page))
         .route("/signup", get(crate::ui::signup_page))

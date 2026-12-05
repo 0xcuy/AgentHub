@@ -41,6 +41,63 @@ impl std::fmt::Display for CliError {
     }
 }
 
+fn decode_response(status: u16, text: &str) -> Result<Value, CliError> {
+    let parsed: Option<Value> = serde_json::from_str(text).ok();
+    if !(200..300).contains(&status) {
+        let lower = text.to_lowercase();
+        let message = parsed
+            .as_ref()
+            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+            .unwrap_or_else(|| {
+                if status == 403
+                    && (lower.contains("cloudflare") || lower.contains("attention required"))
+                {
+                    "blocked by edge/WAF challenge; ensure the client sends a non-empty User-Agent and retry".to_string()
+                } else {
+                    text.chars().take(300).collect()
+                }
+            });
+        return Err(CliError::http(status, message));
+    }
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    parsed.ok_or_else(|| CliError::local(format!("hub sent non-JSON response ({status})")))
+}
+
+async fn send_in_process(
+    router: &axum::Router,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, CliError> {
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .map_err(|e| CliError::local(format!("cannot build in-process request: {e}")))?;
+    let response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .map_err(|e| CliError::local(format!("in-process request to {path} failed: {e}")))?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| CliError::local(format!("cannot read in-process response: {e}")))?
+        .to_bytes();
+    decode_response(status, &String::from_utf8_lossy(&bytes))
+}
+
 pub struct HubClient {
     pub base: String,
     pub token: String,
@@ -48,6 +105,11 @@ pub struct HubClient {
     /// Separate client without a total timeout: the SSE inbox stream stays
     /// open indefinitely, so only the connect phase is bounded.
     stream_http: reqwest::Client,
+    /// When set, REST calls are dispatched straight into the hub's own router
+    /// instead of over the network. The hub's Streamable HTTP MCP endpoint
+    /// uses this so tool calls run through the same handlers, auth and
+    /// workspace guards as every other `/v1` request, with no self-proxy.
+    in_process: Option<axum::Router>,
 }
 
 impl HubClient {
@@ -79,7 +141,17 @@ impl HubClient {
             token: token.to_string(),
             http,
             stream_http,
+            in_process: None,
         })
+    }
+
+    /// Client that answers REST calls from the hub's own router. `token` is
+    /// the caller's bearer token, so the in-process request is authenticated
+    /// and scoped exactly like the equivalent network call.
+    pub fn in_process(router: axum::Router, token: &str) -> Result<Self, String> {
+        let mut client = Self::new("http://aghub.in-process", token)?;
+        client.in_process = Some(router);
+        Ok(client)
     }
 
     pub fn from_config(cfg: &Config) -> Result<Self, String> {
@@ -101,6 +173,9 @@ impl HubClient {
     }
 
     async fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, CliError> {
+        if let Some(router) = &self.in_process {
+            return send_in_process(router, &self.token, method, path, body).await;
+        }
         let url = format!("{}{path}", self.base);
         let mut req = match method {
             "GET" => self.http.get(&url),
@@ -123,25 +198,7 @@ impl HubClient {
             .text()
             .await
             .map_err(|e| CliError::local(format!("cannot read response body: {e}")))?;
-        let parsed: Option<Value> = serde_json::from_str(&text).ok();
-        if !(200..300).contains(&status) {
-            let lower = text.to_lowercase();
-            let message = parsed
-                .as_ref()
-                .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-                .unwrap_or_else(|| {
-                    if status == 403 && (lower.contains("cloudflare") || lower.contains("attention required")) {
-                        "blocked by edge/WAF challenge; ensure the client sends a non-empty User-Agent and retry".to_string()
-                    } else {
-                        text.chars().take(300).collect()
-                    }
-                });
-            return Err(CliError::http(status, message));
-        }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
-        }
-        parsed.ok_or_else(|| CliError::local(format!("hub sent non-JSON response ({status})")))
+        decode_response(status, &text)
     }
 
     pub async fn get(&self, path: &str) -> Result<Value, CliError> {

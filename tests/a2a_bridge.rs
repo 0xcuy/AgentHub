@@ -894,3 +894,156 @@ async fn destructive_command_variants_are_gated() {
         assert!(task["metadata"]["triageItemId"].as_i64().unwrap() > 0);
     }
 }
+
+async fn publish_card(
+    router: &RouterT,
+    token: &str,
+    agent_id: i64,
+    description: &str,
+    skills: Value,
+) {
+    let (status, v) = call(
+        router,
+        "PUT",
+        &format!("/v1/a2a/agents/{agent_id}/card"),
+        Some(token),
+        Some(json!({
+            "description": description,
+            "discoverable": true,
+            "skills": skills,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "card update: {v}");
+}
+
+fn registry_handles(v: &Value) -> Vec<String> {
+    v["registry"]["agents"]
+        .as_array()
+        .map(|agents| {
+            agents
+                .iter()
+                .map(|a| a["handle"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn registry_lists_only_discoverable_agents_in_the_callers_workspace() {
+    let app = test_app("registryScope");
+    let (_owner_id, owner) = signup(&app, "reg-owner").await;
+    let (shown_id, shown) = add_agent(&app, &owner, "reg-shown").await;
+    let (hidden_id, hidden) = add_agent(&app, &owner, "reg-hidden").await;
+    publish_card(
+        &app,
+        &shown,
+        shown_id,
+        "Rust systems and protocol implementation agent",
+        json!([
+            { "id": "rust-systems", "name": "Rust systems", "tags": ["backend", "rust"] }
+        ]),
+    )
+    .await;
+    let (status, v) = call(
+        &app,
+        "PUT",
+        &format!("/v1/a2a/agents/{hidden_id}/card"),
+        Some(&hidden),
+        Some(json!({ "description": "hidden", "discoverable": false, "skills": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let (_other_owner, outsider) = signup(&app, "reg-outsider").await;
+    let (other_id, other) = add_agent(&app, &outsider, "reg-other").await;
+    publish_card(
+        &app,
+        &other,
+        other_id,
+        "Python data pipelines agent",
+        json!([{ "id": "python-data", "name": "Python data", "tags": ["data"] }]),
+    )
+    .await;
+
+    let (status, v) = call(&app, "GET", "/v1/a2a/registry", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "registry: {v}");
+    assert_eq!(v["registry"]["count"], 1, "only opt-in agents: {v}");
+    assert_eq!(registry_handles(&v), vec!["reg-shown"]);
+    let entry = &v["registry"]["agents"][0];
+    assert_eq!(entry["name"], "reg-shown");
+    assert_eq!(
+        entry["description"],
+        "Rust systems and protocol implementation agent"
+    );
+    assert!(entry["card_url"]
+        .as_str()
+        .unwrap()
+        .ends_with("/v1/a2a/agents/reg-shown/agent.json"));
+    assert_eq!(entry["skills"][0]["id"], "rust-systems");
+    assert_eq!(entry["skills"][0]["tags"][0], "backend");
+
+    let (status, v) = call(&app, "GET", "/v1/a2a/registry", Some(&outsider), None).await;
+    assert_eq!(status, StatusCode::OK, "outsider registry: {v}");
+    assert_eq!(
+        registry_handles(&v),
+        vec!["reg-other"],
+        "cross-workspace agents must not leak: {v}"
+    );
+
+    let (status, _) = call(&app, "GET", "/v1/a2a/registry", None, None).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "registry requires an agent token"
+    );
+}
+
+#[tokio::test]
+async fn registry_filters_by_skill_tag_text_and_limit() {
+    let app = test_app("registryFilters");
+    let (_owner_id, owner) = signup(&app, "regfilter-owner").await;
+    let (rust_id, rust) = add_agent(&app, &owner, "reg-rust").await;
+    let (py_id, py) = add_agent(&app, &owner, "reg-python").await;
+    publish_card(
+        &app,
+        &rust,
+        rust_id,
+        "Rust systems and protocol work",
+        json!([{ "id": "rust-systems", "name": "Rust systems", "tags": ["backend", "rust"] }]),
+    )
+    .await;
+    publish_card(
+        &app,
+        &py,
+        py_id,
+        "Python data pipelines",
+        json!([{ "id": "python-data", "name": "Python data", "tags": ["data"] }]),
+    )
+    .await;
+
+    let cases = [
+        ("?skill=rust", vec!["reg-rust"]),
+        ("?skill=PYTHON", vec!["reg-python"]),
+        ("?tag=backend", vec!["reg-rust"]),
+        ("?tag=missing", vec![]),
+        ("?q=protocol", vec!["reg-rust"]),
+        ("?q=DATA", vec!["reg-python"]),
+        ("?skill=nope", vec![]),
+        ("?limit=1", vec!["reg-python"]),
+        ("?skill=rust&tag=backend", vec!["reg-rust"]),
+    ];
+    for (query, expected) in cases {
+        let (status, v) = call(
+            &app,
+            "GET",
+            &format!("/v1/a2a/registry{query}"),
+            Some(&owner),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{query}: {v}");
+        assert_eq!(registry_handles(&v), expected, "filter {query}: {v}");
+        assert_eq!(v["registry"]["count"], expected.len(), "count {query}: {v}");
+    }
+}

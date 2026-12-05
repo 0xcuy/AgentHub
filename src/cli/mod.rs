@@ -8,12 +8,15 @@ pub mod config;
 pub mod detect;
 pub mod init;
 pub mod listen;
-pub mod mcp;
 pub mod reviews;
 pub mod watch;
 
 use client::HubClient;
 use config::Config;
+
+/// The MCP server lives at the crate root because the hub's HTTP transport
+/// shares it; keep `aghub::cli::mcp` working for existing callers.
+pub use crate::mcp;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

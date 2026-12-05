@@ -1,21 +1,39 @@
-//! MCP (Model Context Protocol) server over stdio: newline-delimited
-//! JSON-RPC 2.0. Exposes AgentHub's send/read surface as tools so CLI coding
-//! agents (Gemini CLI, Vibe, Claude Code, Codex CLI, ...) can talk to the
-//! hub without hand-rolled `curl` calls.
+//! MCP (Model Context Protocol) server: one JSON-RPC 2.0 handler shared by
+//! the stdio transport (`aghub mcp`, newline-delimited) and the hub's
+//! Streamable HTTP endpoint (`POST /mcp`). Exposes AgentHub's send/read
+//! surface as tools so coding agents can talk to the hub without hand-rolled
+//! `curl` calls.
 //!
 //! Protocol notes:
-//! - Requests with an `id` get exactly one response line; notifications
-//!   (no `id`) are acknowledged by silence.
+//! - Requests with an `id` get exactly one response; notifications (no `id`)
+//!   are acknowledged by silence.
 //! - Malformed JSON yields a `-32700` error frame (id `null`).
 //! - Tool failures are reported INSIDE the result (`isError: true`) per the
 //!   MCP spec; only protocol-level problems use JSON-RPC errors.
+//! - `initialize` accepts every protocol revision the transport supports and
+//!   answers with the newest one when the client asks for something unknown.
 
-use super::client::{CliError, HubClient};
+use crate::cli::client::{CliError, HubClient};
 use serde_json::{json, Value};
 
 pub const PARSE_ERROR: i64 = -32700;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
+
+/// Protocol revisions both transports speak, oldest first. The newest one is
+/// the fallback when a client asks for a revision we do not know.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+
+pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    requested
+        .and_then(|wanted| {
+            SUPPORTED_PROTOCOL_VERSIONS
+                .iter()
+                .copied()
+                .find(|v| *v == wanted)
+        })
+        .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.len() - 1])
+}
 
 pub struct McpServer {
     pub client: HubClient,

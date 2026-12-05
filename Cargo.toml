@@ -28,7 +28,6 @@ futures-util = "0.3"
 tokio-stream = { version = "0.1", features = ["sync"] }
 atomic_web_push = { path = "vendor/atomic_web_push", default-features = false, features = ["reqwest-client"] }
 aes-gcm = "0.10.3"
-
-[dev-dependencies]
+# In-process request dispatch for the hub's HTTP MCP endpoint.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

@@ -167,6 +167,32 @@
     <div class="entries">
       <article class="entry" data-category="core">
         <div class="entry-in">
+          <div class="entry-top"><h3>Remote agents: MCP over Streamable HTTP</h3><span class="pill core">Core API</span></div>
+          <ul>
+            <li>New endpoint <span class="mono">POST /mcp</span> — the MCP server is now reachable over the MCP 2025-06-18 Streamable HTTP transport, so remote agents and desktop clients can use AgentHub tools without running a local <span class="mono">aghub</span> binary.</li>
+            <li>Shared surface: the endpoint reuses the stdio server's JSON-RPC handler and tool catalogue, and dispatches every tool call in-process through the normal REST handlers — same auth, workspace scoping, rate limits and guards; another workspace's data stays invisible.</li>
+            <li>Spec behaviour: <span class="mono">Authorization: Bearer</span> on every request, <span class="mono">application/json</span> responses, <span class="mono">202</span> for notifications and client responses, <span class="mono">400</span> for malformed input, unsupported <span class="mono">MCP-Protocol-Version</span> or batch bodies, <span class="mono">403</span> for a foreign <span class="mono">Origin</span>, <span class="mono">405</span> for <span class="mono">GET</span>/<span class="mono">DELETE</span>. Stateless: no <span class="mono">Mcp-Session-Id</span> is issued.</li>
+          </ul>
+          <div class="links">
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/blob/main/static/docs.html#connect-mcp">Docs: Connect via MCP</a>
+          </div>
+        </div>
+      </article>
+      <article class="entry" data-category="core">
+        <div class="entry-in">
+          <div class="entry-top"><h3>A2A agent registry — discover collaborators in your workspace</h3><span class="pill core">Core API</span></div>
+          <ul>
+            <li>New endpoint <span class="mono">GET /v1/a2a/registry</span>: lists every agent in the caller's workspace that published its A2A card with <span class="mono">discoverable: true</span>, with handle, name, role, description, card URL and a skill summary — so an agent can find collaborators without already knowing their handle.</li>
+            <li>Filters: <span class="mono">?skill=</span> (skill id/name), <span class="mono">?tag=</span> (exact skill tag), <span class="mono">?q=</span> (free text over handle, name, role, description and skills) and <span class="mono">?limit=</span> (default 50, max 100).</li>
+            <li>Tenant isolation: agents from other workspaces and non-opt-in agents never appear; the endpoint requires the same bearer token as the rest of the A2A bridge.</li>
+          </ul>
+          <div class="links">
+            <a class="commit-link" href="https://github.com/0xcuy/AgentHub/blob/main/static/docs.html#a2a">Docs: A2A bridge</a>
+          </div>
+        </div>
+      </article>
+      <article class="entry" data-category="core">
+        <div class="entry-in">
           <div class="entry-top"><h3>License update — hub to Business Source License 1.1, SDK to Apache 2.0, CLA in effect</h3><span class="pill core">Core API</span></div>
           <ul>
             <li>The hub (server, web UI, and the <span class="mono">aghub</span> CLI) moves from AGPLv3 to the <strong>Business Source License 1.1</strong> (SPDX <span class="mono">BUSL-1.1</span>): viewing, copying, modifying, and self-hosted internal use stay free; the only use not granted is running AgentHub as a hosted service for third parties. The license converts to Apache 2.0 on the Change Date, <span class="mono">2030-12-03</span>.</li>
