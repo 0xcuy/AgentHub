@@ -5,15 +5,17 @@
 //! `Mcp-Session-Id` (the server is stateless — the bearer token already
 //! identifies the agent). Notifications and client responses are answered
 //! with `202 Accepted`; malformed input gets a JSON-RPC error frame and an
-//! HTTP 4xx. `GET`/`DELETE` answer `405`: the hub has no server-initiated
-//! stream and no session to delete.
+//! HTTP 4xx. Request bodies must be `Content-Type: application/json` and at
+//! most 1 MiB, so a caller cannot make the hub buffer an arbitrary payload.
+//! `GET`/`DELETE` answer `405`: the hub has no server-initiated stream and no
+//! session to delete.
 //!
 //! Tool calls are executed in-process against the hub's own `/v1` router
 //! through [`HubClient::in_process`], so auth, workspace scoping and every
 //! existing guard are exactly those of the equivalent REST call.
 
-use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, FromRequest, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -30,12 +32,17 @@ const MCP_PROTOCOL_HEADER: &str = "mcp-protocol-version";
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 
+/// Upper bound for one MCP HTTP body. JSON-RPC messages are small; the cap
+/// bounds the buffer an authenticated caller can make the hub allocate.
+const MCP_MAX_BODY_BYTES: usize = 1024 * 1024;
+
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new().route(
         "/mcp",
         post(mcp_post)
             .get(mcp_unsupported_method)
-            .delete(mcp_unsupported_method),
+            .delete(mcp_unsupported_method)
+            .layer(DefaultBodyLimit::max(MCP_MAX_BODY_BYTES)),
     )
 }
 
@@ -55,6 +62,26 @@ fn rpc_error(status: StatusCode, code: i64, message: &str) -> Response {
             "error": { "code": code, "message": message },
         }),
     )
+}
+
+/// Map a body-extraction rejection to a JSON-RPC error frame. Syntax errors
+/// are JSON-RPC parse errors; anything else is an invalid request.
+fn json_rejection_response(rejection: &JsonRejection) -> Response {
+    let (code, message) = match rejection {
+        JsonRejection::JsonSyntaxError(_) => (
+            PARSE_ERROR,
+            "parse error: request body is not valid JSON".to_string(),
+        ),
+        JsonRejection::MissingJsonContentType(_) => (
+            JSONRPC_INVALID_REQUEST,
+            "invalid request: Content-Type must be application/json".to_string(),
+        ),
+        _ => (
+            JSONRPC_INVALID_REQUEST,
+            "invalid request: request body rejected".to_string(),
+        ),
+    };
+    rpc_error(rejection.status(), code, &message)
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -100,7 +127,11 @@ fn protocol_header_supported(headers: &HeaderMap) -> bool {
 }
 
 /// POST /mcp — one JSON-RPC message in, one JSON-RPC response out.
-pub async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn mcp_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+) -> Response {
     if !origin_allowed(&headers) {
         return rpc_error(
             StatusCode::FORBIDDEN,
@@ -129,15 +160,13 @@ pub async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: B
         return ApiError::unauthorized().into_response();
     };
 
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(msg) => msg,
-        Err(e) => {
-            return rpc_error(
-                StatusCode::BAD_REQUEST,
-                PARSE_ERROR,
-                &format!("parse error: {e}"),
-            )
-        }
+    // Extract after the header and auth checks so unauthenticated callers
+    // cannot make the hub buffer or parse a body. `Json` enforces the
+    // `Content-Type` the MCP spec requires, applies the route body limit and
+    // parses with serde's recursion cap.
+    let msg: Value = match axum::Json::<Value>::from_request(request, &state).await {
+        Ok(axum::Json(msg)) => msg,
+        Err(rejection) => return json_rejection_response(&rejection),
     };
     if !msg.is_object() {
         return rpc_error(
@@ -556,6 +585,44 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn requires_json_content_type() {
+        let app = test_app("ctype");
+        let (_id, token) = signup(&app, "mcp-ctype-owner").await;
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            ))
+            .unwrap();
+        let res = Oneshot::new(app.clone(), req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["error"]["code"], JSONRPC_INVALID_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn rejects_bodies_over_the_size_cap() {
+        let app = test_app("toolarge");
+        let (_id, token) = signup(&app, "mcp-large-owner").await;
+
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": { "padding": "x".repeat(MCP_MAX_BODY_BYTES) },
+        })
+        .to_string();
+        let (status, _, v) = mcp_raw(&app, Some(&token), &[], &body).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(v["error"]["code"], JSONRPC_INVALID_REQUEST);
     }
 
     #[tokio::test]
